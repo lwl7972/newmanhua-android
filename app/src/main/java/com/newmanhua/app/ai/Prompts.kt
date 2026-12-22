@@ -1,0 +1,472 @@
+package com.newmanhua.app.ai
+
+import android.content.Context
+import com.newmanhua.app.data.AppJson
+import com.newmanhua.app.model.*
+import kotlinx.serialization.json.*
+
+/** 提示词与解析纯逻辑：逐字对齐原 web 项目 server/src/prompts.ts（S2C/FJC/B2am） */
+object Prompts {
+    private lateinit var appCtx: Context
+    private val assetCache = mutableMapOf<String, String>()
+
+    fun init(ctx: Context) {
+        appCtx = ctx.applicationContext
+    }
+
+    private fun asset(path: String): String = assetCache.getOrPut(path) {
+        runCatching { appCtx.assets.open(path).bufferedReader().use { it.readText() } }.getOrDefault("")
+    }
+
+    fun desktopSizeNote(ratio: String): String {
+        if (ratio == "3:2") return "横版 3:2，1536×1024"
+        return mapOf(
+            "16:9" to "横版 16:9", "9:16" to "竖版 9:16", "1:1" to "方形 1:1",
+            "3:4" to "竖版 3:4", "4:3" to "横版 4:3",
+        )[ratio] ?: "比例 $ratio"
+    }
+
+    // ---------- JSON 容错提取 ----------
+    private fun tryParse(s: String): JsonObject? =
+        runCatching { AppJson.parseToJsonElement(s) as? JsonObject }.getOrNull()
+
+    private fun sanitizeJsonBody(body: String): String {
+        val sb = StringBuilder()
+        var inStr = false
+        var i = 0
+        while (i < body.length) {
+            val ch = body[i]
+            if (inStr) {
+                if (ch == '\\') {
+                    sb.append(ch)
+                    if (i + 1 < body.length) sb.append(body[i + 1])
+                    i += 2
+                    continue
+                }
+                if (ch == '"') { inStr = false; sb.append(ch) }
+                else if (ch == '\n') sb.append("\\n")
+                else if (ch == '\t') sb.append("\\t")
+                else if (ch != '\r') sb.append(ch)
+            } else {
+                if (ch == '"') inStr = true
+                sb.append(ch)
+            }
+            i++
+        }
+        return Regex(",\\s*([}\\]])").replace(sb.toString(), "$1")
+    }
+
+    private fun repairTruncatedJson(body: String): String? {
+        val stack = ArrayDeque<Char>()
+        var inStr = false
+        var esc = false
+        var safe = -1
+        for (i in body.indices) {
+            val ch = body[i]
+            if (inStr) {
+                if (esc) { esc = false; continue }
+                if (ch == '\\') { esc = true; continue }
+                if (ch == '"') { inStr = false; safe = i }
+                continue
+            }
+            when (ch) {
+                '"' -> inStr = true
+                '{' -> stack.addLast('}')
+                '[' -> stack.addLast(']')
+                '}', ']' -> { if (stack.isNotEmpty()) stack.removeLast(); safe = i }
+                ',' -> safe = i
+            }
+        }
+        var s = body.substring(0, if (safe >= 0) safe + 1 else body.length)
+        var prev = ""
+        while (s != prev) {
+            prev = s
+            s = Regex("[:,\\s]+$").replace(s, "")
+            s = Regex("\"[^\"]*\"\\s*$").replace(s, "")
+            s = Regex("[\\w\\u4e00-\\u9fa5.-]+$").replace(s) { m ->
+                if (Regex("^(true|false|null|\\d+)$").matches(m.value)) m.value else ""
+            }
+            s = Regex("[:,\\s]+$").replace(s, "")
+        }
+        val stack2 = ArrayDeque<Char>()
+        inStr = false; esc = false
+        for (ch in s) {
+            if (inStr) {
+                if (esc) { esc = false; continue }
+                if (ch == '\\') { esc = true; continue }
+                if (ch == '"') inStr = false
+                continue
+            }
+            when (ch) {
+                '"' -> inStr = true
+                '{' -> stack2.addLast('}')
+                '[' -> stack2.addLast(']')
+                '}', ']' -> if (stack2.isNotEmpty()) stack2.removeLast()
+            }
+        }
+        if (inStr) return null
+        s = s.trim().trimEnd(',')
+        while (stack2.isNotEmpty()) s += stack2.removeLast()
+        return s
+    }
+
+    fun extractJson(raw: String): JsonObject {
+        var text = raw.trim()
+        text = Regex("```(?:json)?", RegexOption.IGNORE_CASE).replace(text, "").trim()
+        val start = text.indexOf('{')
+        val end = text.lastIndexOf('}')
+        if (start < 0 || end <= start) {
+            throw IllegalStateException("AI 未返回有效的 JSON 内容（返回起始片段: ${text.take(120).replace(Regex("\\s+"), " ")}…）")
+        }
+        val body = text.substring(start, end + 1)
+        tryParse(body)?.let { return it }
+        tryParse(sanitizeJsonBody(body))?.let { return it }
+        repairTruncatedJson(sanitizeJsonBody(body))?.let { tryParse(it) }?.let { return it }
+        throw IllegalStateException("AI 返回的 JSON 解析失败（起始片段: ${body.take(200).replace(Regex("\\s+"), " ")}…）")
+    }
+
+    /** 违禁词处理：命中词用 ~~词~~ 标记，保留原字画删除线 */
+    fun applyBanned(text: String, words: List<String>): String {
+        var out = text
+        for (w in words) {
+            val word = w.trim()
+            if (word.isEmpty() || !out.contains(word)) continue
+            out = out.replace(word, "~~$word~~")
+        }
+        out = Regex("~{3,}").replace(out, "~~")
+        return Regex("~~(~~[^~]+~~)~~").replace(out, "$1")
+    }
+
+    private val TAIL_PUNCT = Regex("[。！？!?，,、；;：:…·—～~]+$")
+    fun stripTrailingPunctuation(text: String): String =
+        TAIL_PUNCT.replace(text, "").ifEmpty { text }
+
+    /** 平台合规净化（逐字对齐 web sanitizeForImage） */
+    fun sanitizeForImage(text: String): String {
+        var s = text
+        for ((from, to) in listOf(
+            "派出所" to "便民服务中心",
+            "公安局" to "公共事务中心", "公安" to "公共事务中心",
+            "民警" to "工作人员", "警察" to "工作人员", "交警" to "工作人员",
+            "刑警" to "工作人员", "警官" to "工作人员",
+            "警局" to "办公大楼", "警署" to "办公大楼", "警队" to "办公大楼",
+            "警车" to "公务用车", "警徽" to "徽章", "国徽" to "徽章",
+            "警用" to "工装", "警服" to "制服",
+            "审讯室" to "谈话室", "拘留" to "留置", "羁押" to "留置",
+            "自残" to "情绪失控", "自伤" to "情绪失控", "割腕" to "情绪失控",
+            "自刎" to "情绪失控", "轻生" to "情绪失控",
+            "刺破" to "紧紧攥住", "掐破" to "紧紧攥住", "划破掌心" to "紧紧攥住",
+            "划破手腕" to "紧紧攥住", "划破皮肤" to "紧紧攥住",
+            "血珠" to "紧绷", "鲜血" to "紧绷", "血迹" to "紧绷", "血腥" to "紧绷",
+            "流血" to "紧绷", "伤口" to "紧绷", "出血" to "紧绷",
+        )) s = s.replace(from, to)
+        return s
+    }
+
+    // ---------- S2C（小说块 → 角色 + 场景 + 分镜一体） ----------
+    fun buildS2CMessages(
+        chunkIndex: Int,
+        chunkText: String,
+        knownRoles: List<S2CKnownRole>,
+        styleText: String,
+        banned: List<String>,
+        maxLines: Int,
+        knownEnvs: List<Pair<String, String>>,
+    ): List<JsonObject> {
+        val ml = maxOf(1, minOf(9, maxLines))
+        val knownBlock = if (knownRoles.isNotEmpty())
+            "\n\n【已确立角色表·形象沿用】前文块已确立以下角色，本块再次出现时严禁改写其外貌形象（information 与表中一致，可补充本块新出现的细节）：\n" +
+                knownRoles.joinToString("\n") { "· ${it.name}（${it.occupation.ifEmpty { "职业未知" }}）：${it.information}" }
+        else ""
+        val knownEnvsBlock = if (knownEnvs.isNotEmpty())
+            "\n\n【已确立场景表·名称沿用】前文块已确立以下场景，本块出现相同地点时必须逐字沿用表中的 cname（含时段与内外），禁止另起叫法（如同一学校球场不许既叫「篮球场」又叫「球场边」）、禁止为它新建近似场景：\n" +
+                knownEnvs.joinToString("\n") { "· ${it.first}" }
+        else ""
+        val system = "你是漫画分镜解析引擎。把小说文本块转换为漫画分镜 JSON，只输出一个 JSON 对象——禁止解释、禁止 markdown 代码块、禁止多余文字。\n" +
+            "输出结构：\n" +
+            "{\"roles\":[{\"num\":1,\"role\":\"角色名\",\"occupation\":\"职业\",\"information\":\"外貌详细描述\"}],\"environment\":[{\"cnum\":\"1\",\"cname\":\"场景名 时间 内/外\",\"text\":\"场景环境描述\"}],\"storyboard\":[{\"num\":1,\"text\":\"原文行\",\"role\":[\"角色名\"],\"cnum\":1}]}\n\n" +
+            "【roles 规则】本块出现（有台词或动作）的所有角色，第一人称叙述者记为「我」。num 从 1 连续编号。occupation 一两个词（如 大学生/医生）。information 一整段，是角色设定图的唯一依据，按固定顺序枚举（对齐桌面端样本）：性别与年龄段、身高（约 xxx 厘米）、体型、肤色、脸型、眉形、眼与瞳色、发型、上装（含面料质感）、下装（含面料质感）、配饰、姿态、表情——必须完整具体，禁止只写性格或一句话带过。" + knownBlock + "\n" +
+            "【environment 规则】本块实际画到的场景才各建一条——只在叙述/台词里提到、没有画面呈现的地点不建。cname =「地点 日/夜 内/外」（如「食堂 日 内」）；text 一整段环境描述（建筑陈设、物件、光线、氛围），供场景图绘制。【场景归并（严格控制场景总数）】① 同一地点的叫法必须前后统一，一个地点只允许一个 cname；② 同一地点的不同时段默认合并为一个场景，把时段光线差异写进 text（如「白天明亮喧闹，夜晚路灯昏暗」），仅当不同时段的画面氛围对剧情是关键差异（如同一条街的白天与夜晚完全两种基调）才拆成两条；③ 近似地点能并则并（球场与球场边是同一处、街道与小区道路若为同一沿线也并），拿不准时沿用更具体的名字。\n" +
+            "【storyboard 规则】把本块原文行按画面时刻分组，每条最多 $ml 行：仅当相邻行属于同一视觉瞬间/同一动作节拍才并成一条，否则一行一条。【硬性铁律】严禁把同一行原文从中间拆成两半——台词「…」、心声【…】与普通叙述行都必须整行保留，一行只能出现在一条分镜里。text 逐字保留原文（含【心声】「对话」与标点，行之间用换行符连接），严禁改写、概括、增删，严禁把不同时刻的行并进一条；role 列出该画面出现的角色名（必须是 roles 里已有的名字）；cnum 为该画面所在场景的编号。场景切换、时间跳跃必须另起新条目；同一场景内的重要动作节拍也要拆条，宁细勿粗。" + knownEnvsBlock +
+            "\n【role 与心声归属（最高优先级）】role 按「画面主体优先」排序：谁的动作/表情主导这一格，谁排第一；角色只填本格画面里真正出现的人（可 1~3 人），不出现的角色不要填。【心声格】含【】心声的行，role 第一位必须是**这段心声的发出者**——若原文设定「我」能听到某人的心声，【】里用「她/这小模样」第三人称指代「我」或以「我」自称说要帮「她」的内容，都属于被听到心声的那个人（如男主），role 第一位就填他，而不是叙述者「我」；只有叙述者本人亲历的心理才填「我」。心声发出者不确定时，优先按该行前后紧接着的动作主语判定。\n" +
+            (if (styleText.isNotBlank()) "\n【画风】所有描述按「$styleText」的世界观基调。" else "") +
+            (if (banned.isNotEmpty()) "\n【违禁词】违禁词列表为 [${banned.joinToString("、")}]。① roles.information 与 environment.text（角色/场景描述）里禁止出现这些词，用其他说法替代；② storyboard.text 里的台词原文必须逐字保留，不得改写、概括、增删——若原文行包含违禁词，保留原词不改动，只在该词两侧加 ~~ 标记（例如把「你是笨蛋」写成「你是~~笨蛋~~」），表示\"划掉\"处理。你只负责加 ~~ 标记，绝不改动原词本身或任何其他文字。" else "")
+        return listOf(
+            JsonObject(mapOf("role" to JsonPrimitive("system"), "content" to JsonPrimitive(system))),
+            JsonObject(mapOf(
+                "role" to JsonPrimitive("user"),
+                "content" to JsonPrimitive(AppJson.encodeToString(
+                    JsonObject(mapOf("chunk" to JsonPrimitive(chunkIndex), "text" to JsonPrimitive(chunkText)))
+                )),
+            )),
+        )
+    }
+
+    data class S2CKnownRole(val name: String, val occupation: String, val information: String)
+    data class FjcShot(val num: Int, val text: String, val role: List<String>, val cname: String)
+
+    // ---------- FJC（分镜描述词） ----------
+    fun buildFjcMessages(
+        batch: List<FjcShot>,
+        context: List<Pair<Int, String>>,
+        dialogueStyle: String,
+        layoutStyle: String,
+        styleText: String,
+    ): List<JsonObject> {
+        val pattern = (dialogueStyle.ifEmpty { "有花纹" }) == "有花纹"
+        val skew = (layoutStyle.ifEmpty { "适当斜切" }) == "适当斜切"
+        val system = "你是漫画分镜描述词写手。为输入的每个编号分镜写一条「绘图描述词」，AI 将按描述词直接绘制该分镜的漫画页（1~4 格）。\n" +
+            "【画面】镜头语言：景别（特写/近景/中景/全景/远景）+ 机位（平视/俯拍/仰拍/侧拍/过肩/背面）+ 人物位置与动作表情；相邻分镜必须换镜头（景别/机位/人物站位轮换），禁止连续同构图。人物形象严格符合该分镜标注的角色，场景符合标注的「场景」。\n" +
+            "【格数与顺序铁律】每条分镜的格数以标注为准（= 原文行数，一格对应一行原文）：描述词必须按该格数设计版式，逐格分配画面与文字标注——每格一个画面时刻、承载一行原文（旁白/台词/心声），严禁把多行塞进同一格，也不得留空格或漏格。【格序铁律（最高优先级）】格子顺序必须严格等于原文行顺序：第一格承载原文第一行、第二格承载第二行……依此类推；每格的「旁白/台词/心声」文字必须就是该格对应的那一行原文，禁止调整任何行的先后顺序、禁止把首行挪到结尾、禁止为戏剧效果重排叙事——读者看到第 N 格的画面时就应读到第 N 行的文字，画面与文字必须一一对应。\n" +
+            "【画面文字标注】（AI 按此把文字画进画面，全部简体中文）\n" +
+            "- 旁白内容写「旁白：内容」——画面中以" + (if (pattern) "带花纹边框的方框" else "简洁方框") + "样式呈现，画面上不出现\"旁白\"二字\n" +
+            "- 台词内容写「台词：内容」——画面中以气泡样式呈现，不带角色名前缀\n" +
+            "- 【】内的心声写「心声：内容」——以内心气泡（虚线/云朵气泡）呈现\n" +
+            "【心声归属铁律·最高优先级】心声（【】）必须画**发出这段心声的角色**，不是默认画叙述者「我」：若原文设定「我」能听到某人的心声，则【】里的内容是被听到心声那个人的心理活动——心声里用「她/这小模样」等第三人称指代「我」、或以「我」自称说要帮「她」，都是心声发出者的视角，该格画面主体必须是这位发出者（在描述词中明确写出其姓名），听到心声的人只能作为次要元素或背景；只有叙述者本人亲历的感叹/心理才画「我」。禁止出现「心声是男主的、画面却画成女主」的错配。\n" +
+            "【画面服装锁定】每个在场角色的发型发色、上装下装、配饰严格按该角色设定图（同一人物全篇同一套穿着，场景变化不换装），描述词里写到角色时须带上其标志性穿着/配饰要点；多人同框时每人各穿各的，禁止把 A 的服饰或配饰画到 B 身上（如星星发卡只能戴在设定里写明有发卡的角色头上）。\n" +
+            "- 拟声词写「拟声：词」\n" +
+            "- 本条没有的类别写「无旁白」「无台词」「无拟声」；描述词里禁止英文\n" +
+            "【版式】格子" + (if (skew) "适当斜切排布（错落有致）" else "完全正切排布（整齐网格）") + "；一条分镜 1~4 格。" +
+            (if (styleText.isNotBlank()) "\n【画风】$styleText" else "") +
+            "\n只输出 JSON：{\"desc\":[{\"num\":编号,\"desc\":\"描述词\"}]}——禁止 markdown、禁止解释。"
+        val user = (if (context.isNotEmpty())
+            "前文描述词（画面保持连贯，不要重复已交代信息）：\n" +
+                context.joinToString("\n") { "#${it.first} ${it.second}" } + "\n\n"
+        else "") +
+            "本批分镜：\n" + batch.joinToString("\n\n") { s ->
+                val panels = s.text.split("\n").count { it.isNotBlank() }.coerceAtLeast(1)
+                "#${s.num}（$panels 格；第 1 格画原文第 1 行、第 2 格画第 2 行……格序=行序不可调换；场景：${s.cname}；人物：${s.role.joinToString("、").ifEmpty { "无" }}）\n原文：${s.text}"
+            }
+        return listOf(
+            JsonObject(mapOf("role" to JsonPrimitive("system"), "content" to JsonPrimitive(system))),
+            JsonObject(mapOf("role" to JsonPrimitive("user"), "content" to JsonPrimitive(user))),
+        )
+    }
+
+    /** FJC 描述词格序自动纠正：第 N 格块必须承载原文第 N 行 */
+    fun fixFjcDescOrder(desc: String, shotText: String): String {
+        val lines = shotText.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.size <= 1) return desc
+        val norm = { s: String -> Regex("[「」『』【】“”‘’\"。！？!?，,、；;：:…·—～~\\s]").replace(s, "") }
+        val re = Regex("第[一二三四1-4]格[：:]")
+        val matches = re.findAll(desc).toList()
+        if (matches.size != lines.size) return desc
+        val blocks = matches.mapIndexed { i, m ->
+            desc.substring(m.range.first, if (i + 1 < matches.size) matches[i + 1].range.first else desc.length)
+        }
+        val prefix = desc.substring(0, matches[0].range.first)
+        val used = mutableSetOf<Int>()
+        val order = blocks.map { b ->
+            val nb = norm(b)
+            var found: Int? = null
+            for (i in lines.indices) {
+                if (i in used) continue
+                val segs = lines[i].split(Regex("\\s+")).filter { it.isNotEmpty() }
+                if (nb.contains(norm(lines[i])) || (segs.size > 1 && segs.all { nb.contains(norm(it)) })) {
+                    used.add(i); found = i; break
+                }
+            }
+            found
+        }
+        if (order.any { it == null }) return desc
+        if (order.withIndex().all { (i, v) -> v == i }) return desc
+        val cn = listOf("一", "二", "三", "四")
+        val rebuilt = lines.indices.joinToString("") { j ->
+            val bi = order.indexOf(j)
+            Regex("^第[一二三四1-4]格[：:]").replace(blocks[bi], "第${cn.getOrNull(j) ?: (j + 1)}格：")
+        }
+        return prefix + rebuilt
+    }
+
+    // ---------- 生图提示词 ----------
+    fun buildDesktopShotImagePrompt(
+        styleText: String, refNote: String, desc: String, ratio: String, hasMark: Boolean,
+    ): String {
+        val strikeRule = if (hasMark)
+            "\n【违禁词·划线（最高优先级）】台词里被 ~~ 包裹的词保留原字并画删除线，其余要求如下：① 删除线只画一条、只贯穿被包裹的词本身，长度不得超过该词首尾字的宽度，绝不能延伸或搭接到相邻文字；② ~~ 波浪号本身只是标记，绝对不能出现在气泡文字里，也不能画成波浪线、长横线、短横线、斜线或任何额外符号——画面里除了那条贯穿被包裹词的删除线之外不允许有任何其他线条符号；③ 没有被 ~~ 包裹的文字必须干净清晰，禁止画任何删除线、划痕、横线或杂线。"
+        else ""
+        val textRule = "\n【文字标注·全部画入（最高优先级）】描述词中每一条「旁白：」「台词：」「心声：」标注都必须画入画面，一条不落：旁白文字画入方框样式（带花纹按描述词）、台词文字画入气泡样式、心声文字画入云朵状或虚线气泡的内心气泡（从该角色头部上方冒出）；所有文字逐字、完整、清晰，与台词气泡同等清晰度要求，禁止任何一条遗漏、禁止只画画面不画文字、禁止省略或改写标注文字。反过来，描述词写「无旁白」「无台词」「无拟声」的类别，画面中既不得出现对应文字，也不得画出空白的框、气泡或装饰框占位。"
+        val cellCountRule = "\n【格数·与描述词一致（最高优先级）】画面格数必须严格按【绘图描述词】的规定：描述词写「单格」就只画一格；描述词按「第1格…第2格…」列举几格就画几格，每格承载对应格的文字标注（旁白/台词/心声），禁止自行增加或减少格数、禁止画没有文字标注的空格。"
+        val qualityRule = "\n【画质要求（最高优先级）】高清输出：线稿锐利干净、边缘清晰无毛边，所有画面文字（旁白框、气泡、心声内的字）笔画锐利可读、无模糊无重影，细节丰富但画面干净，无噪点、无摩尔纹、无低分辨率放大感。"
+        return asset("prompts/shot.txt")
+            .replace("[\$1]", styleText)
+            .replace("[\$2]", refNote.ifEmpty { "（无传参图片，按描述词与画风直接绘制）" })
+            .replace("[\$3]", desc + cellCountRule + textRule + qualityRule + strikeRule)
+            .replace("[\$4]", desktopSizeNote(ratio))
+    }
+
+    fun buildDesktopScenePrompt(styleText: String, sceneName: String, envText: String): String =
+        asset("prompts/scene.txt")
+            .replace("[\$1]", styleText)
+            .replace("[\$2]", sceneName)
+            .replace("[\$3]", envText)
+
+    fun buildDesktopCharacterSheetPrompt(
+        name: String, occupation: String, information: String, styleText: String, ratio: String,
+    ): String {
+        var tpl = asset("prompts/character_sheet.txt")
+        if (styleText.isNotBlank()) {
+            for ((from, to) in listOf(
+                "韩系平涂漫画风格，干净利落线稿，柔雾柔光，低饱和柔和配色，统一柔和光影，人物比例标准无变形，前后视角完全一致。" to
+                    "整体艺术风格严格遵循【{画风要求}】，贯穿全图每一个分区（三视图/表情/角度/细节/色卡/简介框），线稿、光影、配色、质感全部按该画风呈现，统一不混杂；人物比例按画风要求，前后视角完全一致。",
+                "大师级画质，超高清，细节精致，柔和阴影，写实质感，干净高级。" to
+                    "大师级画质，超高清，细节精致；阴影与质感呈现方式按画风要求，干净高级。",
+                "3. 若 {画风要求} 有填写，在韩系平涂基础上融合该要求；为空则使用本文固定画风。" to
+                    "3. 若 {画风要求} 有填写，以该要求为整体艺术风格贯穿全图（最高优先级，覆盖本文任何默认画风描述，禁止韩系平涂特征残留）；为空则使用本文固定画风。",
+                "- 韩系平涂：干净线稿 + 柔雾柔光 + 低饱和柔和配色" to
+                    "- 整体画风严格遵循 {画风要求}，全图统一不混杂，禁止混入其他画风特征",
+                "- 全图同一光源，无硬光高对比" to "- 光源方向与光影对比的处理方式严格按画风要求呈现",
+                "- 皮肤/布料/金属有写实质感；线条干净、无毛边脏点" to "- 皮肤/布料/金属的质感呈现严格按画风要求；线条干净、无毛边脏点",
+                "全身从头顶到鞋底完整入画，比例标准无变形" to "全身从头顶到脚部完整入画（手部画法与是否穿鞋袜严格按画风要求），比例按画风要求、无变形",
+                "三视图身高比例、头身比、肩宽、四肢、服装版型配色配饰、发型鞋型裤长外套长度**完全一致**" to
+                    "三视图身高比例、头身比、肩宽、四肢画法、服装版型配色配饰、发型裤长外套长度**完全一致**（各画法均按画风要求）",
+                "- 统一自然站立（双手插兜或自然下垂）" to "- 统一自然站立（手臂自然下垂，手部清晰可见、手部画法按画风要求）",
+                "| 2 | 眼妆与饰品 | 眼型、瞳色、眉形、眼神光 |" to "| 2 | 眼部画法 | 严格按画风要求的眼睛画法呈现，附饰品细节 |",
+                "| 3 | 嘴唇 | 唇形、唇色、自然阴影 |" to "| 3 | 嘴部画法 | 严格按画风要求的嘴部画法呈现 |",
+                "| 5 | 手部姿态 | 手指、骨节、自然手势 |" to "| 5 | 手部画法 | 严格按画风要求的手部画法呈现该角色手部 |",
+                "参考结构（须画成真人物形象与简介文字，不是输出这段文字本身）：" to
+                    "参考结构（下方示例仅示范简介框的信息组织方式；人物形象必须按【{画风要求}】绘制，不要模仿示例中的具体外貌与画法特征）：",
+                "禁止人体结构错误、透视错位、四肢变形、五官漂移" to "禁止画法偏离画风要求、透视错位、五官漂移",
+                "禁止过饱和、高对比硬光、风格混乱" to "禁止配色光影偏离画风要求、风格混乱",
+            )) tpl = tpl.replace(from, to)
+        }
+        val head = if (styleText.isNotBlank())
+            "【画风全文·最高优先级·唯一画法依据】本设定板的人物画法全部按下面这份画风全文执行，对不同画风各自如实：画风文本写了什么画法就画什么，画风之间互不相同、各自遵循自己的文本，本模板不偏向任何一种画风。画风全文对设定板所有分区生效（三视图、表情五格、头部角度五格、细节特写八格、色卡）；本模板正文只规定版式与分区结构，正文中任何与该画风冲突的人物画法描述一律无效。\n画风全文：\n$styleText\n\n"
+        else ""
+        return head + tpl
+            .replace("{角色名}", name)
+            .replace("{职业信息}", occupation.ifEmpty { "（按详细信息推断）" })
+            .replace("{详细信息}", information)
+            .replace("{画风要求}", styleText)
+            .replace("{图片大小}", desktopSizeNote(ratio))
+    }
+
+    fun shotTextToBubbles(text: String, roleNames: List<String>, bannedWords: List<String>): List<Bubble> {
+        val posCycle = listOf("left-top", "right-top", "left-bottom", "right-bottom")
+        val out = mutableListOf<Bubble>()
+        val lines = text.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+        for (i in lines.indices) {
+            val line = lines[i]
+            var kind = "narration"
+            if (line.contains("「") || line.contains("『")) kind = "speech"
+            else if (line.contains("【")) kind = "thought"
+            val speaker = if (kind == "narration") "" else (roleNames.getOrNull(i) ?: roleNames.firstOrNull() ?: "")
+            out.add(Bubble(
+                character = speaker.ifEmpty { null },
+                kind = kind,
+                text = stripTrailingPunctuation(applyBanned(line, bannedWords)),
+                position = posCycle[out.size % posCycle.size],
+            ))
+        }
+        return out
+    }
+
+    /** 分镜页生图提示词（对齐 web autoPagePrompt：参考图序号映射 + anchor 外貌要点 + 无图文字兜底） */
+    fun autoPagePrompt(page: Page, data: ProjectData, styleText: String, settings: Settings): String {
+        val charMap = data.characters.associateBy { it.id }
+        val chars = page.panels.flatMap { it.characters }.mapNotNull { charMap[it] }.distinctBy { it.id }
+        val scenes = page.panels.map { it.scene }.filter { it.isNotBlank() }
+            .mapNotNull { name -> data.scenes.find { it.name == name } }.distinctBy { it.id }
+        val refParts = mutableListOf<String>()
+        val refChars = chars.filter { !it.image.isNullOrBlank() }
+        val refScenes = scenes.filter { !it.image.isNullOrBlank() }
+        var refNo = 1
+        if (refChars.isNotEmpty()) refParts.add(
+            "角色参考图（按传参图片顺序一一对应）：" +
+                refChars.joinToString("、") { "第${refNo++}张=角色「${it.name}」" } +
+                "——每个角色的人物形象以对应序号参考图为准"
+        )
+        if (refScenes.isNotEmpty()) refParts.add(
+            "场景参考图：" +
+                refScenes.joinToString("、") { "第${refNo++}张=场景「${it.name}」" } +
+                "——环境以对应参考图为准"
+        )
+        if (chars.isNotEmpty()) refParts.add(
+            "【在场角色·外貌要点（最高优先级）】" +
+                chars.joinToString("；") { "「${it.name}」=${it.anchor.trim().ifEmpty { "（无描述）" }}" } +
+                "。每格画面中每个角色的发型发色、服装、配饰必须同时符合其参考图与本要点，重点核对配饰归属：要点写「无配饰」的角色画面中绝不能出现任何配饰，某角色独有的配饰（发卡、耳饰、眼镜等）只能戴在该角色身上，禁止串到其他角色"
+        )
+        if (refScenes.isNotEmpty() && refChars.size >= 2) {
+            refParts.add("【多角色区分（最高优先级）】多人同框时每人的发型发色、服装款式与颜色、配饰严格按各自参考图与外貌要点，禁止互相串用")
+        }
+        val noImgNotes = mutableListOf<String>()
+        for (c in chars.filter { it.image.isNullOrBlank() }) {
+            noImgNotes.add("角色「${c.name}」没有参考图，外貌着装严格按此描述绘制：${c.prompt.ifBlank { c.anchor }.trim().ifEmpty { "（无描述，按画风与剧情合理绘制）" }}")
+        }
+        for (s in scenes.filter { it.image.isNullOrBlank() }) {
+            noImgNotes.add("场景「${s.name}」没有参考图，环境氛围严格按此描述绘制：${s.prompt.ifBlank { s.anchor }.trim().ifEmpty { "（无描述，按场景名与剧情合理绘制）" }}")
+        }
+        if (noImgNotes.isNotEmpty()) refParts.add("【无图资产·文字兜底（最高优先级）】${noImgNotes.joinToString("；")}")
+
+        val desc = page.description?.trim()
+            ?: page.panels.map { it.imagePrompt }.filter { it.isNotBlank() }.joinToString("\\n")
+                .ifEmpty {
+                    page.panels.flatMap { pn -> pn.bubbles.map { b ->
+                        (if (b.kind == "narration") "旁白：" else if (b.kind == "thought") "心声：" else "台词：") + b.text
+                    } }.joinToString(" ")
+                }
+        val bubbleLines = page.panels.flatMap { pn -> pn.bubbles.map { b ->
+            (if (b.kind == "narration") "旁白：" else if (b.kind == "thought") "心声：" else "台词：") + b.text
+        } }
+        val hasMark = bubbleLines.any { Regex("~~[^~]+~~").containsMatchIn(it) }
+        val descWithBanned = if (hasMark) "$desc\n【本页台词（含违禁词划线标记，逐字画进气泡）】\n${bubbleLines.joinToString("\n")}" else desc
+        return buildDesktopShotImagePrompt(
+            styleText,
+            sanitizeForImage(refParts.joinToString("；")),
+            sanitizeForImage(descWithBanned),
+            settings.imageRatio.ifEmpty { "3:2" },
+            hasMark,
+        )
+    }
+
+    private const val NO_TEXT = "画面中绝对不要出现任何文字、字母、数字或水印。"
+    private const val OBJECT_STYLE_NOTE =
+        "【画风适配】上述画风描述中的人物专属内容（头身比例、脸型五官、发型发色、四肢与手部画法、表情神态）仅适用于角色绘制；本图是场景/道具，只取画风中的线条粗细、上色方式、配色倾向、光影与质感特征来呈现物体与环境，保持与角色同一绘画风格；画面中禁止出现人物、角色或任何拟人化生物。"
+    private const val SCENE_NO_PEOPLE =
+        "【最高优先级·纯空镜】这是无人的环境参考图，只画建筑、陈设、自然景物。画面中绝对禁止出现：人物、人体任何部位（脸、手、腿）、人影、人形剪影、雕像人形、镜中人、窗户里的人；也禁止出现暗示有人活动的痕迹（刚离开的座椅、点燃的香烛、摆放好的餐具、晾晒的衣物）。人物只会出现在后续分镜画面里，本图永远不画人。"
+
+    private fun faceConsistencyRule(style: String): String =
+        if (Regex("脸型基准|脸型五官基准").containsMatchIn(style))
+            "【脸型一致性·最高优先级】画风中已定义统一的脸型骨架基准，所有角色（不限男女、不分年龄）的脸型轮廓与五官画法一律严格服从该基准并在全项目保持同一套骨架；角色外貌设定里出现的脸型与五官词（如鹅蛋脸、瓜子脸、圆脸、方脸、剑眉星目、杏眼、柳眉、瞳色等）只作为气质与神态参考，不得据此改变脸型骨架，人物身份只靠发型、发色、发饰、年龄、服饰与气质区分。"
+        else ""
+
+    private fun mixedStyleRule(style: String, shot: String = ""): String {
+        if (!Regex("景别切换|按镜头景别|按画面景别").containsMatchIn(style)) return ""
+        val closeup = Regex("特写|近景|脸部|面部|大特写|close.?up", RegexOption.IGNORE_CASE).containsMatchIn(shot.trim())
+        return if (closeup)
+            "【画风景别规则·本格执行·最高优先级】画风声明了五官画法按画面景别切换。本格为近景/特写，五官必须采用画风描述中「近景特写」对应的那一套画法，不要用全身/远景的那一套。"
+        else
+            "【画风景别规则·本图执行·最高优先级】画风声明了五官画法按画面景别切换。本图为全身/中远景构图，五官必须采用画风描述中「全身/中远景」对应的那一套画法；即使头部在画面里偏大也不算特写。"
+    }
+
+    private fun mixedSheetRule(style: String): String =
+        if (Regex("景别切换|按镜头景别|按画面景别").containsMatchIn(style))
+            "【画风景别规则·设定板分区执行·最高优先级】画风要求中声明了五官画法按画面景别切换，本设定板内两种景别并存、按分区各自执行画风对应景别声明的那套画法：①全身三视图（正面/九十度侧面/背面）属于全身构图，按画风描述中「全身/中远景」对应的那套画法画；②「表情」与「头部角度」两组五格属于头肩面部特写，按画风描述中「近景特写」对应的那套画法画。各分区严格采用画风对应景别的画法，不要混用。"
+        else ""
+
+    private fun stripBannedMarks(s: String) = s.replace("~~", "")
+
+    /** 资产图提示词（对齐 web buildAssetPrompt） */
+    fun buildAssetPrompt(asset: Asset, style: String, sheet: Boolean): String {
+        val anchor = sanitizeForImage(stripBannedMarks(asset.anchor))
+        val desc = sanitizeForImage(stripBannedMarks(asset.prompt))
+        if (asset.type == "character") {
+            if (!sheet) {
+                return "${mixedStyleRule(style, "全身")}角色设定立绘，全身正面站姿，自然放松。画面中只允许出现这一个角色（单人），绝对不要画第二个人物、旁观者或镜像分身。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}浅灰纯色背景，光线均匀，高清细节。$NO_TEXT"
+            }
+            val extraRules = listOf(mixedSheetRule(style), faceConsistencyRule(style)).filter { it.isNotBlank() }.joinToString("\n")
+            val head = if (extraRules.isNotBlank()) "$extraRules\n\n" else ""
+            return head + buildDesktopCharacterSheetPrompt(sanitizeForImage(asset.name), sanitizeForImage(asset.brief.orEmpty()), anchor, style, "3:2")
+        }
+        if (asset.type == "scene") {
+            if (!sheet) {
+                return "漫画场景空镜设定图。$SCENE_NO_PEOPLE场景：$desc。统一画风：$style。$OBJECT_STYLE_NOTE画面充满整张画布，边缘到边缘，上下左右不留白边、不加边框。构图完整、光照自然，高清细节。$NO_TEXT"
+            }
+            return buildDesktopScenePrompt(style, sanitizeForImage(asset.name), desc.ifBlank { anchor })
+        }
+        if (!sheet) {
+            return "漫画道具设定图，单个主体居中，白底。道具：$desc。统一画风：$style。$OBJECT_STYLE_NOTE高清细节。$NO_TEXT"
+        }
+        return "漫画道具设定图，单张画布分栏版式：\n- 左约 2/3：道具主体大图（3/4 角度展示整体造型，白色纯背景）\n- 右约 1/3：带浅灰小标题的子面板——正面视图、侧面视图、细节特写（材质/纹理/机关）\n- 所有视图为同一道具、同材质同配色同比例；白色纯背景，浅灰细分隔线，面板可印视图小标题（如「正面」「侧面」「细节」），除版式内小标题外不要出现其他文字\n道具：$desc。统一画风（所有视图严格一致）：$style。$OBJECT_STYLE_NOTE高清细节。"
+    }
+}

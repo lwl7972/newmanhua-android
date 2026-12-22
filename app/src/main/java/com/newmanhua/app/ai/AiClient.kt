@@ -1,0 +1,386 @@
+package com.newmanhua.app.ai
+
+import com.newmanhua.app.data.AppJson
+import com.newmanhua.app.data.ImageRepo
+import com.newmanhua.app.data.Store
+import com.newmanhua.app.model.ModelCaps
+import com.newmanhua.app.model.Provider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.util.Base64
+import java.util.concurrent.TimeUnit
+
+val RATE_LIMIT_BACKOFF_MS = longArrayOf(30_000, 60_000, 120_000, 240_000, 300_000)
+
+fun isRateLimit(e: Throwable): Boolean =
+    Regex("HTTP 429|rate.?limit|tpm/rpm|RateLimit|限流", RegexOption.IGNORE_CASE).containsMatchIn(e.message.orEmpty())
+
+private val client = OkHttpClient.Builder()
+    .connectTimeout(60, TimeUnit.SECONDS)
+    .readTimeout(600, TimeUnit.SECONDS)
+    .writeTimeout(600, TimeUnit.SECONDS)
+    .build()
+
+private fun base(url: String) = url.trimEnd('/')
+
+private fun endpointCandidates(baseUrl: String, ep: String): List<String> {
+    val b = base(baseUrl)
+    return if (b.endsWith("/v1")) listOf("$b/$ep") else listOf("$b/v1/$ep", "$b/$ep")
+}
+
+private fun isConnectionError(e: Throwable): Boolean =
+    e is IOException && Regex("timeout|reset|refused|hang up|ECONNRESET|ETIMEDOUT|EOF", RegexOption.IGNORE_CASE)
+        .containsMatchIn(e.message.orEmpty())
+
+private suspend fun <T> doFetch(block: () -> T): T {
+    for (attempt in 0..2) {
+        try {
+            return withContext(Dispatchers.IO) { block() }
+        } catch (e: Exception) {
+            if (attempt < 2 && isConnectionError(e)) {
+                delay(800L * (attempt + 1))
+                continue
+            }
+            throw e
+        }
+    }
+    throw IllegalStateException("unreachable")
+}
+
+private fun execute(url: String, requestBuilder: Request.Builder, timeoutMs: Long): String {
+    val req = requestBuilder.url(url).build()
+    client.newCall(req).execute().use { res ->
+        val text = res.body?.string().orEmpty()
+        if (!res.isSuccessful) {
+            throw IllegalStateException("请求失败 HTTP ${res.code}: ${text.take(400)}")
+        }
+        return text
+    }
+}
+
+private suspend fun rememberProvider(provider: Provider, block: (Provider) -> Unit) {
+    Store.update { d ->
+        d.providers.find { it.id == provider.id }?.let(block)
+    }
+}
+
+private fun capsOf(provider: Provider, model: String): ModelCaps =
+    provider.modelCaps[model] ?: ModelCaps()
+
+/** 端点探测：优先记忆端点，404/405 时清除重探 */
+private suspend fun apiPost(provider: Provider, kind: String, ep: String, body: JsonObject): JsonObject {
+    val json = body.toString()
+    val remembered = provider.endpoints[kind]
+    if (remembered != null) {
+        try {
+            val text = doFetch {
+                execute(
+                    remembered,
+                    Request.Builder().post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                        .header("Authorization", "Bearer ${provider.apiKey}"),
+                    600_000,
+                )
+            }
+            return AppJson.parseToJsonElement(text) as JsonObject
+        } catch (e: Exception) {
+            if (e.message?.contains("HTTP 404") == true || e.message?.contains("HTTP 405") == true) {
+                rememberProvider(provider) { it.endpoints.remove(kind) }
+            } else throw e
+        }
+    }
+    var lastErr: Exception? = null
+    for (url in endpointCandidates(provider.baseUrl, ep)) {
+        try {
+            val text = doFetch {
+                execute(
+                    url,
+                    Request.Builder().post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                        .header("Authorization", "Bearer ${provider.apiKey}"),
+                    600_000,
+                )
+            }
+            rememberProvider(provider) { it.endpoints[kind] = url }
+            return AppJson.parseToJsonElement(text) as JsonObject
+        } catch (e: Exception) {
+            if (e.message?.contains("HTTP 404") == true || e.message?.contains("HTTP 405") == true) {
+                lastErr = e
+                continue
+            }
+            throw e
+        }
+    }
+    throw IllegalStateException("所有端点候选均不可用：${lastErr?.message}")
+}
+
+/** OpenAI 兼容 chat/completions（支持视觉消息），对齐 web ai.ts 的限流/上限学习逻辑 */
+suspend fun chat(
+    provider: Provider,
+    model: String,
+    messages: List<JsonObject>,
+    maxTokens: Int,
+    temperature: Double = 0.7,
+): String {
+    val caps = capsOf(provider, model)
+    val capped = caps.chatMaxTokens?.let { minOf(maxTokens, it) } ?: maxTokens
+    val effective = caps.reasoningMinTokens?.let { maxOf(capped, it) } ?: capped
+    var payload = buildJsonObject(
+        "model" to JsonPrimitive(model),
+        "messages" to JsonArray(messages),
+        "max_tokens" to JsonPrimitive(effective),
+        "temperature" to JsonPrimitive(temperature),
+    )
+    var data: JsonObject
+    try {
+        data = apiPost(provider, "chat", "chat/completions", payload)
+    } catch (e: Exception) {
+        val msg = e.message.orEmpty()
+        val rateLimited = isRateLimit(e)
+        if (caps.chatMaxTokens == null && Regex("max_tokens|max tokens|too large|context length", RegexOption.IGNORE_CASE).containsMatchIn(msg)) {
+            rememberProvider(provider) {
+                it.modelCaps[model] = (it.modelCaps[model] ?: ModelCaps()).copy(chatMaxTokens = 8192)
+            }
+            payload = buildJsonObject(
+                "model" to JsonPrimitive(model),
+                "messages" to JsonArray(messages),
+                "max_tokens" to JsonPrimitive(minOf(maxTokens, 8192)),
+                "temperature" to JsonPrimitive(temperature),
+            )
+            data = apiPost(provider, "chat", "chat/completions", payload)
+        } else if (rateLimited && caps.chatMaxTokens == null && effective > 8192) {
+            rememberProvider(provider) {
+                it.modelCaps[model] = (it.modelCaps[model] ?: ModelCaps()).copy(chatMaxTokens = 8192)
+            }
+            payload = buildJsonObject(
+                "model" to JsonPrimitive(model),
+                "messages" to JsonArray(messages),
+                "max_tokens" to JsonPrimitive(8192),
+                "temperature" to JsonPrimitive(temperature),
+            )
+            data = apiPost(provider, "chat", "chat/completions", payload)
+        } else if (rateLimited && caps.chatMaxTokens != null && caps.chatMaxTokens!! > 4096) {
+            val next = maxOf(4096, caps.chatMaxTokens!! / 2)
+            rememberProvider(provider) {
+                it.modelCaps[model] = (it.modelCaps[model] ?: ModelCaps()).copy(chatMaxTokens = next)
+            }
+            throw e
+        } else throw e
+    }
+    val choice = (data["choices"] as? JsonArray)?.firstOrNull() as? JsonObject
+    val message = choice?.get("message") as? JsonObject
+    val content = (message?.get("content") as? JsonPrimitive)?.content
+    if (!content.isNullOrBlank()) return content
+    val reasoning = (message?.get("reasoning_content") as? JsonPrimitive)?.content
+    if (!reasoning.isNullOrBlank()) {
+        val next = minOf(
+            caps.reasoningMinTokens?.let { it * 2 } ?: maxOf(effective, 8192),
+            16384,
+        )
+        if (caps.reasoningMinTokens == null || caps.reasoningMinTokens!! < next) {
+            rememberProvider(provider) {
+                it.modelCaps[model] = (it.modelCaps[model] ?: ModelCaps()).copy(reasoningMinTokens = next)
+            }
+            val data2 = apiPost(
+                provider, "chat", "chat/completions",
+                buildJsonObject(
+                    "model" to JsonPrimitive(model),
+                    "messages" to JsonArray(messages),
+                    "max_tokens" to JsonPrimitive(next),
+                    "temperature" to JsonPrimitive(temperature),
+                ),
+            )
+            val content2 = (((data2["choices"] as? JsonArray)?.firstOrNull() as? JsonObject)
+                ?.get("message") as? JsonObject)?.get("content") as? JsonPrimitive
+            if (!content2?.content.isNullOrBlank()) return content2!!.content
+        }
+    }
+    throw IllegalStateException("文本模型返回内容为空")
+}
+
+// ---------- 尺寸表（逐字对齐 web ai.ts） ----------
+private val PIXEL_SIZE_TABLE = mapOf(
+    "1K" to mapOf("1:1" to "1024x1024", "3:4" to "864x1152", "4:3" to "1152x864", "16:9" to "1280x720", "9:16" to "720x1280", "2:3" to "832x1248", "3:2" to "1248x832", "21:9" to "1344x576"),
+    "2K" to mapOf("1:1" to "2048x2048", "3:4" to "1728x2304", "4:3" to "2304x1728", "16:9" to "2048x1152", "9:16" to "1152x2048", "2:3" to "1664x2496", "3:2" to "2496x1664", "21:9" to "3024x1296"),
+    "3K" to mapOf("1:1" to "2560x2560", "3:4" to "2208x2944", "4:3" to "2944x2208", "16:9" to "3328x1872", "9:16" to "1872x3328", "2:3" to "2080x3120", "3:2" to "3120x2080", "21:9" to "3696x1584"),
+    "4K" to mapOf("1:1" to "2880x2880", "3:4" to "2448x3264", "4:3" to "3264x2448", "16:9" to "3840x2160", "9:16" to "2160x3840", "2:3" to "2336x3504", "3:2" to "3504x2336", "21:9" to "3696x1584"),
+)
+
+private fun standardSize(ratio: String): String {
+    val parts = ratio.split(":").mapNotNull { it.toIntOrNull() }
+    if (parts.size != 2) return "1024x1024"
+    val (w, h) = parts
+    return when {
+        w > h -> "1536x1024"
+        h > w -> "1024x1536"
+        else -> "1024x1024"
+    }
+}
+
+private fun sizeStyleFor(provider: Provider, model: String, caps: ModelCaps): String {
+    caps.imageSizeFormat?.let { return it }
+    val m = model.lowercase()
+    if (provider.id == "agnes" && m.startsWith("agnes-image-")) return "tier"
+    return "pixel"
+}
+
+private fun sizeParams(style: String, size: String, ratio: String): Map<String, String> {
+    val tier = size.uppercase()
+    val r = ratio.ifEmpty { "1:1" }
+    return when (style) {
+        "tier" -> mapOf("size" to tier, "ratio" to r)
+        "standard" -> mapOf("size" to standardSize(r))
+        else -> mapOf("size" to (PIXEL_SIZE_TABLE[tier]?.get(r)
+            ?: PIXEL_SIZE_TABLE[tier]?.get("1:1")
+            ?: PIXEL_SIZE_TABLE["2K"]!!["1:1"]!!))
+    }
+}
+
+private fun buildImageBody(model: String, prompt: String, sp: Map<String, String>, caps: ModelCaps, refs: List<String>): JsonObject {
+    val m = mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
+        "model" to JsonPrimitive(model),
+        "prompt" to JsonPrimitive(prompt),
+    )
+    for ((k, v) in sp) m[k] = JsonPrimitive(v)
+    if (caps.noResponseFormatFlags != true) {
+        m["return_base64"] = JsonPrimitive(true)
+        m["extra_body"] = buildJsonObject("response_format" to JsonPrimitive("b64_json"))
+    }
+    if (refs.isNotEmpty()) m["image"] = JsonArray(refs.map { JsonPrimitive(it) })
+    return JsonObject(m)
+}
+
+private suspend fun apiPostEdits(
+    provider: Provider,
+    model: String,
+    prompt: String,
+    sp: Map<String, String>,
+    refs: List<String>,
+): JsonObject {
+    val build = {
+        val builder = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("model", model)
+            .addFormDataPart("prompt", prompt)
+        sp["size"]?.let { builder.addFormDataPart("size", it) }
+        sp["ratio"]?.let { builder.addFormDataPart("ratio", it) }
+        for (r in refs) {
+            val comma = r.indexOf(',')
+            val raw = if (comma >= 0 && r.startsWith("data:")) r.substring(comma + 1) else r
+            val bytes = Base64.getDecoder().decode(raw)
+            builder.addFormDataPart("image[]", "ref.jpg", bytes.toRequestBody("image/jpeg".toMediaType()))
+        }
+        builder.build()
+    }
+    val remembered = provider.endpoints["imageEdit"]
+    val candidates = if (remembered != null) listOf(remembered) else endpointCandidates(provider.baseUrl, "images/edits")
+    var lastErr: Exception? = null
+    for (url in candidates) {
+        try {
+            val text = doFetch { execute(url, Request.Builder().post(build()).header("Authorization", "Bearer ${provider.apiKey}"), 360_000) }
+            if (remembered == null) rememberProvider(provider) { it.endpoints["imageEdit"] = url }
+            return AppJson.parseToJsonElement(text) as JsonObject
+        } catch (e: Exception) {
+            if (e.message?.contains("HTTP 404") == true || e.message?.contains("HTTP 405") == true) {
+                lastErr = e
+                continue
+            }
+            throw e
+        }
+    }
+    throw IllegalStateException("所有 edits 端点候选均不可用：${lastErr?.message}")
+}
+
+private fun dataUriToBytes(dataUri: String): ByteArray {
+    val comma = dataUri.indexOf(',')
+    val b64 = if (comma >= 0 && dataUri.startsWith("data:")) dataUri.substring(comma + 1) else dataUri
+    return Base64.getDecoder().decode(b64)
+}
+
+private fun extractImage(data: JsonObject): ByteArray {
+    val item = (data["data"] as? JsonArray)?.firstOrNull()
+        ?: (data["images"] as? JsonArray)?.firstOrNull()
+        ?: data
+    fun str(v: kotlinx.serialization.json.JsonElement?): String? = (v as? JsonPrimitive)?.content
+    val b64 = if (item is JsonPrimitive) item.content
+    else str((item as? JsonObject)?.get("b64_json")) ?: str((item as? JsonObject)?.get("image"))
+    if (!b64.isNullOrBlank() && !b64.startsWith("http")) return dataUriToBytes(b64)
+    val obj = item as? JsonObject
+    val url = str(obj?.get("url")) ?: str(obj?.get("image_url"))
+        ?: str((obj?.get("image_url") as? JsonObject)?.get("url"))
+    if (!url.isNullOrBlank() && url.startsWith("http")) {
+        val bytes = doFetch {
+            client.newCall(Request.Builder().url(url).build()).execute().use { r ->
+                if (!r.isSuccessful) throw IllegalStateException("下载生成图片失败 HTTP ${r.code}")
+                r.body?.bytes() ?: throw IllegalStateException("下载图片为空")
+            }
+        }
+        return bytes
+    }
+    throw IllegalStateException("图像模型未返回图片: ${data.toString().take(300)}")
+}
+
+/** 生图：对齐 web 的 generations / edits 自动切换与 response_format 标记降级 */
+suspend fun generateImage(
+    provider: Provider,
+    model: String,
+    prompt: String,
+    size: String,
+    ratio: String,
+    refs: List<String>,
+    category: String,
+    prefix: String,
+): String {
+    val caps = capsOf(provider, model)
+    val style = sizeStyleFor(provider, model, caps)
+    val sp = sizeParams(style, size, ratio)
+    val hasRefs = refs.isNotEmpty()
+
+    suspend fun callEdits(): ByteArray = extractImage(apiPostEdits(provider, model, prompt, sp, refs))
+
+    if (hasRefs && caps.refMode == "edits") return ImageRepo.save(callEdits(), category, prefix)
+
+    return try {
+        val data = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps, refs))
+        ImageRepo.save(extractImage(data), category, prefix)
+    } catch (e: Exception) {
+        val msg = e.message.orEmpty()
+        val isSizeError = Regex("尺寸|size.{0,24}(无效|不支持|错误|invalid|not allowed|exceeds)|invalid.{0,24}size|像素|maximum.*size", RegexOption.IGNORE_CASE).containsMatchIn(msg)
+        if (isSizeError) throw IllegalStateException("[$model] images/generations 尺寸参数被拒绝：$sp；原始错误：${msg.take(180)}")
+        if (hasRefs && caps.refMode != "edits" && Regex("unexpected_image_input|不接受参考图|不接受.*蒙版|图片编辑接口", RegexOption.IGNORE_CASE).containsMatchIn(msg)) {
+            rememberProvider(provider) {
+                it.modelCaps[model] = (it.modelCaps[model] ?: ModelCaps()).copy(refMode = "edits")
+            }
+            return ImageRepo.save(callEdits(), category, prefix)
+        }
+        val isParamFlag = Regex("unknown parameter|unexpected parameter|unsupported parameter|return_base64|response_format|extra_body", RegexOption.IGNORE_CASE).containsMatchIn(msg)
+        if (caps.noResponseFormatFlags != true && isParamFlag) {
+            rememberProvider(provider) {
+                it.modelCaps[model] = (it.modelCaps[model] ?: ModelCaps()).copy(noResponseFormatFlags = true)
+            }
+            val data2 = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps.copy(noResponseFormatFlags = true), refs))
+            return ImageRepo.save(extractImage(data2), category, prefix)
+        }
+        throw e
+    }
+}
+
+private fun buildJsonObject(vararg pairs: Pair<String, kotlinx.serialization.json.JsonElement>): JsonObject = JsonObject(pairs.toMap())
+
+fun resolveModel(key: String, kind: String): Pair<Provider, String> {
+    val parts = key.split(":", limit = 2)
+    val pid = parts[0]
+    val model = parts.getOrNull(1).orEmpty()
+    val p = Store.data.providers.find { it.id == pid && it.enabled }
+        ?: Store.data.providers.firstOrNull { it.enabled }
+        ?: throw IllegalStateException("没有可用的服务商，请先在设置里填写 API 密钥")
+    if (p.apiKey.isBlank()) throw IllegalStateException("服务商「${p.name}」未填写 API 密钥")
+    return p to model.ifEmpty { if (kind == "chat") p.chatModels.firstOrNull() else p.imageModels.firstOrNull() ?: "" }
+}

@@ -1,0 +1,119 @@
+package com.newmanhua.app.data
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.Base64
+import kotlin.math.max
+
+/** 图片私有目录管理：引用格式沿用 web 的 /files/<rel>?v=...，删除与重新生成时同步清理磁盘文件。 */
+object ImageRepo {
+    private lateinit var root: File
+
+    fun init(context: Context) {
+        root = File(context.filesDir, "images")
+        root.mkdirs()
+    }
+
+    /** AI 返回图片统一转为高质量 JPEG（长边≤2048，q90），手机端内存/体积可控 */
+    fun normalize(bytes: ByteArray): ByteArray {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) throw IllegalArgumentException("无法解析图片尺寸")
+        var sample = 1
+        while (max(w / sample, h / sample) > 2048) sample *= 2
+        val bmp = BitmapFactory.decodeByteArray(
+            bytes, 0, bytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sample },
+        ) ?: throw IllegalArgumentException("图片解码失败")
+        return try {
+            val out = ByteArrayOutputStream()
+            if (!bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)) {
+                throw IllegalStateException("JPEG 编码失败")
+            }
+            out.toByteArray()
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    fun save(raw: ByteArray, category: String, prefix: String): String {
+        val bytes = normalize(raw)
+        val dir = File(root, safeCategory(category))
+        dir.mkdirs()
+        val name = "${safeName(prefix)}_${System.currentTimeMillis()}_${(Math.random() * 1e6).toInt()}.jpg"
+        val file = File(dir, name)
+        file.writeBytes(bytes)
+        return "/files/${safeCategory(category)}/$name"
+    }
+
+    fun abs(ref: String?): File? {
+        var rel = ref ?: return null
+        val q = rel.indexOf('?')
+        if (q >= 0) rel = rel.substring(0, q)
+        if (rel.startsWith("/files/")) rel = rel.substring("/files/".length)
+        rel = rel.trimStart('/')
+        val parts = rel.split('/')
+        if (parts.any { it == ".." || it.isEmpty() || it.contains('\\') }) return null
+        val f = File(root, parts.joinToString(File.separator))
+        return if (f.exists() && f.isFile) f else null
+    }
+
+    fun readBytes(ref: String?): ByteArray? = abs(ref)?.readBytes()
+
+    fun dataUri(ref: String?): String? {
+        val f = abs(ref) ?: return null
+        val b64 = Base64.getEncoder().encodeToString(f.readBytes())
+        return "data:image/jpeg;base64,$b64"
+    }
+
+    /** 删除单个引用对应的磁盘文件；引用为空或非法时忽略 */
+    fun delete(ref: String?) {
+        val f = abs(ref) ?: return
+        runCatching { if (!f.delete()) f.deleteOnExit() }
+    }
+
+    fun deleteAll(refs: Collection<String?>) {
+        for (r in refs) delete(r)
+    }
+
+    /** 扫描磁盘上全部图片引用 */
+    fun scanAllRefs(): Set<String> {
+        if (!root.exists()) return emptySet()
+        val out = mutableSetOf<String>()
+        root.walkTopDown().filter { it.isFile }.forEach { f ->
+            val rel = f.relativeTo(root).path.replace(File.separatorChar, '/')
+            if (rel.startsWith("..")) return@forEach
+            out += "/files/$rel"
+        }
+        return out
+    }
+
+    /** 清理不再被任何项目引用的孤儿图片（删除/重生成/重解析后调用） */
+    fun gc(keep: Set<String>): Int {
+        var removed = 0
+        for (ref in scanAllRefs() - keep) {
+            val f = abs(ref)
+            if (f != null && f.delete()) removed++
+        }
+        root.walkTopDown().filter { it.isDirectory && it != root }.forEach { dir ->
+            if (dir.listFiles().isNullOrEmpty()) runCatching { dir.delete() }
+        }
+        return removed
+    }
+
+    fun clearAll() {
+        root.deleteRecursively()
+        root.mkdirs()
+    }
+
+    private fun safeCategory(c: String): String =
+        c.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.ifEmpty { "misc" }
+
+    private fun safeName(s: String): String =
+        s.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(48).ifEmpty { "img" }
+}

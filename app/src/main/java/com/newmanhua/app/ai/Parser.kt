@@ -1,0 +1,388 @@
+package com.newmanhua.app.ai
+
+import com.newmanhua.app.data.ImageRepo
+import com.newmanhua.app.data.Store
+import com.newmanhua.app.model.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
+import kotlin.math.max
+
+private fun newId(prefix: String) = "${prefix}_${System.currentTimeMillis()}_${(Math.random() * 1e6).toInt()}"
+
+private fun str(v: kotlinx.serialization.json.JsonElement?): String =
+    (v as? JsonPrimitive)?.content?.trim() ?: ""
+
+private fun strList(v: kotlinx.serialization.json.JsonElement?): List<String> =
+    (v as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content?.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
+
+private suspend fun <T> retryRateLimit(
+    attempts: Int,
+    onProgress: (String) -> Unit,
+    retryNonRateLimit: Boolean = false,
+    block: suspend () -> T,
+): T {
+    var last: Exception? = null
+    for (attempt in 0 until attempts) {
+        try {
+            return block()
+        } catch (e: Exception) {
+            last = e
+            if (isRateLimit(e) && attempt < attempts - 1) {
+                val wait = RATE_LIMIT_BACKOFF_MS[minOf(attempt, RATE_LIMIT_BACKOFF_MS.size - 1)]
+                onProgress("触发限流，等待 ${wait / 1000} 秒后重试（${attempt + 1}/$attempts）")
+                delay(wait)
+            } else if (retryNonRateLimit && attempt < attempts - 1) {
+                onProgress("请求失败，重试 ${attempt + 1}/$attempts：${e.message?.take(80)}")
+                delay(1000L * (attempt + 1))
+            } else throw e
+        }
+    }
+    throw last ?: IllegalStateException("重试耗尽")
+}
+
+/** 小说解析：S2C 分块 → 后校验 → FJC 描述词 → 资产/页面构建 → 清理旧图 */
+suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): String = withContext(Dispatchers.IO) {
+    val d = Store.data
+    val project = d.projects.find { it.id == projectId } ?: throw IllegalStateException("项目不存在")
+    val novel = project.novelText.trim()
+    if (novel.isEmpty()) throw IllegalStateException("请先导入小说内容")
+    val settings = d.settings
+    val styleText = settings.style
+    val (provider, chatModel) = resolveModel(settings.analyzeModel, "chat")
+    val maxShotLines = maxOf(1, minOf(9, settings.maxPanels))
+
+    // ---------- S2C 分块 ----------
+    fun s2cChunkLines(lines: List<String>, softChars: Int = 2400, softLines: Int = 48, hardChars: Int = 3600, hardLines: Int = 72): List<String> {
+        val chunks = mutableListOf<String>()
+        val buf = mutableListOf<String>()
+        var chars = 0
+        fun flush() {
+            val t = buf.joinToString("\n").trim()
+            if (t.isNotEmpty()) chunks.add(t)
+            buf.clear(); chars = 0
+        }
+        for (ln in lines) {
+            buf.add(ln); chars += ln.length
+            val over = chars >= softChars || buf.size >= softLines
+            val hard = chars >= hardChars || buf.size >= hardLines
+            if (hard || (over && ln.isBlank())) flush()
+        }
+        flush()
+        return chunks
+    }
+
+    val chunks = s2cChunkLines(novel.split(Regex("\r?\n")))
+    onProgress("S2C 分块解析（共 ${chunks.size} 块）")
+    val roles = LinkedHashMap<String, Pair<String, String>>() // name -> occupation to information
+    val envs = LinkedHashMap<String, String>()
+    val shots = mutableListOf<Triple<String, List<String>, String>>() // text, role, cname
+
+    for (ci in chunks.indices) {
+        val known = roles.map { (name, v) -> Prompts.S2CKnownRole(name, v.first, v.second) }
+        val knownEnvs = envs.map { it.key to it.value }
+        val msgs = Prompts.buildS2CMessages(
+            ci, chunks[ci], known, styleText, d.bannedWords, maxShotLines, knownEnvs,
+        )
+        val obj = retryRateLimit(5, onProgress, retryNonRateLimit = true) {
+            onProgress("S2C 解析第 ${ci + 1}/${chunks.size} 块")
+            val raw = chat(provider, chatModel, msgs, provider.maxTokens ?: settings.maxTokens, temperature = 0.0)
+            val parsed = Prompts.extractJson(raw)
+            if (parsed["roles"] !is JsonArray || parsed["environment"] !is JsonArray || parsed["storyboard"] !is JsonArray) {
+                throw IllegalStateException("S2C 返回缺少 roles/environment/storyboard 字段（疑似截断）")
+            }
+            parsed
+        }
+        for (r in (obj["roles"] as JsonArray)) {
+            val item = r as? JsonObject ?: continue
+            val nm = str(item["role"])
+            if (nm.isEmpty()) continue
+            val occ = str(item["occupation"])
+            val info = str(item["information"])
+            val prev = roles[nm]
+            if (prev == null) roles[nm] = occ to info
+            else roles[nm] = (prev.first.ifEmpty { occ }) to (prev.second.ifEmpty { info })
+        }
+        val cnameByNum = mutableMapOf<String, String>()
+        for (e in (obj["environment"] as JsonArray)) {
+            val item = e as? JsonObject ?: continue
+            val nm = str(item["cname"])
+            if (nm.isEmpty()) continue
+            cnameByNum[str(item["cnum"])] = nm
+            val text = str(item["text"])
+            val prev = envs[nm]
+            if (prev == null || prev.length < text.length) envs[nm] = text
+        }
+        for (sb in (obj["storyboard"] as JsonArray)) {
+            val item = sb as? JsonObject ?: continue
+            val text = str(item["text"])
+            if (text.isEmpty()) continue
+            val roleList = strList(item["role"])
+            val key = str(item["cnum"])
+            shots.add(Triple(text, roleList, cnameByNum[key] ?: key))
+        }
+    }
+
+    // ---------- 后校验：引号闭合 / 跨条目续行 / 安全重切 ----------
+    fun openCount(s: String): Int =
+        Regex("[「『【]").findAll(s).count() - Regex("[」』】]").findAll(s).count()
+
+    fun healLines(text: String): MutableList<String> {
+        val out = mutableListOf<String>()
+        for (l in text.split("\n").map { it.trim() }.filter { it.isNotEmpty() }) {
+            if (out.isNotEmpty() && openCount(out.last()) > 0) out[out.size - 1] += l
+            else out.add(l)
+        }
+        return out
+    }
+
+    val shotLines = shots.map { healLines(it.first) }.toMutableList()
+    var healed = 0
+    for (i in 0 until shots.size - 1) {
+        if (shots[i].third != shots[i + 1].third) continue
+        while (shotLines[i].isNotEmpty() && openCount(shotLines[i].last()) > 0 && shotLines[i + 1].isNotEmpty()) {
+            shotLines[i].add(shotLines[i + 1].removeAt(0))
+            healed++
+        }
+    }
+    fun rechunk(lines: List<String>): List<List<String>> {
+        if (lines.size <= maxShotLines) return listOf(lines)
+        val parts = mutableListOf<List<String>>()
+        val cur = mutableListOf<String>()
+        for (l in lines) {
+            cur.add(l)
+            if (cur.size >= 2 && openCount(cur.joinToString("")) <= 0) {
+                parts.add(cur.toList()); cur.clear()
+            }
+        }
+        if (cur.isNotEmpty()) {
+            if (cur.size <= maxShotLines) parts.add(cur)
+            else for (i in cur.indices step maxShotLines) parts.add(cur.subList(i, minOf(i + maxShotLines, cur.size)))
+        }
+        return parts
+    }
+    val normalized = mutableListOf<Triple<String, List<String>, String>>()
+    for (i in shots.indices) {
+        if (shotLines[i].isEmpty()) continue
+        for (part in rechunk(shotLines[i])) {
+            normalized.add(Triple(part.joinToString("\n"), shots[i].second, shots[i].third))
+        }
+    }
+    shots.clear(); shots.addAll(normalized)
+    onProgress("S2C 完成：角色 ${roles.size} / 场景 ${envs.size} / 分镜 ${shots.size}")
+
+    // ---------- FJC 分镜描述词（批 20、上文 5） ----------
+    val FJC_BATCH = 20
+    val FJC_CONTEXT = 5
+    val descs = Array(shots.size) { "" }
+    for (b in shots.indices step FJC_BATCH) {
+        val end = minOf(b + FJC_BATCH, shots.size)
+        val batch = (b until end).map { i ->
+            Prompts.FjcShot(i + 1, shots[i].first, shots[i].second, shots[i].third)
+        }
+        val ctxStart = maxOf(0, b - FJC_CONTEXT)
+        val context = (ctxStart until b).map { i -> (i + 1) to descs[i] }.filter { it.second.isNotBlank() }
+        val msgs = Prompts.buildFjcMessages(batch, context, settings.dialogueStyle, settings.layoutStyle, styleText)
+        val got = retryRateLimit(4, onProgress, retryNonRateLimit = true) {
+            onProgress("生成分镜描述词 ${b + 1}-$end/${shots.size}")
+            val raw = chat(provider, chatModel, msgs, provider.maxTokens ?: settings.maxTokens, temperature = 0.0)
+            val parsed = Prompts.extractJson(raw)
+            if (parsed["desc"] !is JsonArray) throw IllegalStateException("FJC 返回缺少 desc 数组（疑似截断）")
+            parsed
+        }
+        for (item in (got["desc"] as JsonArray)) {
+            val o = item as? JsonObject ?: continue
+            val idx = (o["num"] as? JsonPrimitive)?.intOrNull?.let { it - 1 } ?: continue
+            val dsc = str(o["desc"])
+            if (idx in b until end && dsc.isNotEmpty()) descs[idx] = Prompts.fixFjcDescOrder(dsc, shots[idx].first)
+        }
+        for (i in b until end) {
+            if (descs[i].isEmpty()) {
+                descs[i] = "画面：${shots[i].third.ifEmpty { "默认场景" }}，${shots[i].second.joinToString("、").ifEmpty { "无人物" }}在场。旁白：${shots[i].first.replace(Regex("\n+"), " ")}"
+            }
+        }
+    }
+
+    // ---------- 构建资产与页面 ----------
+    onProgress("整理分镜与资产")
+    val characters = roles.entries.mapIndexed { i, (name, v) ->
+        Asset(
+            id = "ch_${String.format("%03d", i + 1)}", type = "character", name = name,
+            brief = v.first, anchor = v.second, prompt = v.second,
+        )
+    }.toMutableList()
+    val usedCnames = shots.map { it.third }.filter { it.isNotEmpty() }.toSet()
+    val envNames = envs.keys.toList()
+    val scenes = envNames.filter { it in usedCnames }.mapIndexed { j, name ->
+        val idx = envNames.indexOf(name)
+        Asset(
+            id = "sc_${String.format("%03d", idx + 1)}", type = "scene", name = name,
+            anchor = envs[name].orEmpty(), prompt = envs[name].orEmpty(),
+        )
+    }.toMutableList()
+    val name2id = (characters + scenes).associate { it.name to it.id }
+
+    val pages = shots.mapIndexed { i, s ->
+        val bubbles = Prompts.shotTextToBubbles(s.first, s.second, d.bannedWords)
+        Page(
+            id = newId("pg"),
+            panels = mutableListOf(Panel(
+                id = newId("pn"),
+                scene = s.third,
+                scenePrompt = envs[s.third] ?: "",
+                characters = s.second.mapNotNull { name2id[it] }.toMutableList(),
+                imagePrompt = descs[i],
+                bubbles = bubbles.toMutableList(),
+            )),
+            description = descs[i],
+        )
+    }.toMutableList()
+
+    val report = buildString {
+        append("分镜规模：${pages.size} 页 / ${pages.sumOf { it.panels.size }} 格\n")
+        append("角色资产 ${characters.size} 个、场景资产 ${scenes.size} 个\n")
+        val assetIds = (characters + scenes).map { it.id }.toSet()
+        val badRefs = pages.sumOf { pg -> pg.panels.sumOf { pn -> pn.characters.count { it !in assetIds } } }
+        append("非法角色引用：$badRefs\n缺描述词页：${pages.count { it.description.isNullOrBlank() }}\n")
+        append(if (badRefs == 0) "结论：稳定性全绿，可进入生图验证" else "结论：存在异常项，建议处理后再生图")
+    }
+
+    Store.update { st ->
+        val p = st.activeProject() ?: return@update
+        val oldRefs = st.collectRefs()
+        p.data = ProjectData(
+            title = p.name,
+            characters = characters,
+            scenes = scenes,
+            props = mutableListOf(),
+            pages = pages,
+            dialogueStyle = settings.dialogueStyle,
+            layoutStyle = settings.layoutStyle,
+            parsedAt = System.currentTimeMillis(),
+            report = report,
+        )
+        p.updatedAt = System.currentTimeMillis()
+        // 重新解析后清理不再被引用的旧图
+        ImageRepo.deleteAll(oldRefs - st.collectRefs())
+    }
+    onProgress("解析完成：$report")
+    report
+}
+
+/** 资产图生成：重新生成前同步删除旧图并清空引用 */
+suspend fun generateAssetImage(assetId: String, onProgress: (String) -> Unit): String = withContext(Dispatchers.IO) {
+    val d = Store.data
+    val asset = d.activeProject()?.data?.let { dd ->
+        (dd.characters + dd.scenes + dd.props).find { it.id == assetId }
+    } ?: throw IllegalStateException("资产不存在")
+    val settings = d.settings
+    val styleText = settings.style
+    val (provider, imageModel) = resolveModel(settings.assetModel, "image")
+    val caps = provider.modelCaps[imageModel]
+    val sheet = caps?.assetStyle?.let { it == "sheet" } ?: (provider.id != "agnes")
+    val maxRefs = caps?.maxRefs ?: 4
+    val refs = mutableListOf<String>()
+    asset.refImage?.let { ImageRepo.dataUri(it) }?.let { refs.add(it) }
+    val prompt = Prompts.buildAssetPrompt(asset, styleText, sheet) +
+        (if (refs.isNotEmpty()) "\n（附参考图：仅用于保持人物长相与形象的一致性，脸型五官以参考图为准；服装、画风与构图仍严格按上面的描述执行）" else "")
+
+    // 先删旧图再生成（与 web 一致：失败不恢复）
+    Store.update { st ->
+        val a = st.activeProject()?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
+        if (a != null) {
+            a.image?.let { ImageRepo.delete(it) }
+            a.image = null; a.status = "generating"; a.error = null
+        }
+    }
+    onProgress("生成资产图「${asset.name}」")
+    val image = retryRateLimit(6, onProgress) {
+        generateImage(
+            provider, imageModel, prompt, settings.imageSize, "3:2",
+            refs.take(maxRefs), "assets", "${asset.type}_${asset.name}_${asset.id}",
+        )
+    }
+    Store.update { st ->
+        val a = st.activeProject()?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
+        if (a != null) { a.image = image; a.status = "done"; a.error = null }
+    }
+    image
+}
+
+/** 分镜页生图：先删旧图再生成，参考图顺序与提示词序号映射严格一致 */
+suspend fun generatePageImage(pageId: String, onProgress: (String) -> Unit): String = withContext(Dispatchers.IO) {
+    val d = Store.data
+    val data = d.activeProject()?.data ?: throw IllegalStateException("尚未解析小说")
+    val pageIdx = data.pages.indexOfFirst { it.id == pageId }
+    if (pageIdx < 0) throw IllegalStateException("页不存在")
+    val settings = d.settings
+    val (provider, imageModel) = resolveModel(settings.pageModel, "image")
+    val maxRefs = provider.modelCaps[imageModel]?.maxRefs ?: 4
+
+    val charMap = data.characters.associateBy { it.id }
+    val pageChars = data.pages[pageIdx].panels.flatMap { it.characters }.mapNotNull { charMap[it] }.distinctBy { it.id }
+    val pageScenes = data.pages[pageIdx].panels.map { it.scene }.filter { it.isNotBlank() }
+        .mapNotNull { name -> data.scenes.find { it.name == name } }.distinctBy { it.id }
+    val refs = mutableListOf<String>()
+    val refIds = mutableListOf<String>()
+    for (a in (pageChars + pageScenes)) {
+        if (refs.size >= maxRefs) break
+        val uri = a.image?.let { ImageRepo.dataUri(it) } ?: continue
+        refs.add(uri); refIds.add(a.id)
+    }
+    val prompt = data.pages[pageIdx].promptOverride?.trim()
+        ?: Prompts.autoPagePrompt(data.pages[pageIdx], data, settings.style, settings)
+
+    // 删除旧图 + 清空引用
+    Store.update { st ->
+        val pg = st.activeProject()?.data?.pages?.find { it.id == pageId }
+        if (pg != null) {
+            pg.image?.let { ImageRepo.delete(it) }
+            pg.image = null; pg.status = "generating"; pg.error = null
+        }
+    }
+    onProgress("生成第 ${pageIdx + 1} 页（参考图 ${refs.size} 张）")
+    val image = retryRateLimit(6, onProgress) {
+        generateImage(
+            provider, imageModel, prompt, settings.imageSize, settings.imageRatio,
+            refs, "pages", "page_${String.format("%02d", pageIdx + 1)}_$pageId",
+        )
+    }
+    Store.update { st ->
+        val pg = st.activeProject()?.data?.pages?.find { it.id == pageId }
+        if (pg != null) {
+            pg.image = image; pg.status = "done"; pg.error = null
+            pg.refIds = refIds.toMutableList()
+        }
+    }
+    image
+}
+
+/** 批量生图：并发可调，逐页写日志回调 */
+suspend fun generatePagesBatch(
+    pageIds: List<String>,
+    concurrency: Int,
+    onProgress: (String) -> Unit,
+    onResult: (String, Boolean, String) -> Unit,
+) = withContext(Dispatchers.IO) {
+    val sem = Semaphore(maxOf(1, minOf(6, concurrency)))
+    val jobs = pageIds.map { id ->
+        async {
+            sem.acquire()
+            try {
+                generatePageImage(id, onProgress)
+                onResult(id, true, "成功")
+            } catch (e: Exception) {
+                onResult(id, false, e.message?.take(160) ?: "未知错误")
+            } finally {
+                sem.release()
+            }
+        }
+    }
+    jobs.forEach { it.await() }
+}
