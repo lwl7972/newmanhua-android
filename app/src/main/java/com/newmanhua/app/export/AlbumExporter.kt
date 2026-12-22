@@ -81,7 +81,8 @@ object AlbumExporter {
         if (entries.isEmpty()) throw IllegalStateException("还没有已生成的分镜图可导出")
         val baseTime = System.currentTimeMillis() - entries.size * 1000L
         var done = 0
-        for ((idx, (no, page)) in entries.withIndex()) {
+        for ((idx, entry) in entries.withIndex()) {
+            val (no, page) = entry
             val raw = ImageRepo.readBytes(page.image) ?: throw IllegalStateException("第 $no 页图片文件缺失")
             val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size)
                 ?: throw IllegalStateException("第 $no 页图片解码失败")

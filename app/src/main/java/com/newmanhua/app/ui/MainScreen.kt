@@ -81,19 +81,22 @@ fun MainScreen() {
     LaunchedEffect(Unit) { checkUpdate(silent = true) }
 
     val runTask: (String, suspend (String) -> Unit) -> Unit = { name, block ->
-        if (busy) { notify("已有任务在执行，请稍候"); return@runTask }
-        scope.launch {
-            busy = true
-            GenerationService.start(context, name)
-            try {
-                block(name)
-            } catch (e: Exception) {
-                notify("失败：${e.message?.take(160)}")
-            } finally {
-                GenerationService.stop(context)
-                busy = false
-                progress = ""
-                refresh()
+        if (busy) {
+            notify("已有任务在执行，请稍候")
+        } else {
+            scope.launch {
+                busy = true
+                GenerationService.start(context, name)
+                try {
+                    block(name)
+                } catch (e: Exception) {
+                    notify("失败：${e.message?.take(160)}")
+                } finally {
+                    GenerationService.stop(context)
+                    busy = false
+                    progress = ""
+                    refresh()
+                }
             }
         }
     }
@@ -142,12 +145,14 @@ fun MainScreen() {
                     context = context,
                     onRefresh = { refresh() },
                     onNotify = { notify(it) },
+                    onProgress = { progress = it },
                     runTask = runTask,
                 )
                 1 -> AssetsTab(
                     context = context,
                     onRefresh = { refresh() },
                     onNotify = { notify(it) },
+                    onProgress = { progress = it },
                     runTask = runTask,
                 )
                 2 -> StoryboardTab(
@@ -155,6 +160,7 @@ fun MainScreen() {
                     logs = logs,
                     onRefresh = { refresh() },
                     onNotify = { notify(it) },
+                    onProgress = { progress = it },
                     runTask = runTask,
                     askConfirm = { title, action -> confirm = title to action },
                 )
@@ -290,6 +296,7 @@ private fun NovelTab(
     context: Context,
     onRefresh: () -> Unit,
     onNotify: (String) -> Unit,
+    onProgress: (String) -> Unit,
     runTask: (String, suspend (String) -> Unit) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -362,7 +369,7 @@ private fun NovelTab(
                                     c.name = name; c.novelText = novel
                                 }
                             }
-                            val report = analyzeNovel(cur.id) { progress = it }
+                            val report = analyzeNovel(cur.id) { onProgress(it) }
                             onNotify("解析完成：${report.take(60)}")
                         }.join()
                     }
@@ -416,6 +423,7 @@ private fun AssetsTab(
     context: Context,
     onRefresh: () -> Unit,
     onNotify: (String) -> Unit,
+    onProgress: (String) -> Unit,
     runTask: (String, suspend (String) -> Unit) -> Unit,
 ) {
     val data = Store.activeProject()?.data
@@ -459,7 +467,7 @@ private fun AssetsTab(
                         }
                         TextButton(onClick = {
                             runTask("生成资产 ${a.name}") { p ->
-                                generateAssetImage(a.id) { progress = it }
+                                generateAssetImage(a.id) { onProgress(it) }
                                 onRefresh(); onNotify("资产「${a.name}」完成")
                             }
                         }) { Text(if (a.image.isNullOrBlank()) "生成" else "重新生成") }
@@ -479,7 +487,7 @@ private fun AssetsTab(
                     runTask("批量生成资产图") { p ->
                         val list = assets.map { it.id }
                         for ((i, id) in list.withIndex()) {
-                            try { generateAssetImage(id) { progress = "[${i + 1}/${list.size}] $it" } }
+                            try { generateAssetImage(id) { onProgress("[${i + 1}/${list.size}] $it") } }
                             catch (e: Exception) { onNotify("资产 $id 失败：${e.message?.take(80)}") }
                         }
                         onRefresh(); onNotify("资产图批量生成结束")
@@ -498,6 +506,7 @@ private fun StoryboardTab(
     logs: MutableList<LogRow>,
     onRefresh: () -> Unit,
     onNotify: (String) -> Unit,
+    onProgress: (String) -> Unit,
     runTask: (String, suspend (String) -> Unit) -> Unit,
     askConfirm: (String, () -> Unit) -> Unit,
 ) {
@@ -595,7 +604,7 @@ private fun StoryboardTab(
                             Column {
                                 TextButton(onClick = {
                                     runTask("生成第 $no 页") { p ->
-                                        generatePageLog(page.id, p, logs, onRefresh)
+                                        generatePageLog(page.id, { onProgress(it) }, logs, onRefresh)
                                         onRefresh()
                                     }
                                 }) { Text(if (page.image.isNullOrBlank()) "生成" else "重生成") }
@@ -629,7 +638,7 @@ private fun StoryboardTab(
                     runTask("批量生图") { p ->
                         logs.clear()
                         val ids = todo.map { it.id }
-                        generatePagesBatch(ids, concurrency, { progress = it }) { id, ok, msg ->
+                        generatePagesBatch(ids, concurrency, { onProgress(it) }) { id, ok, msg ->
                             val no = pages.indexOfFirst { it.id == id } + 1
                             logs.add(0, LogRow(System.currentTimeMillis(), "第 $no 页", ok, msg))
                         }
@@ -654,12 +663,14 @@ private fun StoryboardTab(
                     confirmExport = false
                     runTask("导出到相册") { p ->
                         logs.clear()
-                        val proj = Store.activeProject() ?: return@runTask
-                        val (ok, total) = AlbumExporter.exportToAlbum(
-                            context, proj.name, proj.data?.pages.orEmpty(), Store.data.settings,
-                        ) { d, t -> progress = "导出 $d/$t" }
-                        logs.add(0, LogRow(System.currentTimeMillis(), "导出到相册", true, "成功 $ok/$total（右下角水印）"))
-                        onNotify("已导出 $ok 张到手机相册")
+                        val proj = Store.activeProject()
+                        if (proj != null) {
+                            val (ok, total) = AlbumExporter.exportToAlbum(
+                                context, proj.name, proj.data?.pages.orEmpty(), Store.data.settings,
+                            ) { d, t -> onProgress("导出 $d/$t") }
+                            logs.add(0, LogRow(System.currentTimeMillis(), "导出到相册", true, "成功 $ok/$total（右下角水印）"))
+                            onNotify("已导出 $ok 张到手机相册")
+                        }
                     }
                 }) { Text("确定") }
             },

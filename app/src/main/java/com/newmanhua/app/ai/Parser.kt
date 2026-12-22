@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import kotlin.math.max
 
 private fun newId(prefix: String) = "${prefix}_${System.currentTimeMillis()}_${(Math.random() * 1e6).toInt()}"

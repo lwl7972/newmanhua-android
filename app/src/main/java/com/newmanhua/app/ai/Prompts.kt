@@ -195,9 +195,9 @@ object Prompts {
             JsonObject(mapOf("role" to JsonPrimitive("system"), "content" to JsonPrimitive(system))),
             JsonObject(mapOf(
                 "role" to JsonPrimitive("user"),
-                "content" to JsonPrimitive(AppJson.encodeToString(
-                    JsonObject(mapOf("chunk" to JsonPrimitive(chunkIndex), "text" to JsonPrimitive(chunkText)))
-                )),
+                "content" to JsonPrimitive(
+                    JsonObject(mapOf("chunk" to JsonPrimitive(chunkIndex), "text" to JsonPrimitive(chunkText))).toString()
+                ),
             )),
         )
     }
@@ -460,13 +460,13 @@ object Prompts {
         }
         if (asset.type == "scene") {
             if (!sheet) {
-                return "漫画场景空镜设定图。$SCENE_NO_PEOPLE场景：$desc。统一画风：$style。$OBJECT_STYLE_NOTE画面充满整张画布，边缘到边缘，上下左右不留白边、不加边框。构图完整、光照自然，高清细节。$NO_TEXT"
+                return "漫画场景空镜设定图。${SCENE_NO_PEOPLE}场景：$desc。统一画风：$style。${OBJECT_STYLE_NOTE}画面充满整张画布，边缘到边缘，上下左右不留白边、不加边框。构图完整、光照自然，高清细节。$NO_TEXT"
             }
             return buildDesktopScenePrompt(style, sanitizeForImage(asset.name), desc.ifBlank { anchor })
         }
         if (!sheet) {
-            return "漫画道具设定图，单个主体居中，白底。道具：$desc。统一画风：$style。$OBJECT_STYLE_NOTE高清细节。$NO_TEXT"
+            return "漫画道具设定图，单个主体居中，白底。道具：$desc。统一画风：$style。${OBJECT_STYLE_NOTE}高清细节。$NO_TEXT"
         }
-        return "漫画道具设定图，单张画布分栏版式：\n- 左约 2/3：道具主体大图（3/4 角度展示整体造型，白色纯背景）\n- 右约 1/3：带浅灰小标题的子面板——正面视图、侧面视图、细节特写（材质/纹理/机关）\n- 所有视图为同一道具、同材质同配色同比例；白色纯背景，浅灰细分隔线，面板可印视图小标题（如「正面」「侧面」「细节」），除版式内小标题外不要出现其他文字\n道具：$desc。统一画风（所有视图严格一致）：$style。$OBJECT_STYLE_NOTE高清细节。"
+        return "漫画道具设定图，单张画布分栏版式：\n- 左约 2/3：道具主体大图（3/4 角度展示整体造型，白色纯背景）\n- 右约 1/3：带浅灰小标题的子面板——正面视图、侧面视图、细节特写（材质/纹理/机关）\n- 所有视图为同一道具、同材质同配色同比例；白色纯背景，浅灰细分隔线，面板可印视图小标题（如「正面」「侧面」「细节」），除版式内小标题外不要出现其他文字\n道具：$desc。统一画风（所有视图严格一致）：$style。${OBJECT_STYLE_NOTE}高清细节。"
     }
 }

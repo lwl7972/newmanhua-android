@@ -304,7 +304,7 @@ private fun dataUriToBytes(dataUri: String): ByteArray {
     return Base64.getDecoder().decode(b64)
 }
 
-private fun extractImage(data: JsonObject): ByteArray {
+private suspend fun extractImage(data: JsonObject): ByteArray {
     val item = (data["data"] as? JsonArray)?.firstOrNull()
         ?: (data["images"] as? JsonArray)?.firstOrNull()
         ?: data
@@ -382,5 +382,7 @@ fun resolveModel(key: String, kind: String): Pair<Provider, String> {
         ?: Store.data.providers.firstOrNull { it.enabled }
         ?: throw IllegalStateException("没有可用的服务商，请先在设置里填写 API 密钥")
     if (p.apiKey.isBlank()) throw IllegalStateException("服务商「${p.name}」未填写 API 密钥")
-    return p to model.ifEmpty { if (kind == "chat") p.chatModels.firstOrNull() else p.imageModels.firstOrNull() ?: "" }
+    return p to model.ifEmpty {
+        (if (kind == "chat") p.chatModels.firstOrNull() else p.imageModels.firstOrNull()) ?: ""
+    }
 }
