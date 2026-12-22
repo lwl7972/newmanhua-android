@@ -51,6 +51,8 @@ object ImageRepo {
         return "/files/${safeCategory(category)}/$name"
     }
 
+    fun absoluteRoot(): File = root
+
     fun abs(ref: String?): File? {
         var rel = ref ?: return null
         val q = rel.indexOf('?')
@@ -69,6 +71,26 @@ object ImageRepo {
         val f = abs(ref) ?: return null
         val b64 = Base64.getEncoder().encodeToString(f.readBytes())
         return "data:image/jpeg;base64,$b64"
+    }
+
+    /** 增强版引用（_hd）→ 增强前原图引用；非增强版返回 null */
+    fun originalOf(ref: String?): String? {
+        if (ref == null) return null
+        val i = ref.lastIndexOf("_hd.")
+        return if (i >= 0) ref.substring(0, i) + ref.substring(i + 3) else null
+    }
+
+    fun isEnhanced(ref: String?): Boolean = originalOf(ref) != null
+
+    /** 展开引用集合：把增强版的原图一并纳入，避免 GC 删除增强前对比图 */
+    fun withOriginals(refs: Iterable<String?>): Set<String> {
+        val out = mutableSetOf<String>()
+        for (r in refs) {
+            if (r == null) continue
+            out += r
+            originalOf(r)?.let { out += it }
+        }
+        return out
     }
 
     /** 删除单个引用对应的磁盘文件；引用为空或非法时忽略 */

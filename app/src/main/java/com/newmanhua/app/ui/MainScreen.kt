@@ -10,6 +10,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -28,8 +30,13 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.newmanhua.app.BuildConfig
 import com.newmanhua.app.ai.analyzeNovel
+import com.newmanhua.app.ai.Enhancer
 import com.newmanhua.app.ai.generateAssetImage
 import com.newmanhua.app.ai.generatePagesBatch
+import com.newmanhua.app.ai.reextractAsset
+import com.newmanhua.app.ai.regenerateDescs
+import com.newmanhua.app.ai.splitSentences
+import com.newmanhua.app.ai.suggestNames
 import com.newmanhua.app.data.ImageRepo
 import com.newmanhua.app.data.Store
 import com.newmanhua.app.export.AlbumExporter
@@ -125,8 +132,8 @@ fun MainScreen() {
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             TabRow(selectedTabIndex = tab) {
-                listOf("小说", "资产", "分镜", "设置").forEachIndexed { i, label ->
-                    Tab(selected = tab == i, onClick = { tab = i }, text = { Text(label) })
+                listOf("小说", "资产", "分镜", "画风", "模型", "设置").forEachIndexed { i, label ->
+                    Tab(selected = tab == i, onClick = { tab = i }, text = { Text(label, fontSize = 12.sp) })
                 }
             }
             if (busy) {
@@ -164,7 +171,19 @@ fun MainScreen() {
                     runTask = runTask,
                     askConfirm = { title, action -> confirm = title to action },
                 )
-                3 -> SettingsTab(
+                3 -> StylesTab(
+                    onRefresh = { refresh() },
+                    onNotify = { notify(it) },
+                    onProgress = { progress = it },
+                    runTask = runTask,
+                )
+                4 -> ModelsTab(
+                    onRefresh = { refresh() },
+                    onNotify = { notify(it) },
+                    onProgress = { progress = it },
+                    runTask = runTask,
+                )
+                5 -> SettingsTab(
                     context = context,
                     onRefresh = { refresh() },
                     onNotify = { notify(it) },
@@ -307,6 +326,8 @@ private fun NovelTab(
         name = project?.name ?: "未命名漫画"
         novel = project?.novelText ?: ""
     }
+    var nameOptions by remember { mutableStateOf<List<String>>(emptyList()) }
+    var showProjSetting by remember { mutableStateOf(false) }
     val pickTxt = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -328,7 +349,7 @@ private fun NovelTab(
             )
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(onClick = { pickTxt.launch(arrayOf("text/plain", "application/octet-stream")) }, modifier = Modifier.weight(1f)) {
                     Text("导入 txt")
                 }
@@ -346,6 +367,27 @@ private fun NovelTab(
                     },
                     modifier = Modifier.weight(1f),
                 ) { Text("保存") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
+                OutlinedButton(onClick = {
+                    if (novel.isBlank()) { onNotify("请先导入或粘贴小说正文"); return@OutlinedButton }
+                    runTask("智能断句") { _ ->
+                        val (text, msg) = splitSentences(novel, 24, onProgress)
+                        novel = text
+                        Store.update { d ->
+                            val cur = d.activeProject() ?: return@update
+                            cur.novelText = text
+                        }
+                        onRefresh(); onNotify(msg)
+                    }
+                }, modifier = Modifier.weight(1f)) { Text("智能断句") }
+                OutlinedButton(onClick = {
+                    runTask("建议书名") { _ ->
+                        nameOptions = suggestNames()
+                        onNotify("已生成 ${nameOptions.size} 个书名，点选应用")
+                    }
+                }, modifier = Modifier.weight(1f)) { Text("建议书名") }
+                OutlinedButton(onClick = { showProjSetting = true }, modifier = Modifier.weight(1f)) { Text("项目设置") }
             }
         }
         item {
@@ -415,6 +457,64 @@ private fun NovelTab(
             }
         }
     }
+
+    if (nameOptions.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { nameOptions = emptyList() },
+            title = { Text("建议书名（四字）") },
+            text = {
+                LazyColumn {
+                    items(nameOptions) { n ->
+                        ListItem(
+                            headlineContent = { Text(n) },
+                            modifier = Modifier.clickable {
+                                name = n
+                                scope.launch {
+                                    Store.update { d -> d.activeProject()?.name = n }
+                                    onRefresh(); onNotify("已应用书名：$n")
+                                }
+                                nameOptions = emptyList()
+                            },
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { nameOptions = emptyList() }) { Text("关闭") } },
+        )
+    }
+    if (showProjSetting) {
+        val pd = project?.data
+        var ds by remember { mutableStateOf(pd?.dialogueStyle ?: Store.data.settings.dialogueStyle) }
+        var ls by remember { mutableStateOf(pd?.layoutStyle ?: Store.data.settings.layoutStyle) }
+        AlertDialog(
+            onDismissRequest = { showProjSetting = false },
+            title = { Text("项目分镜设置") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = ds, onValueChange = { ds = it }, label = { Text("对白/气泡样式") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = ls, onValueChange = { ls = it }, label = { Text("版式排版") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Text("修改后需重新生成分镜描述词并重新生图才生效。", fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        Store.update { d ->
+                            val cur = d.activeProject() ?: return@update
+                            if (cur.data == null) {
+                                d.settings.dialogueStyle = ds; d.settings.layoutStyle = ls
+                            } else {
+                                cur.data?.dialogueStyle = ds; cur.data?.layoutStyle = ls
+                            }
+                        }
+                        showProjSetting = false; onRefresh(); onNotify("项目设置已保存")
+                    }
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { showProjSetting = false }) { Text("取消") } },
+        )
+    }
 }
 
 // ---------------- 资产页 ----------------
@@ -426,14 +526,48 @@ private fun AssetsTab(
     onProgress: (String) -> Unit,
     runTask: (String, suspend (String) -> Unit) -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     val data = Store.activeProject()?.data
     val assets = (data?.characters.orEmpty() + data?.scenes.orEmpty() + data?.props.orEmpty())
     val done = assets.count { !it.image.isNullOrBlank() }
     var confirmBatch by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<Asset?>(null) }
+    var viewer by remember { mutableStateOf<Pair<String, String?>?>(null) }
+    var pendingUpload by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val batchLog = remember { mutableStateListOf<String>() }
+
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val target = pendingUpload ?: return@rememberLauncherForActivityResult
+        pendingUpload = null
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            try {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("读取图片失败")
+                val stored = ImageRepo.save(bytes, "assets", "upload_${target.first}_${target.second}")
+                Store.update { d ->
+                    val a = d.activeProject()?.data?.let { dd ->
+                        (dd.characters + dd.scenes + dd.props).find { it.id == target.first }
+                    }
+                    if (a != null) {
+                        if (target.second == "ref") {
+                            a.refImage?.let { ImageRepo.delete(it) }
+                            a.refImage = stored
+                        } else {
+                            a.image?.let { ImageRepo.delete(it) }
+                            a.image = stored
+                            a.status = "done"
+                        }
+                    } else ImageRepo.delete(stored)
+                }
+                onRefresh(); onNotify("已上传${if (target.second == "ref") "参考图" else "设定图"}")
+            } catch (e: Exception) { onNotify("上传失败：${e.message?.take(100)}") }
+        }
+    }
 
     Column(Modifier.fillMaxSize().padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("资产图（$done/${assets.size}）", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Text("资产（$done/${assets.size}）", fontWeight = FontWeight.Bold, fontSize = 15.sp)
             Spacer(Modifier.weight(1f))
             Button(onClick = { confirmBatch = true }, enabled = assets.isNotEmpty()) { Text("批量生成") }
         }
@@ -441,36 +575,67 @@ private fun AssetsTab(
             Text("请先在「小说」页解析", color = MaterialTheme.colorScheme.onSurfaceVariant)
             return@Column
         }
+        if (batchLog.isNotEmpty()) {
+            Text(batchLog.first(), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
             items(assets, key = { it.id }) { a ->
                 Card(Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        val file = a.image?.let { ImageRepo.abs(it) }
-                        if (file != null) {
-                            AsyncImage(
-                                model = file, contentDescription = a.name,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.size(64.dp).clip(RoundedCornerShape(6.dp)),
-                            )
-                        } else {
-                            Box(
-                                Modifier.size(64.dp).clip(RoundedCornerShape(6.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                                contentAlignment = Alignment.Center,
-                            ) { Text("无图", fontSize = 11.sp) }
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("${a.name}（${if (a.type == "character") "角色" else if (a.type == "scene") "场景" else "道具"}）", fontWeight = FontWeight.Medium)
-                            Text(a.anchor.take(60), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        TextButton(onClick = {
-                            runTask("生成资产 ${a.name}") { p ->
-                                generateAssetImage(a.id) { onProgress(it) }
-                                onRefresh(); onNotify("资产「${a.name}」完成")
+                    Column(Modifier.padding(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val file = a.image?.let { ImageRepo.abs(it) }
+                            if (file != null) {
+                                AsyncImage(
+                                    model = file, contentDescription = a.name, contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(64.dp).clip(RoundedCornerShape(6.dp))
+                                        .clickable { viewer = "资产设定图：${a.name}" to a.image },
+                                )
+                            } else {
+                                Box(
+                                    Modifier.size(64.dp).clip(RoundedCornerShape(6.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                    contentAlignment = Alignment.Center,
+                                ) { Text("无图", fontSize = 11.sp) }
                             }
-                        }) { Text(if (a.image.isNullOrBlank()) "生成" else "重新生成") }
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("${a.name}（${if (a.type == "character") "角色" else if (a.type == "scene") "场景" else "道具"}）", fontWeight = FontWeight.Medium)
+                                Text(a.anchor.take(60), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            TextButton(onClick = {
+                                runTask("生成资产 ${a.name}") { p ->
+                                    generateAssetImage(a.id) { onProgress(it) }
+                                    onRefresh(); onNotify("资产「${a.name}」完成")
+                                }
+                            }) { Text(if (a.image.isNullOrBlank()) "生成" else "重生成") }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+                            TextButton(onClick = { editing = a.copy() }) { Text("编辑设定") }
+                            TextButton(onClick = {
+                                runTask("重新提取 ${a.name}") { p ->
+                                    reextractAsset(a.id, onProgress)
+                                    onRefresh(); onNotify("已重新提取「${a.name}」")
+                                }
+                            }) { Text("重提取") }
+                            TextButton(onClick = {
+                                pendingUpload = a.id to "ref"
+                                pickImage.launch(arrayOf("image/*"))
+                            }) { Text("传参考图") }
+                            TextButton(onClick = {
+                                pendingUpload = a.id to "image"
+                                pickImage.launch(arrayOf("image/*"))
+                            }) { Text("传设定图") }
+                            if (!a.image.isNullOrBlank()) {
+                                TextButton(onClick = {
+                                    runTask("增强资产 ${a.name}") { p ->
+                                        Enhancer.enhanceAsset(a.id, onProgress)
+                                        onRefresh(); onNotify("已增强，点图可左右对比")
+                                    }
+                                }) { Text(if (Enhancer.isEnhanced(a.image)) "已增强" else "增强") }
+                            }
+                        }
                     }
                 }
             }
@@ -482,21 +647,66 @@ private fun AssetsTab(
             title = { Text("批量生成资产图") },
             text = { Text("将为 ${assets.size} 个资产生成图片，已有图片会先删除旧图再重新生成，共 ${assets.size} 张。确定继续吗？") },
             confirmButton = {
-                TextButton(onClick = {
-                    confirmBatch = false
-                    runTask("批量生成资产图") { p ->
-                        val list = assets.map { it.id }
-                        for ((i, id) in list.withIndex()) {
-                            try { generateAssetImage(id) { onProgress("[${i + 1}/${list.size}] $it") } }
-                            catch (e: Exception) { onNotify("资产 $id 失败：${e.message?.take(80)}") }
+                confirmBatch = false
+                batchLog.clear()
+                runTask("批量生成资产图") { p ->
+                    val list = assets.map { it.id }
+                    var ok = 0
+                    for ((i, id) in list.withIndex()) {
+                        try {
+                            generateAssetImage(id) { onProgress("[${i + 1}/${list.size}] $it") }
+                            ok++
+                            batchLog.add(0, "资产 ${i + 1}/${list.size} 成功")
+                        } catch (e: Exception) {
+                            batchLog.add(0, "资产 ${i + 1}/${list.size} 失败：${e.message?.take(80)}")
                         }
-                        onRefresh(); onNotify("资产图批量生成结束")
                     }
-                }) { Text("确定") }
+                    batchLog.add(0, "批量生成结束：成功 $ok/${list.size}")
+                    onRefresh(); onNotify("资产图批量生成结束：$ok/${list.size}")
+                }
             },
             dismissButton = { TextButton(onClick = { confirmBatch = false }) { Text("取消") } },
         )
     }
+    editing?.let { a ->
+        AssetEditDialog(a, onSave = { saved ->
+            scope.launch {
+                Store.update { d ->
+                    d.activeProject()?.data?.let { dd ->
+                        (dd.characters + dd.scenes + dd.props).find { it.id == saved.id }?.let { cur ->
+                            cur.name = saved.name; cur.anchor = saved.anchor
+                            cur.brief = saved.brief; cur.prompt = saved.prompt
+                        }
+                    }
+                }
+                editing = null; onRefresh(); onNotify("资产设定已保存")
+            }
+        }, onClose = { editing = null })
+    }
+    viewer?.let { (title, ref) -> ImageCompareDialog(title, ref, onClose = { viewer = null }) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AssetEditDialog(a: Asset, onSave: (Asset) -> Unit, onClose: () -> Unit) {
+    var name by remember { mutableStateOf(a.name) }
+    var anchor by remember { mutableStateOf(a.anchor) }
+    var brief by remember { mutableStateOf(a.brief.orEmpty()) }
+    var prompt by remember { mutableStateOf(a.prompt) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("编辑资产：${a.name}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = anchor, onValueChange = { anchor = it }, label = { Text("外貌/整体锚点") }, modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 220.dp))
+                OutlinedTextField(value = brief, onValueChange = { brief = it }, label = { Text("设定简介") }, modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp, max = 140.dp))
+                OutlinedTextField(value = prompt, onValueChange = { prompt = it }, label = { Text("出图提示词") }, modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp, max = 140.dp))
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(a.copy(name = name.trim(), anchor = anchor.trim(), brief = brief.trim(), prompt = prompt.trim())) }) { Text("保存") } },
+        dismissButton = { TextButton(onClick = onClose) { Text("取消") } },
+    )
 }
 
 // ---------------- 分镜工作台 ----------------
@@ -523,8 +733,14 @@ private fun StoryboardTab(
         }
     }
     val doneCount = pages.count { !it.image.isNullOrBlank() }
+    val enhancedCount = pages.count { !it.image.isNullOrBlank() && Enhancer.isEnhanced(it.image) }
     var confirmBatch by remember { mutableStateOf(false) }
     var confirmExport by remember { mutableStateOf(false) }
+    var confirmEnhance by remember { mutableStateOf(false) }
+    var confirmRegenDesc by remember { mutableStateOf(false) }
+    var showDeleteRange by remember { mutableStateOf(false) }
+    var detailPageId by remember { mutableStateOf<String?>(null) }
+    var viewer by remember { mutableStateOf<Pair<String, String?>?>(null) }
 
     Column(Modifier.fillMaxSize().padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -544,9 +760,14 @@ private fun StoryboardTab(
             }
         }
         Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Button(onClick = { confirmBatch = true }, enabled = pages.isNotEmpty()) { Text("批量生图") }
+            OutlinedButton(onClick = { confirmEnhance = true }, enabled = doneCount > enhancedCount) { Text("批量增强") }
             OutlinedButton(onClick = { confirmExport = true }, enabled = doneCount > 0) { Text("导出到相册") }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            TextButton(onClick = { confirmRegenDesc = true }, enabled = pages.isNotEmpty()) { Text("重生成描述词") }
+            TextButton(onClick = { showDeleteRange = true }, enabled = pages.isNotEmpty()) { Text("删页区间") }
             Spacer(Modifier.weight(1f))
             Text("并发", fontSize = 11.sp)
             IconButton(onClick = {
@@ -579,7 +800,8 @@ private fun StoryboardTab(
                                 AsyncImage(
                                     model = file, contentDescription = "第 $no 页",
                                     contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(56.dp).clip(RoundedCornerShape(6.dp)),
+                                    modifier = Modifier.size(56.dp).clip(RoundedCornerShape(6.dp))
+                                        .clickable { viewer = "第 $no 页" to page.image },
                                 )
                             } else {
                                 Box(
@@ -602,6 +824,7 @@ private fun StoryboardTab(
                                 )
                             }
                             Column {
+                                TextButton(onClick = { detailPageId = page.id }) { Text("详情") }
                                 TextButton(onClick = {
                                     runTask("生成第 $no 页") { p ->
                                         generatePageLog(page.id, { onProgress(it) }, logs, onRefresh)
@@ -677,6 +900,164 @@ private fun StoryboardTab(
             dismissButton = { TextButton(onClick = { confirmExport = false }) { Text("取消") } },
         )
     }
+    if (confirmEnhance) {
+        val todo = pages.count { !it.image.isNullOrBlank() && !Enhancer.isEnhanced(it.image) }
+        AlertDialog(
+            onDismissRequest = { confirmEnhance = false },
+            title = { Text("批量超清增强") },
+            text = { Text("将对 $todo 张分镜图做 2× 放大 + 反遮罩锐化（不调用 AI、不额外计费），原图保留可左右对比；已增强版自动跳过。确定继续吗？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmEnhance = false
+                    runTask("批量超清增强") { _ ->
+                        logs.clear()
+                        Enhancer.enhanceAllPages({ onProgress(it) }) { id, ok, msg ->
+                            val no = pages.indexOfFirst { it.id == id } + 1
+                            logs.add(0, LogRow(System.currentTimeMillis(), "增强第 $no 页", ok, msg))
+                        }
+                        logs.add(0, LogRow(System.currentTimeMillis(), "批量增强完成", true, "成功 ${logs.count { it.ok }}"))
+                        onRefresh(); onNotify("批量增强完成")
+                    }
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { confirmEnhance = false }) { Text("取消") } },
+        )
+    }
+    if (confirmRegenDesc) {
+        AlertDialog(
+            onDismissRequest = { confirmRegenDesc = false },
+            title = { Text("重新生成分镜描述词") },
+            text = { Text("按当前分镜与画风重新生成全部 ${pages.size} 页描述词（FJC 批 20、上文 5）。已有手改提示词会保留，除非选择清空。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRegenDesc = false
+                    val pid = Store.data.activeProjectId
+                    runTask("重生成描述词") { _ ->
+                        logs.clear()
+                        val msg = regenerateDescs(pid, clearOverride = true, onProgress)
+                        logs.add(0, LogRow(System.currentTimeMillis(), "重生成描述词", true, msg))
+                        onRefresh(); onNotify(msg)
+                    }
+                }) { Text("清空手改并重生成") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    confirmRegenDesc = false
+                    val pid = Store.data.activeProjectId
+                    runTask("重生成描述词") { _ ->
+                        logs.clear()
+                        val msg = regenerateDescs(pid, clearOverride = false, onProgress)
+                        logs.add(0, LogRow(System.currentTimeMillis(), "重生成描述词", true, msg))
+                        onRefresh(); onNotify(msg)
+                    }
+                }) { Text("保留手改版") }
+            },
+        )
+    }
+    if (showDeleteRange) {
+        var from by remember { mutableStateOf("1") }
+        var to by remember { mutableStateOf(pages.size.toString()) }
+        AlertDialog(
+            onDismissRequest = { showDeleteRange = false },
+            title = { Text("按页码区间删除") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("删除范围内的页及其图片（含增强前原图），后续页码自动重排，总页数 ${pages.size}。")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = from, onValueChange = { from = it }, label = { Text("起始页") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = to, onValueChange = { to = it }, label = { Text("结束页") }, singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val a = from.toIntOrNull()
+                    val b = to.toIntOrNull()
+                    if (a == null || b == null || a < 1 || b > pages.size || a > b) {
+                        onNotify("页码范围无效（1-${pages.size}）"); return@TextButton
+                    }
+                    showDeleteRange = false
+                    askConfirm("确定删除第 $a 到 $b 页（共 ${b - a + 1} 页）及其图片？删除后不可恢复。") {
+                        runTask("删除页区间") {
+                            val n = Store.deletePages(a, b)
+                            onRefresh(); onNotify("已删除 $n 页及图片")
+                        }
+                    }
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { showDeleteRange = false }) { Text("取消") } },
+        )
+    }
+    detailPageId?.let { pid ->
+        val no = pages.indexOfFirst { it.id == pid } + 1
+        val page = pages.find { it.id == pid }
+        if (page != null) PageDetailDialog(
+            no = no, page = page,
+            onSaveOverride = { text ->
+                scope.launch {
+                    Store.update { d -> d.activeProject()?.data?.pages?.find { it.id == pid }?.promptOverride = text.ifBlank { null } }
+                    onRefresh(); onNotify("手改描述词已保存")
+                }
+            },
+            onEnhance = {
+                runTask("增强第 $no 页") { _ ->
+                    Enhancer.enhancePage(pid, onProgress)
+                    onRefresh(); onNotify("已增强，点图可左右对比")
+                }
+            },
+            onClearImage = {
+                askConfirm("清空第 $no 页图片（保留分镜数据）？") {
+                    runTask("清空第 $no 页图片") {
+                        Store.clearPageImages(setOf(pid))
+                        onRefresh(); onNotify("已清空第 $no 页图片")
+                    }
+                }
+            },
+            onCompare = { viewer = "第 $no 页" to page.image },
+            onClose = { detailPageId = null },
+        )
+    }
+    viewer?.let { (title, ref) -> ImageCompareDialog(title, ref, onClose = { viewer = null }) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PageDetailDialog(
+    no: Int,
+    page: Page,
+    onSaveOverride: (String) -> Unit,
+    onEnhance: () -> Unit,
+    onClearImage: () -> Unit,
+    onCompare: () -> Unit,
+    onClose: () -> Unit,
+) {
+    var override by remember { mutableStateOf(page.promptOverride.orEmpty()) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("第 $no 页详情（${page.panels.size} 格）") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("自动描述词", fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                Text(page.description.orEmpty(), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.heightIn(max = 140.dp).verticalScroll(rememberScrollState()))
+                OutlinedTextField(
+                    value = override, onValueChange = { override = it },
+                    label = { Text("手改提示词（留空则自动生成）") },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 180.dp),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { onSaveOverride(override) }) { Text("保存手改") }
+                    if (!page.image.isNullOrBlank()) {
+                        TextButton(onClick = onCompare) { Text("查看/对比") }
+                        TextButton(onClick = onEnhance) { Text(if (Enhancer.isEnhanced(page.image)) "已增强" else "超清增强") }
+                        TextButton(onClick = onClearImage, colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error)) { Text("清空图片") }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("关闭") } },
+    )
 }
 
 private suspend fun generatePageLog(
@@ -717,55 +1098,61 @@ private fun SettingsTab(
             } catch (e: Exception) { onNotify("导入失败：${e.message?.take(100)}") }
         }
     }
-    val chatOptions = Store.data.providers.flatMap { p -> p.chatModels.map { "${p.id}:$it" } }
-    val imageOptions = Store.data.providers.flatMap { p -> p.imageModels.map { "${p.id}:$it" } }
+    var showBanned by remember { mutableStateOf(false) }
+    fun options(kind: String, current: String): List<String> {
+        val list = Store.data.providers.filter { it.enabled }.flatMap { p ->
+            val models = if (kind == "chat") p.chatModels else p.imageModels
+            models.filter { p.modelEnabled[it] != false }.map { "${p.id}:$it" }
+        }.toMutableList()
+        if (current.isNotBlank() && current !in list) list.add(0, current)
+        return list
+    }
+    val chatOptions = options("chat", settings.chatModel)
+    val imageOptions = options("image", settings.pageModel)
 
     LazyColumn(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Text("服务商与密钥", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            OutlinedButton(onClick = { pickConfig.launch(arrayOf("application/json", "text/plain")) }, Modifier.fillMaxWidth()) {
-                Text("从原 web 项目 store.json 导入配置")
-            }
-            Text("导入后即可沿用原有服务商、模型与 API 密钥；项目内容不会导入。",
+            Text("配置导入与恢复", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Text("服务商密钥与模型已内置，首次安装即可使用；「模型」页可管理服务商。",
                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        items(Store.data.providers, key = { it.id }) { p ->
-            var key by remember { mutableStateOf(p.apiKey) }
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(p.name, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.weight(1f))
-                        Text(if (p.apiKey.isNotBlank()) "已配置" else "未配置", fontSize = 11.sp,
-                            color = if (p.apiKey.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
-                    }
-                    Text(p.baseUrl, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    OutlinedTextField(
-                        value = key, onValueChange = { key = it },
-                        label = { Text("API Key") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row {
-                        TextButton(onClick = {
-                            scope.launch {
-                                Store.update { d -> d.providers.find { it.id == p.id }?.apiKey = key }
-                                onRefresh(); onNotify("已保存 ${p.name} 密钥")
-                            }
-                        }) { Text("保存密钥") }
-                    }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { pickConfig.launch(arrayOf("application/json", "text/plain")) }, Modifier.weight(1f)) {
+                    Text("导入 store.json")
                 }
+                OutlinedButton(onClick = {
+                    scope.launch { onNotify(Store.restoreBuiltin()); onRefresh() }
+                }, Modifier.weight(1f)) { Text("恢复内置配置") }
             }
         }
-        item {
-            Text("模型与参数", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-        }
-        item { ModelSelect("解析文本模型", settings.analyzeModel, chatOptions) { selected ->
+        item { Text("按用途选择模型", fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+        item { ModelSelect("默认文本模型", settings.chatModel, chatOptions) { selected ->
+            scope.launch { Store.update { st -> st.settings.chatModel = selected }; onRefresh() }
+        } }
+        item { ModelSelect("解析模型（S2C/FJC）", settings.analyzeModel, chatOptions) { selected ->
             scope.launch { Store.update { st -> st.settings.analyzeModel = selected }; onRefresh() }
+        } }
+        item { ModelSelect("画风解析模型", settings.styleModel, chatOptions) { selected ->
+            scope.launch { Store.update { st -> st.settings.styleModel = selected }; onRefresh() }
+        } }
+        item { ModelSelect("属性重提取模型", settings.reextModel, chatOptions) { selected ->
+            scope.launch { Store.update { st -> st.settings.reextModel = selected }; onRefresh() }
         } }
         item { ModelSelect("分镜生图模型", settings.pageModel, imageOptions) { selected ->
             scope.launch { Store.update { st -> st.settings.pageModel = selected }; onRefresh() }
         } }
         item { ModelSelect("资产生图模型", settings.assetModel, imageOptions) { selected ->
             scope.launch { Store.update { st -> st.settings.assetModel = selected }; onRefresh() }
+        } }
+        item { ModelSelect("画风参考图模型", settings.refModel, imageOptions) { selected ->
+            scope.launch { Store.update { st -> st.settings.refModel = selected }; onRefresh() }
+        } }
+        item { Text("生成参数", fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+        item { ModelSelect("图片尺寸", settings.imageSize, listOf("1K", "2K", "3K", "4K")) { selected ->
+            scope.launch { Store.update { it.settings.imageSize = selected }; onRefresh() }
+        } }
+        item { ModelSelect("画面比例", settings.imageRatio,
+            listOf("3:4", "1:1", "4:3", "16:9", "9:16", "2:3", "3:2", "21:9")) { selected ->
+            scope.launch { Store.update { it.settings.imageRatio = selected }; onRefresh() }
         } }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -781,14 +1168,43 @@ private fun SettingsTab(
             }
         }
         item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("最大输出 tokens", fontSize = 13.sp)
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = {
+                    scope.launch { Store.update { it.settings.maxTokens = max(1024, it.settings.maxTokens - 4096) }; onRefresh() }
+                }) { Text("−") }
+                Text("${settings.maxTokens}")
+                TextButton(onClick = {
+                    scope.launch { Store.update { it.settings.maxTokens = min(131072, it.settings.maxTokens + 4096) }; onRefresh() }
+                }) { Text("＋") }
+            }
+        }
+        item {
+            var ds by remember { mutableStateOf(settings.dialogueStyle) }
+            var ls by remember { mutableStateOf(settings.layoutStyle) }
+            OutlinedTextField(value = ds, onValueChange = { ds = it }, label = { Text("对白/气泡样式") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = ls, onValueChange = { ls = it }, label = { Text("版式排版") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            TextButton(onClick = {
+                scope.launch { Store.update { it.settings.dialogueStyle = ds; it.settings.layoutStyle = ls }; onRefresh(); onNotify("分镜样式已保存") }
+            }) { Text("保存分镜样式") }
+        }
+        item {
             var style by remember { mutableStateOf(settings.style) }
             OutlinedTextField(
                 value = style, onValueChange = { style = it },
-                label = { Text("统一画风") }, modifier = Modifier.fillMaxWidth().heightIn(min = 90.dp),
+                label = { Text("统一画风（画风库设为默认时自动同步）") }, modifier = Modifier.fillMaxWidth().heightIn(min = 90.dp),
             )
             TextButton(onClick = {
-                scope.launch { Store.update { it.settings.style = style }; onRefresh(); onNotify("画风已保存") }
+                scope.launch { Store.update { it.settings.style = style; it.settings.styleId = "" }; onRefresh(); onNotify("画风已保存") }
             }) { Text("保存画风") }
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("违禁词（${Store.data.bannedWords.size} 个）", fontSize = 13.sp)
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { showBanned = true }) { Text("编辑") }
+            }
         }
         item {
             Text("导出水印（固定右下角）", fontWeight = FontWeight.Bold, fontSize = 15.sp)
@@ -835,6 +1251,18 @@ private fun SettingsTab(
             Text("启动时会自动检查；更新会保留本地项目、图片与密钥，首次覆盖安装需允许「安装未知应用」权限。",
                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+    if (showBanned) {
+        TextEditDialog(
+            title = "违禁词（每行一个）",
+            initial = Store.data.bannedWords.joinToString("\n"),
+            label = "违禁词列表",
+            onSave = { text ->
+                val words = text.lines().map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+                scope.launch { Store.update { it.bannedWords = words }; onRefresh(); onNotify("已保存 ${words.size} 个违禁词") }
+            },
+            onClose = { showBanned = false },
+        )
     }
 }
 

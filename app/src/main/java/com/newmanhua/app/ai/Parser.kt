@@ -54,7 +54,7 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     val novel = project.novelText.trim()
     if (novel.isEmpty()) throw IllegalStateException("请先导入小说内容")
     val settings = d.settings
-    val styleText = settings.style
+    val styleText = Store.currentStyleText()
     val (provider, chatModel) = resolveModel(settings.analyzeModel, "chat")
     val maxShotLines = maxOf(1, minOf(9, settings.maxPanels))
 
@@ -78,7 +78,12 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         return chunks
     }
 
-    val chunks = s2cChunkLines(novel.split(Regex("\r?\n")))
+    val chunkChars = provider.parseChunkChars ?: 2400
+    val chunks = s2cChunkLines(
+        novel.split(Regex("\r?\n")),
+        softChars = chunkChars,
+        hardChars = maxOf(chunkChars + 1200, 3600),
+    )
     onProgress("S2C 分块解析（共 ${chunks.size} 块）")
     val roles = LinkedHashMap<String, Pair<String, String>>() // name -> occupation to information
     val envs = LinkedHashMap<String, String>()
@@ -282,7 +287,7 @@ suspend fun generateAssetImage(assetId: String, onProgress: (String) -> Unit): S
         (dd.characters + dd.scenes + dd.props).find { it.id == assetId }
     } ?: throw IllegalStateException("资产不存在")
     val settings = d.settings
-    val styleText = settings.style
+    val styleText = Store.currentStyleText()
     val (provider, imageModel) = resolveModel(settings.assetModel, "image")
     val caps = provider.modelCaps[imageModel]
     val sheet = caps?.assetStyle?.let { it == "sheet" } ?: (provider.id != "agnes")
@@ -336,7 +341,7 @@ suspend fun generatePageImage(pageId: String, onProgress: (String) -> Unit): Str
         refs.add(uri); refIds.add(a.id)
     }
     val prompt = data.pages[pageIdx].promptOverride?.trim()
-        ?: Prompts.autoPagePrompt(data.pages[pageIdx], data, settings.style, settings)
+        ?: Prompts.autoPagePrompt(data.pages[pageIdx], data, Store.currentStyleText(), settings)
 
     // 删除旧图 + 清空引用
     Store.update { st ->

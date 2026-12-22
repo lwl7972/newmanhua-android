@@ -375,14 +375,92 @@ suspend fun generateImage(
 private fun buildJsonObject(vararg pairs: Pair<String, kotlinx.serialization.json.JsonElement>): JsonObject = JsonObject(pairs.toMap())
 
 fun resolveModel(key: String, kind: String): Pair<Provider, String> {
-    val parts = key.split(":", limit = 2)
-    val pid = parts[0]
-    val model = parts.getOrNull(1).orEmpty()
-    val p = Store.data.providers.find { it.id == pid && it.enabled }
-        ?: Store.data.providers.firstOrNull { it.enabled }
-        ?: throw IllegalStateException("没有可用的服务商，请先在设置里填写 API 密钥")
+    val raw = key.trim()
+    val pid: String
+    val model: String
+    if (raw.contains(":")) {
+        val i = raw.indexOf(':')
+        pid = raw.substring(0, i)
+        model = raw.substring(i + 1)
+    } else {
+        pid = Store.data.settings.providerId
+        model = raw
+    }
+    val p = Store.data.providers.find { it.id == pid }
+        ?: throw IllegalStateException("未找到「${if (kind == "chat") "文本" else "图像"}模型」对应的服务商（$pid）")
+    if (!p.enabled) throw IllegalStateException("服务商「${p.name}」已被禁用，请先启用")
     if (p.apiKey.isBlank()) throw IllegalStateException("服务商「${p.name}」未填写 API 密钥")
-    return p to model.ifEmpty {
+    val m = model.ifEmpty {
         (if (kind == "chat") p.chatModels.firstOrNull() else p.imageModels.firstOrNull()) ?: ""
     }
+    if (m.isEmpty()) throw IllegalStateException("未设置${if (kind == "chat") "文本" else "图像"}模型")
+    if (p.modelEnabled[m] == false) throw IllegalStateException("模型 $m 在服务商「${p.name}」下已停用")
+    return p to m
+}
+
+/** 服务商连通性测试：逐个尝试已启用的文本模型（对齐 web testProvider） */
+suspend fun testProvider(provider: Provider): String {
+    val nonText = Regex("seedance|suno|tts|speech|music|video|omni_flash|wan2|vidu|hailuo|happyhorse|pixverse|mj_imagine|kling-avatar", RegexOption.IGNORE_CASE)
+    val candidates = provider.chatModels.filter {
+        provider.modelEnabled[it] != false && !nonText.containsMatchIn(it)
+    }.take(6)
+    if (candidates.isEmpty()) return "该服务商没有可用文本模型，无法用文本请求检测"
+    val failures = mutableListOf<String>()
+    for (model in candidates) {
+        try {
+            val reply = chat(provider, model, listOf(
+                buildJsonObject("role" to JsonPrimitive("user"), "content" to JsonPrimitive("请回复两个字：正常")),
+            ), 256)
+            return "连通正常（模型 $model）：${reply.trim().take(40)}"
+        } catch (e: Exception) {
+            val msg = e.message.orEmpty()
+            failures.add("$model: ${msg.take(60)}")
+            if (Regex("401|403|unauthorized|invalid.*(api.?key|token)|鉴权", RegexOption.IGNORE_CASE).containsMatchIn(msg)) break
+        }
+    }
+    return "检测失败：${failures.take(3).joinToString("；").take(300)}"
+}
+
+/** 从 /models 拉取模型列表并按图像/文本分类（对齐 web fetchModels） */
+suspend fun fetchModels(provider: Provider): Pair<MutableList<String>, MutableList<String>> {
+    val imageRe = Regex("image|banana|seedream|flux|gpt-image|mj_|midjourney|gk-image|wan2\\.\\d-image|kling-image|minimax-h3-image|qwen-image", RegexOption.IGNORE_CASE)
+    val nonTextRe = Regex("seedance|suno|tts|speech|music|video|omni_flash|wan2|vidu|hailuo|happyhorse|pixverse|mj_imagine|kling-avatar|r2v|i2v|t2v", RegexOption.IGNORE_CASE)
+    val remembered = provider.endpoints["models"]
+    val urls = if (remembered != null) listOf(remembered) else endpointCandidates(provider.baseUrl, "models")
+    var lastErr: Exception? = null
+    for (url in urls) {
+        try {
+            val text = doFetch {
+                execute(url, Request.Builder().get().header("Authorization", "Bearer ${provider.apiKey}"), 30_000)
+            }
+            rememberProvider(provider) { it.endpoints["models"] = url }
+            val root = AppJson.parseToJsonElement(text)
+            val list = when (root) {
+                is JsonArray -> root
+                is JsonObject -> (root["data"] as? JsonArray) ?: (root["models"] as? JsonArray) ?: JsonArray(emptyList())
+                else -> JsonArray(emptyList())
+            }
+            val images = mutableListOf<String>()
+            val chats = mutableListOf<String>()
+            for (item in list) {
+                val obj = item as? JsonObject ?: continue
+                val id = ((obj["id"] as? JsonPrimitive)?.content
+                    ?: (obj["model"] as? JsonPrimitive)?.content
+                    ?: (obj["name"] as? JsonPrimitive)?.content).orEmpty()
+                if (id.isBlank()) continue
+                if (nonTextRe.containsMatchIn(id)) {
+                    if (imageRe.containsMatchIn(id)) images.add(id)
+                    continue
+                }
+                chats.add(id)
+            }
+            return images to chats
+        } catch (e: Exception) {
+            lastErr = e
+            if (remembered != null && (e.message?.contains("HTTP 404") == true || e.message?.contains("HTTP 405") == true)) {
+                rememberProvider(provider) { it.endpoints.remove("models") }
+            }
+        }
+    }
+    throw IllegalStateException("拉取模型失败：${lastErr?.message?.take(200)}")
 }

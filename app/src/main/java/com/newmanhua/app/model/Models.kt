@@ -97,14 +97,36 @@ data class Provider(
     var maxTokens: Int? = null,
     var modelCaps: MutableMap<String, ModelCaps> = mutableMapOf(),
     var endpoints: MutableMap<String, String> = mutableMapOf(),
+    /** 模型启用状态：false 表示在 UI 与调用中禁用，缺省视为启用 */
+    var modelEnabled: MutableMap<String, Boolean> = mutableMapOf(),
+    var parseChunkChars: Int? = null,
+    var parseConcurrency: Int? = null,
+)
+
+@Serializable
+data class Style(
+    var id: String = "",
+    var name: String = "",
+    var category: String = "自定义",
+    var description: String = "",
+    var prompt: String = "",
+    var negative: String? = null,
+    var enabled: Boolean = true,
+    var refImage: String? = null,
 )
 
 @Serializable
 data class Settings(
     /** 形如 "agnes:agnes-3.0-flash"（providerId:model） */
+    var providerId: String = "agnes",
+    var chatModel: String = "agnes:agnes-3.0-flash",
     var analyzeModel: String = "agnes:agnes-3.0-flash",
+    var styleModel: String = "lingke:gem-3.8-flash",
+    var refModel: String = "lingke:tt-image-2.5",
+    var reextModel: String = "agnes:agnes-3.0-flash",
     var pageModel: String = "shagentai:gpt-image-2.5-flare-cdn",
     var assetModel: String = "shagentai:gpt-image-2.5-flare-cdn",
+    var styleId: String = "st_mxtv44972r370",
     var maxPanels: Int = 3,
     var style: String = DEFAULT_STYLE,
     var imageSize: String = "2K",
@@ -128,6 +150,7 @@ data class Settings(
 data class StoreData(
     var providers: MutableList<Provider> = mutableListOf(),
     var bannedWords: MutableList<String> = mutableListOf(),
+    var styles: MutableList<Style> = mutableListOf(),
     var settings: Settings = Settings(),
     var projects: MutableList<Project> = mutableListOf(),
     var activeProjectId: String = "",
@@ -135,18 +158,23 @@ data class StoreData(
     fun activeProject(): Project? =
         projects.find { it.id == activeProjectId } ?: projects.firstOrNull()
 
-    /** 收集当前全库所有图片引用（资产图/参考图/页图/格图） */
+    /** 收集当前全库所有图片引用（资产图/参考图/页图/格图，含增强前原图） */
     fun collectRefs(): Set<String> {
         val out = mutableSetOf<String>()
+        fun add(ref: String?) {
+            if (ref == null) return
+            out += ref
+            val i = ref.lastIndexOf("_hd.")
+            if (i >= 0) out += ref.substring(0, i) + ref.substring(i + 3)
+        }
         for (p in projects) {
             val d = p.data ?: continue
             for (a in d.characters + d.scenes + d.props) {
-                a.image?.let { out += it }
-                a.refImage?.let { out += it }
+                add(a.image); add(a.refImage)
             }
             for (pg in d.pages) {
-                pg.image?.let { out += it }
-                for (pn in pg.panels) pn.image?.let { out += it }
+                add(pg.image)
+                for (pn in pg.panels) add(pn.image)
             }
         }
         return out

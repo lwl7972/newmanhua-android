@@ -1,0 +1,218 @@
+package com.newmanhua.app.ui
+
+import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.newmanhua.app.ai.analyzeStyleFromImage
+import com.newmanhua.app.ai.generateStyleRef
+import com.newmanhua.app.data.ImageRepo
+import com.newmanhua.app.data.Store
+import com.newmanhua.app.model.Style
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun StylesTab(
+    onRefresh: () -> Unit,
+    onNotify: (String) -> Unit,
+    onProgress: (String) -> Unit,
+    runTask: (String, suspend (String) -> Unit) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val styles = Store.data.styles.sortedWith(compareByDescending<Style> { it.enabled }.thenBy { it.name })
+    var editing by remember { mutableStateOf<Style?>(null) }
+    var showEdit by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf<Style?>(null) }
+    var viewer by remember { mutableStateOf<Pair<String, String?>?>(null) }
+
+    fun startNew() {
+        editing = Style(id = "st_${System.currentTimeMillis()}", name = "新建画风", category = "自定义", prompt = "")
+        showEdit = true
+    }
+
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            try {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("读取图片失败")
+                onProgress("解析参考图画风")
+                val (name, prompt) = analyzeStyleFromImage(bytes, onProgress)
+                editing = Style(id = "st_${System.currentTimeMillis()}", name = name, category = "自定义", prompt = prompt)
+                showEdit = true
+                onNotify("已解析画风：$name，可修改后保存")
+            } catch (e: Exception) {
+                onNotify("画风解析失败：${e.message?.take(120)}")
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().padding(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("画风库（${styles.size}）", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Spacer(Modifier.weight(1f))
+            OutlinedButton(onClick = { pickImage.launch(arrayOf("image/*")) }, modifier = Modifier.padding(end = 6.dp)) {
+                Text("图解析")
+            }
+            Button(onClick = { startNew() }) { Text("新建") }
+        }
+        Text("默认画风决定解析与生图的统一风格；「设为默认」后无需手改统一画风。",
+            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(styles, key = { it.id }) { s ->
+                val isDefault = Store.data.settings.styleId == s.id
+                Card(Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val file = s.refImage?.let { ImageRepo.abs(it) }
+                        if (file != null) {
+                            AsyncImage(
+                                model = file, contentDescription = s.name, contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(56.dp).clip(RoundedCornerShape(6.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .clickable { viewer = "画风参考图：${s.name}" to s.refImage },
+                            )
+                        } else {
+                            Box(
+                                Modifier.size(56.dp).clip(RoundedCornerShape(6.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                contentAlignment = Alignment.Center,
+                            ) { Text("无参考", fontSize = 10.sp) }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "${s.name}${if (isDefault) "  ★默认" else ""}${if (!s.enabled) "（已停用）" else ""}",
+                                fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                            Text("${s.category} · ${s.description.ifEmpty { s.prompt.take(40) }}",
+                                fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(onClick = {
+                                    scope.launch {
+                                        Store.update { d ->
+                                            d.settings.styleId = s.id
+                                            d.settings.style = s.prompt
+                                        }
+                                        onRefresh(); onNotify("已设为默认画风：${s.name}")
+                                    }
+                                }) { Text("设为默认") }
+                                TextButton(onClick = {
+                                    scope.launch {
+                                        Store.update { d -> d.styles.find { it.id == s.id }?.enabled = !s.enabled }
+                                        onRefresh()
+                                    }
+                                }) { Text(if (s.enabled) "停用" else "启用") }
+                                TextButton(onClick = {
+                                    editing = s.copy(); showEdit = true
+                                }) { Text("编辑") }
+                            }
+                        }
+                        Column {
+                            TextButton(onClick = {
+                                runTask("生成画风参考图") { p ->
+                                    generateStyleRef(s.id, onProgress)
+                                    onRefresh(); onNotify("参考图已生成")
+                                }
+                            }) { Text("生成参考图") }
+                            if (s.category != "系统") {
+                                TextButton(onClick = { confirmDelete = s }, colors = ButtonDefaults.textButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error)) { Text("删除") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showEdit && editing != null) {
+        val draft = editing!!
+        StyleEditDialog(
+            draft = draft,
+            onSave = { saved ->
+                scope.launch {
+                    Store.update { d ->
+                        val idx = d.styles.indexOfFirst { it.id == saved.id }
+                        if (idx >= 0) d.styles[idx] = saved else d.styles.add(0, saved)
+                        if (d.settings.styleId == saved.id) d.settings.style = saved.prompt
+                    }
+                    showEdit = false; onRefresh(); onNotify("画风已保存")
+                }
+            },
+            onClose = { showEdit = false },
+        )
+    }
+    confirmDelete?.let { s ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("删除画风") },
+            text = { Text("确定删除「${s.name}」？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        Store.update { d ->
+                            d.styles.removeAll { it.id == s.id }
+                            if (d.settings.styleId == s.id) d.settings.styleId = ""
+                        }
+                        confirmDelete = null; onRefresh(); onNotify("已删除")
+                    }
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("取消") } },
+        )
+    }
+    viewer?.let { (title, ref) -> ImageCompareDialog(title, ref, onClose = { viewer = null }) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun StyleEditDialog(draft: Style, onSave: (Style) -> Unit, onClose: () -> Unit) {
+    var name by remember { mutableStateOf(draft.name) }
+    var desc by remember { mutableStateOf(draft.description) }
+    var prompt by remember { mutableStateOf(draft.prompt) }
+    var enabled by remember { mutableStateOf(draft.enabled) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(if (draft.id.startsWith("st_") && draft.prompt.isEmpty()) "新建画风" else "编辑画风") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("画风名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("简介") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = prompt, onValueChange = { prompt = it }, label = { Text("风格提示词（生图时使用）") },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 320.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = enabled, onCheckedChange = { enabled = it })
+                    Text("启用该画风")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (name.isBlank() || prompt.isBlank()) return@TextButton
+                onSave(draft.copy(name = name.trim(), description = desc.trim(), prompt = prompt.trim(), enabled = enabled))
+            }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("取消") } },
+    )
+}

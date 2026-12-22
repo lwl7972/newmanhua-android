@@ -25,67 +25,109 @@ object Store {
         context = ctx.applicationContext
         ImageRepo.init(context)
         file = File(context.filesDir, "store.json")
+        val builtin = builtinDefaults()
         data = if (file.exists()) {
-            runCatching { AppJson.decodeFromString<StoreData>(file.readText()) }.getOrElse { defaults() }
-        } else defaults()
+            runCatching { AppJson.decodeFromString<StoreData>(file.readText()) }
+                .getOrElse { builtin }
+                .let { mergeBuiltin(it, builtin) }
+        } else builtin
+        persistLocked(data)
         // 启动时清理孤儿图片（例如上次生成中途进程被杀）
         ImageRepo.gc(data.collectRefs())
     }
 
-    private fun defaults(): StoreData {
+    /** 内置完整配置：服务商密钥、端点、模型能力、用途模型、画风库与违禁词，首次安装开箱即用 */
+    private fun builtinDefaults(): StoreData {
+        val text = runCatching { context.assets.open("default-store.json").bufferedReader().use { it.readText() } }
+            .getOrElse { return fallbackDefaults() }
+        val d = runCatching { AppJson.decodeFromString<StoreData>(text) }.getOrElse { return fallbackDefaults() }
+        val wm = Settings()
+        d.settings = d.settings.copy(wmPosition = wm.wmPosition, wmFontSize = wm.wmFontSize, wmOpacity = wm.wmOpacity)
+        // 系统画风参考图来自 web 服务器，APK 无本地文件，清空引用避免加载失败
+        for (s in d.styles) s.refImage = null
+        return d
+    }
+
+    private fun fallbackDefaults(): StoreData {
         val banned = runCatching {
             context.assets.open("banned-words.txt").bufferedReader().readLines()
                 .map { it.trim() }.filter { it.isNotEmpty() }
         }.getOrDefault(emptyList())
         return StoreData(
-            providers = defaultProviders(),
+            providers = mutableListOf(),
             bannedWords = banned.toMutableList(),
             settings = Settings(),
             projects = mutableListOf(),
             activeProjectId = "",
-        ).also { persistLocked(it) }
+        )
     }
 
-    private fun defaultProviders(): MutableList<Provider> = mutableListOf(
-        Provider(
-            id = "agnes", name = "Agnes AI", baseUrl = "https://api.agnes-ai.cn/v1",
-            imageModels = mutableListOf("agnes-image-2.5-flash", "agnes-image-2.1-flash"),
-            chatModels = mutableListOf("agnes-3.0-flash", "agnes-2.5-flash"),
-            modelCaps = mutableMapOf(
-                "agnes-3.0-flash" to ModelCaps(chatMaxTokens = 4096),
-                "agnes-image-2.5-flash" to ModelCaps(maxRefs = 4, assetStyle = "simple"),
-            ),
-        ),
-        Provider(
-            id = "shagentai", name = "shagentai", baseUrl = "https://yy.shagentai.com/v1",
-            imageModels = mutableListOf("gpt-image-2.5-flare-cdn", "gpt-image-2.5-cdn", "gpt-image-2.6-r2"),
-            chatModels = mutableListOf(),
-            modelCaps = mutableMapOf(
-                "gpt-image-2.5-flare-cdn" to ModelCaps(maxRefs = 10, refMode = "edits", assetStyle = "sheet", imageSizeFormat = "px"),
-                "gpt-image-2.5-cdn" to ModelCaps(maxRefs = 10, refMode = "edits", assetStyle = "sheet", imageSizeFormat = "px"),
-                "gpt-image-2.6-r2" to ModelCaps(maxRefs = 10, refMode = "edits"),
-            ),
-        ),
-        Provider(
-            id = "lingke", name = "灵科鲸鱼AI", baseUrl = "https://api.lk888.ai/v1",
-            enabled = false,
-            imageModels = mutableListOf("TT Image 2.5"),
-            chatModels = mutableListOf("gem-3.8-flash", "DS-V4.1-Flash"),
-            modelCaps = mutableMapOf(
-                "TT Image 2.5" to ModelCaps(maxRefs = 10, assetStyle = "sheet", imageSizeFormat = "px"),
-            ),
-        ),
-        Provider(
-            id = "sensenova", name = "商汤科技", baseUrl = "https://token.sensenova.cn/v1",
-            imageModels = mutableListOf(),
-            chatModels = mutableListOf("glm-5.3", "deepseek-flash", "sensenova-6.8-flash"),
-            modelCaps = mutableMapOf(
-                "glm-5.3" to ModelCaps(chatMaxTokens = 8192),
-                "deepseek-flash" to ModelCaps(chatMaxTokens = 4096),
-                "sensenova-6.8-flash" to ModelCaps(chatMaxTokens = 8192),
-            ),
-        ),
-    )
+    /** 升级兼容：补齐内置服务商/密钥/字段与画风，不覆盖用户已保存的密钥和项目内容 */
+    private fun mergeBuiltin(cur: StoreData, builtin: StoreData): StoreData {
+        for (bp in builtin.providers) {
+            val idx = cur.providers.indexOfFirst { it.id == bp.id }
+            if (idx < 0) {
+                cur.providers.add(bp)
+            } else {
+                val cp = cur.providers[idx]
+                if (cp.apiKey.isBlank()) cp.apiKey = bp.apiKey
+                if (cp.baseUrl.isBlank()) cp.baseUrl = bp.baseUrl
+                if (cp.name.isBlank()) cp.name = bp.name
+                if (cp.chatModels.isEmpty()) cp.chatModels.addAll(bp.chatModels)
+                if (cp.imageModels.isEmpty()) cp.imageModels.addAll(bp.imageModels)
+                for ((k, v) in bp.modelCaps) cp.modelCaps.putIfAbsent(k, v)
+                for ((k, v) in bp.endpoints) cp.endpoints.putIfAbsent(k, v)
+                for ((k, v) in bp.modelEnabled) cp.modelEnabled.putIfAbsent(k, v)
+                if (cp.homepage.isNullOrBlank()) cp.homepage = bp.homepage
+                if (cp.parseChunkChars == null) cp.parseChunkChars = bp.parseChunkChars
+                if (cp.parseConcurrency == null) cp.parseConcurrency = bp.parseConcurrency
+            }
+        }
+        val knownStyles = cur.styles.map { it.id }.toSet()
+        for (bs in builtin.styles) if (bs.id !in knownStyles) cur.styles.add(bs)
+        if (cur.bannedWords.isEmpty()) cur.bannedWords.addAll(builtin.bannedWords)
+        // 只补齐空字段，不覆盖用户已保存的选择；水印位置固定右下角
+        val s = cur.settings
+        val b = builtin.settings
+        if (s.providerId.isBlank()) s.providerId = b.providerId
+        if (s.chatModel.isBlank()) s.chatModel = b.chatModel
+        if (s.analyzeModel.isBlank()) s.analyzeModel = b.analyzeModel
+        if (s.styleModel.isBlank()) s.styleModel = b.styleModel
+        if (s.refModel.isBlank()) s.refModel = b.refModel
+        if (s.reextModel.isBlank()) s.reextModel = b.reextModel
+        if (s.pageModel.isBlank()) s.pageModel = b.pageModel
+        if (s.assetModel.isBlank()) s.assetModel = b.assetModel
+        if (s.styleId.isBlank()) s.styleId = b.styleId
+        if (s.style.isBlank()) s.style = b.style
+        s.wmPosition = "right"
+        return cur
+    }
+
+    /** 恢复内置服务商密钥、模型与画风配置（保留项目内容、水印设置与用户自建服务商） */
+    suspend fun restoreBuiltin(): String {
+        val builtin = builtinDefaults()
+        var keys = 0
+        update { d ->
+            val custom = d.providers.filter { p -> builtin.providers.none { it.id == p.id } }
+            val wm = d.settings
+            d.providers.clear()
+            d.providers.addAll(builtin.providers)
+            d.providers.addAll(custom)
+            d.styles = builtin.styles
+            d.bannedWords = builtin.bannedWords
+            d.settings = builtin.settings.copy(
+                wmPosition = wm.wmPosition, wmFontSize = wm.wmFontSize, wmOpacity = wm.wmOpacity,
+            )
+            for (p in d.providers) if (p.apiKey.isNotBlank()) keys++
+        }
+        return "已恢复内置配置（${keys} 个服务商含密钥）"
+    }
+
+    fun currentStyleText(): String {
+        val s = data.settings
+        val matched = data.styles.find { it.id == s.styleId && it.enabled }
+        return matched?.prompt?.takeIf { it.isNotBlank() } ?: s.style
+    }
 
     suspend fun update(block: (StoreData) -> Unit) = mutex.withLock {
         block(data)
@@ -129,7 +171,7 @@ object Store {
                 for (pn in pg.panels) pn.image?.let { refs += it }
             }
         }
-        ImageRepo.deleteAll(refs)
+        ImageRepo.deleteAll(ImageRepo.withOriginals(refs))
         d.projects.removeAll { it.id == id }
         if (d.activeProjectId == id) d.activeProjectId = d.projects.firstOrNull()?.id ?: ""
     }
@@ -151,7 +193,7 @@ object Store {
                 !rm
             }
             pages.clear(); pages.addAll(kept)
-            ImageRepo.deleteAll(victims)
+            ImageRepo.deleteAll(ImageRepo.withOriginals(victims))
         }
         return deleted
     }
@@ -172,7 +214,7 @@ object Store {
                 pg.error = null
                 cleared++
             }
-            ImageRepo.deleteAll(victims)
+            ImageRepo.deleteAll(ImageRepo.withOriginals(victims))
         }
         return cleared
     }
@@ -217,6 +259,14 @@ object Store {
                 d.bannedWords = list.mapNotNull {
                     (it as? kotlinx.serialization.json.JsonPrimitive)?.content
                 }.toMutableList()
+            }
+            (root["styles"] as? kotlinx.serialization.json.JsonArray)?.let { arr ->
+                val ss = arr.map { AppJson.decodeFromJsonElement(Style.serializer(), it) }
+                for (s in ss) {
+                    s.refImage = null
+                    val idx = d.styles.indexOfFirst { it.id == s.id }
+                    if (idx >= 0) d.styles[idx] = s else d.styles.add(s)
+                }
             }
         }
         return "已导入 ${ps.size} 个服务商（$count 个含密钥）"

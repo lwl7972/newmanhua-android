@@ -1,0 +1,203 @@
+package com.newmanhua.app.ui
+
+import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.newmanhua.app.ai.fetchModels
+import com.newmanhua.app.ai.testProvider
+import com.newmanhua.app.data.Store
+import com.newmanhua.app.model.Provider
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ModelsTab(
+    onRefresh: () -> Unit,
+    onNotify: (String) -> Unit,
+    onProgress: (String) -> Unit,
+    runTask: (String, suspend (String) -> Unit) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var editing by remember { mutableStateOf<Provider?>(null) }
+    var showEdit by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf<Provider?>(null) }
+    var expanded by remember { mutableStateOf<String?>(null) }
+
+    val pickConfig = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+            try { onNotify(Store.importWebConfig(text)); onRefresh() }
+            catch (e: Exception) { onNotify("导入失败：${e.message?.take(100)}") }
+        }
+    }
+
+    fun newProvider() {
+        editing = Provider(id = "pv_${System.currentTimeMillis()}", name = "新服务商", baseUrl = "https://api.example.com/v1")
+        showEdit = true
+    }
+
+    Column(Modifier.fillMaxSize().padding(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("服务商与 API Key（${Store.data.providers.size}）", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Spacer(Modifier.weight(1f))
+            OutlinedButton(onClick = { pickConfig.launch(arrayOf("application/json", "text/plain")) }) { Text("导入") }
+        }
+        Text("密钥与模型配置已内置，开箱即用；可测试连通性、拉取模型列表、启停模型或新增服务商。",
+            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { newProvider() }) { Text("新增服务商") }
+            OutlinedButton(onClick = {
+                scope.launch { onNotify(Store.restoreBuiltin()); onRefresh() }
+            }) { Text("恢复内置配置") }
+        }
+        Spacer(Modifier.height(8.dp))
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(Store.data.providers, key = { it.id }) { p ->
+                val isOpen = expanded == p.id
+                val models = (p.chatModels + p.imageModels).distinct()
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(p.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f))
+                            Switch(checked = p.enabled, onCheckedChange = { on ->
+                                scope.launch { Store.update { d -> d.providers.find { it.id == p.id }?.enabled = on }; onRefresh() }
+                            })
+                        }
+                        Text(p.baseUrl, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("密钥：${if (p.apiKey.isNotBlank()) "已配置（${p.apiKey.take(6)}…）" else "未配置"} · 文本 ${p.chatModels.size} / 图像 ${p.imageModels.size}",
+                            fontSize = 11.sp, color = if (p.apiKey.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            TextButton(onClick = { editing = p.copy(); showEdit = true }) { Text("编辑") }
+                            TextButton(onClick = {
+                                runTask("测试服务商连通性") { _ ->
+                                    onProgress("测试 ${p.name}")
+                                    onNotify(testProvider(p))
+                                }
+                            }) { Text("测试") }
+                            TextButton(onClick = {
+                                runTask("拉取模型列表") { _ ->
+                                    onProgress("拉取 ${p.name} 模型列表")
+                                    val (img, chat) = fetchModels(p)
+                                    Store.update { d ->
+                                        d.providers.find { it.id == p.id }?.let { cur ->
+                                            for (m in img) if (m !in cur.imageModels) cur.imageModels.add(m)
+                                            for (m in chat) if (m !in cur.chatModels) cur.chatModels.add(m)
+                                        }
+                                    }
+                                    onRefresh(); onNotify("已拉取：文本 ${chat.size} 个、图像 ${img.size} 个")
+                                }
+                            }) { Text("拉取模型") }
+                            TextButton(onClick = { expanded = if (isOpen) null else p.id }) {
+                                Text(if (isOpen) "收起模型" else "模型开关 (${models.size})")
+                            }
+                        }
+                        if (isOpen && models.isNotEmpty()) {
+                            HorizontalDivider()
+                            models.forEach { m ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(m, fontSize = 11.sp, modifier = Modifier.weight(1f),
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Switch(checked = p.modelEnabled[m] != false, onCheckedChange = { on ->
+                                        scope.launch {
+                                            Store.update { d -> d.providers.find { it.id == p.id }?.modelEnabled?.set(m, on) }
+                                            onRefresh()
+                                        }
+                                    })
+                                }
+                            }
+                        }
+                        if (p.id.startsWith("pv_")) {
+                            TextButton(onClick = { confirmDelete = p }, colors = ButtonDefaults.textButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error)) { Text("删除服务商") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showEdit && editing != null) {
+        ProviderEditDialog(
+            draft = editing!!,
+            onSave = { saved ->
+                scope.launch {
+                    Store.update { d ->
+                        val idx = d.providers.indexOfFirst { it.id == saved.id }
+                        if (idx >= 0) d.providers[idx] = saved else d.providers.add(saved)
+                    }
+                    showEdit = false; onRefresh(); onNotify("服务商已保存")
+                }
+            },
+            onClose = { showEdit = false },
+        )
+    }
+    confirmDelete?.let { p ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("删除服务商") },
+            text = { Text("确定删除「${p.name}」？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        Store.update { d -> d.providers.removeAll { it.id == p.id } }
+                        confirmDelete = null; onRefresh(); onNotify("已删除")
+                    }
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("取消") } },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ProviderEditDialog(draft: Provider, onSave: (Provider) -> Unit, onClose: () -> Unit) {
+    var name by remember { mutableStateOf(draft.name) }
+    var baseUrl by remember { mutableStateOf(draft.baseUrl) }
+    var apiKey by remember { mutableStateOf(draft.apiKey) }
+    var homepage by remember { mutableStateOf(draft.homepage.orEmpty()) }
+    var chunk by remember { mutableStateOf(draft.parseChunkChars?.toString().orEmpty()) }
+    var conc by remember { mutableStateOf(draft.parseConcurrency?.toString().orEmpty()) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("编辑服务商") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("Base URL（OpenAI 兼容）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("API Key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = homepage, onValueChange = { homepage = it }, label = { Text("官网（可选）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = chunk, onValueChange = { chunk = it }, label = { Text("解析块字数") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = conc, onValueChange = { conc = it }, label = { Text("解析并发") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (name.isBlank() || baseUrl.isBlank()) return@TextButton
+                onSave(draft.copy(
+                    name = name.trim(), baseUrl = baseUrl.trim(), apiKey = apiKey.trim(),
+                    homepage = homepage.trim().ifEmpty { null },
+                    parseChunkChars = chunk.toIntOrNull(), parseConcurrency = conc.toIntOrNull(),
+                ))
+            }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("取消") } },
+    )
+}
