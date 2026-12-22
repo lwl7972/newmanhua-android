@@ -48,7 +48,7 @@ object Enhancer {
                 target.writeBytes(tmp.readBytes())
                 tmp.delete()
             }
-            val rel = target.absolutePath.substringAfter(ImageRepo.absoluteRoot() + File.separator)
+            val rel = target.absolutePath.substringAfter(ImageRepo.absoluteRoot().absolutePath + File.separator)
                 .replace(File.separatorChar, '/')
             "/files/$rel"
         } finally {
@@ -159,7 +159,8 @@ object Enhancer {
             return@withContext
         }
         var ok = 0
-        for ((idx, (i, id)) in targets.withIndex()) {
+        for ((idx, target) in targets.withIndex()) {
+            val (i, id) = target
             onProgress("超清增强 ${idx + 1}/${targets.size}（第 ${i + 1} 页）")
             try {
                 enhancePage(id, onProgress)

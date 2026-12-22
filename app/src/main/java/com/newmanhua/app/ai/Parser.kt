@@ -22,7 +22,7 @@ private fun str(v: kotlinx.serialization.json.JsonElement?): String =
 private fun strList(v: kotlinx.serialization.json.JsonElement?): List<String> =
     (v as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content?.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
 
-private suspend fun <T> retryRateLimit(
+suspend fun <T> retryRateLimit(
     attempts: Int,
     onProgress: (String) -> Unit,
     retryNonRateLimit: Boolean = false,
