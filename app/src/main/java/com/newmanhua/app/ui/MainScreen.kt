@@ -26,6 +26,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.newmanhua.app.BuildConfig
 import com.newmanhua.app.ai.analyzeNovel
 import com.newmanhua.app.ai.generateAssetImage
 import com.newmanhua.app.ai.generatePagesBatch
@@ -33,6 +34,7 @@ import com.newmanhua.app.data.ImageRepo
 import com.newmanhua.app.data.Store
 import com.newmanhua.app.export.AlbumExporter
 import com.newmanhua.app.model.*
+import com.newmanhua.app.update.Updater
 import com.newmanhua.app.worker.GenerationService
 import kotlinx.coroutines.launch
 import kotlin.math.max
@@ -53,12 +55,30 @@ fun MainScreen() {
     val logs = remember { mutableStateListOf<LogRow>() }
     var showLog by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    var update by remember { mutableStateOf<Updater.UpdateInfo?>(null) }
+    var updating by remember { mutableStateOf(false) }
+    var updatePct by remember { mutableIntStateOf(0) }
 
     fun refresh() { tick++ }
     fun notify(msg: String) {
         toast = msg
         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
     }
+
+    fun checkUpdate(silent: Boolean) {
+        if (updating) return
+        scope.launch {
+            try {
+                val info = Updater.check()
+                update = info
+                if (info == null && !silent) notify("已是最新版本 v${BuildConfig.VERSION_NAME}")
+            } catch (e: Exception) {
+                if (!silent) notify("检查更新失败：${e.message?.take(100)}")
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) { checkUpdate(silent = true) }
 
     val runTask: (String, suspend (String) -> Unit) -> Unit = { name, block ->
         if (busy) { notify("已有任务在执行，请稍候"); return@runTask }
@@ -142,9 +162,34 @@ fun MainScreen() {
                     context = context,
                     onRefresh = { refresh() },
                     onNotify = { notify(it) },
+                    onCheckUpdate = { checkUpdate(silent = false) },
                 )
             }
         }
+    }
+
+    update?.let { info ->
+        UpdateDialog(
+            info = info,
+            updating = updating,
+            progress = updatePct,
+            onDismiss = { if (!updating) update = null },
+            onInstall = {
+                scope.launch {
+                    updating = true
+                    updatePct = 0
+                    try {
+                        val apk = Updater.download(context, info) { updatePct = it }
+                        update = null
+                        Updater.install(context, apk)
+                    } catch (e: Exception) {
+                        notify("更新失败：${e.message?.take(120)}")
+                    } finally {
+                        updating = false
+                    }
+                }
+            },
+        )
     }
 
     if (showLog) {
@@ -189,6 +234,53 @@ private fun LogDialog(logs: List<LogRow>, onClose: () -> Unit) {
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("关闭") } },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun UpdateDialog(
+    info: Updater.UpdateInfo,
+    updating: Boolean,
+    progress: Int,
+    onDismiss: () -> Unit,
+    onInstall: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("发现新版本 v${info.versionName}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("当前版本：v${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）", fontSize = 12.sp)
+                Text("新版本：v${info.versionName}（${info.versionCode}）", fontSize = 12.sp)
+                if (info.size > 0) {
+                    Text("安装包：${"%.1f".format(info.size / 1024.0 / 1024.0)} MB", fontSize = 12.sp)
+                }
+                if (info.notes.isNotBlank()) {
+                    Text(
+                        info.notes.take(400),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.heightIn(max = 160.dp),
+                    )
+                }
+                if (updating) {
+                    LinearProgressIndicator(
+                        progress = { progress / 100f },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text("下载中 $progress%", fontSize = 11.sp)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !updating, onClick = onInstall) {
+                Text(if (updating) "下载中…" else "下载并安装")
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !updating, onClick = onDismiss) { Text("稍后") }
+        },
     )
 }
 
@@ -600,6 +692,7 @@ private fun SettingsTab(
     context: Context,
     onRefresh: () -> Unit,
     onNotify: (String) -> Unit,
+    onCheckUpdate: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val settings = Store.data.settings
@@ -720,6 +813,16 @@ private fun SettingsTab(
                 },
                 Modifier.fillMaxWidth(),
             ) { Text("清理未引用图片") }
+        }
+        item {
+            Text("应用更新", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Text("当前版本 v${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）",
+                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedButton(onClick = onCheckUpdate, Modifier.fillMaxWidth()) {
+                Text("检查新版本")
+            }
+            Text("启动时会自动检查；更新会保留本地项目、图片与密钥，首次覆盖安装需允许「安装未知应用」权限。",
+                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
