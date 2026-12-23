@@ -156,10 +156,6 @@ object Store {
         return text
     }
 
-    /** 当前画风的参考图 dataUri（用户在画风库上传/AI 生成后存在），无则返回 null */
-    fun currentStyleRefUri(): String? =
-        currentStyle()?.refImage?.let { ImageRepo.dataUri(it) }
-
     suspend fun update(block: (StoreData) -> Unit) = mutex.withLock {
         block(data)
         persistLocked(data)

@@ -40,22 +40,21 @@
 - 【违禁词·划线（最高优先级）】台词中 ~~词~~ 保留原字画删除线，~~ 本身不得出现
 
 [$2] refParts 组装（顺序即传参图片顺序，序号必须一致）：
-1. **画风参考图占第 1 张**（若默认画风有 refImage），autoPagePrompt 注明「第1张=画风参考」
-2. 角色参考图（有图的角色，序号从 2 起）→ 场景参考图 → 重要道具图（本页引用 importance=major）
-3. 【在场角色·外貌要点（最高优先级）】anchor 逐个注入，重点核对配饰归属（禁止串到其他角色）
-4. 【多角色区分（最高优先级）】多人同框禁止互相串用
-5. 【无图资产·文字兜底（最高优先级）】无图角色/场景用 prompt/anchor 文字描述
-6. 描述词 desc 三级回退：page.description（FJC）→ panels.imagePrompt 拼接 → 气泡拼接（旁白：/心声：/台词：前缀）
-7. 本页气泡含 ~~ 标记时，desc 末尾附加【本页台词（含违禁词划线标记，逐字画进气泡）】+ 气泡行
-8. refParts 与 desc 送生图前过 sanitizeForImage 净化机构类敏感词（**气泡台词不净化**——划线要求逐字画入）
-9. [$4] = settings.imageRatio || "3:2"；无水印负向：negative 拼入
+1. 角色参考图（有图的角色，序号从 1 起）→ 场景参考图 → 重要道具图（本页引用 importance=major）；**不传画风参考图**（画风只由提示词文字约束，对齐 web）
+2. 【在场角色·外貌要点（最高优先级）】anchor 逐个注入，重点核对配饰归属（禁止串到其他角色）
+3. 【多角色区分（最高优先级）】多人同框禁止互相串用
+4. 【无图资产·文字兜底（最高优先级）】无图角色/场景用 prompt/anchor 文字描述
+5. 描述词 desc 三级回退：page.description（FJC）→ panels.imagePrompt 拼接 → 气泡拼接（旁白：/心声：/台词：前缀）
+6. 本页气泡含 ~~ 标记时，desc 末尾附加【本页台词（含违禁词划线标记，逐字画进气泡）】+ 气泡行
+7. refParts 与 desc 送生图前过 sanitizeForImage 净化机构类敏感词（**气泡台词不净化**——划线要求逐字画入）
+8. [$4] = settings.imageRatio || "3:2"；无水印负向：negative 拼入
 
 ### 参数与重试
 - 生图重试：S2C 解析 5 次/页图 6 次；尺寸按 imageSize 学习修正；失败退避 RATE_LIMIT_BACKOFF_MS = [30s,60s,120s,240s,300s]
 - **限流冷却闸门**：429 时记录 providerCooldownUntil（全局按 providerId），同服务商其他并发任务发请求前必须先等冷却截止（rateLimitGate）
 - 生图模型回退链：assetModel/pageModel/refModel/imageModel；资产图比例固定 3:2
 - 资产生图门槛（单个/批量都套用）：场景 ≥5 页引用、其他 ≥2 页（同页多格算 1 页）；不达门槛跳过（分镜页用文字兜底）
-- 生图 refs：资产形象参考（refAssetIds，同 identity 跳过）+ 画风 refImage 首位
+- 生图 refs：资产形象参考（refAssetIds，同 identity 跳过）；页生图按 角色→场景→重要道具，两者均不传画风 refImage（对齐 web）
 - 删旧图再生成：重新生成同一资产/页时先删旧图引用（含 _hd 原图）防孤儿
 
 ## 五、分句/断句/书名/画风解析
@@ -127,4 +126,11 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
   1. 分镜工具栏新增「清空页图」（对齐 web `/pages/clear-images`：清空全部已生成页图、保留分镜数据；与单页清图、区间删页区分）
   2. 设置页新增「提示词库」弹窗（对齐 web `PromptsPage` 的 4 条 DESKTOP_PROMPTS 模板，支持复制；仅供展示复用，不影响自动组装）
   3. `assetGuard` 按用户要求改为**只按引用页数门槛、不按 `importance` 区分主次**：场景≥5页、其他≥2页才生成资产图，引用页数过少一律不生成（次要资产只要引用达标也可生成）。对齐 web 前端按钮禁用条件；web 后端 `assetImageGuard` 另有 `minor` 拦截，属有意差异
-- 有意保留的 Android 端差异：页生图首位带入画风参考图、资产生图门槛不按 importance 拦截、SAF 水印 PNG 导出、后台保活与自更新；web 项目级 `styleId` / `createdAt` 与 `era/transmigration/eerie` 在当前 web 前端无入口，不迁移
+- 有意保留的 Android 端差异：资产生图门槛不按 importance 拦截、SAF 水印 PNG 导出、后台保活与自更新；web 项目级 `styleId` / `createdAt` 与 `era/transmigration/eerie` 在当前 web 前端无入口，不迁移
+
+## 十五、移除画风参考图带入生图链路（对齐 web）
+
+- 按用户要求撤回 `5e57227` 中的画风参考图传参定制：页生图与资产生图均**不再传 style.refImage**（web 中 `style.refImage` 仅用于画风库展示与 GC 引用保护，不参与任何生图参考图传参）
+- `Parser.generatePageImage`：参考图顺序 角色→场景→重要道具，序号从第 1 张起，上限 `modelCaps.maxRefs`；`refIds` 不再含 `"__style__"`
+- `Prompts.autoPagePrompt`：移除 `hasStyleRef` 参数与「第1张=画风参考」说明句，`refNo` 从 1 起；`Store.currentStyleRefUri()` 已无调用点并删除
+- 画风仍由 `settings.style` / `currentStyle().prompt` / `negative` 经提示词文字注入，与 web 一致

@@ -338,8 +338,7 @@ suspend fun generateAssetImage(assetId: String, onProgress: (String) -> Unit): S
     val sheet = caps?.assetStyle?.let { it == "sheet" } ?: (provider.id != "agnes")
     val maxRefs = caps?.maxRefs ?: 4
     val refs = mutableListOf<String>()
-    // 画风参考图占首位：全图线条/上色/质感以画风图为基准（对齐 web 保存的画风 refImage 语义）
-    Store.currentStyleRefUri()?.let { refs.add(it) }
+    // 对齐 web：资产生图只传形象参考图与 refAssetIds，不传画风参考图（画风仅由提示词文字约束）
     asset.refImage?.let { ImageRepo.dataUri(it) }?.let { refs.add(it) }
     // 形象参考资产（对齐 web refAssetIds）：把这些资产的当前图一并作为参考传入
     if (refs.size < maxRefs && !asset.refAssetIds.isNullOrEmpty()) {
@@ -403,25 +402,17 @@ suspend fun generatePageImage(pageId: String, onProgress: (String) -> Unit): Str
     }
     val refs = mutableListOf<String>()
     val refIds = mutableListOf<String>()
-    // 画风参考图（用户要求带入）：自动提示词时占第 1 张（先占位，不被资产图挤掉）并在提示词里写序号说明；
-    // 手动提示词（override）时不打乱用户自写的序号，改为追加在末尾（无名额则不传）
-    val styleUri = Store.currentStyleRefUri()
-    // 空白手动提示词视为未设置（对齐 web `||` 回退语义）
-    val override = data.pages[pageIdx].promptOverride?.trim()?.takeIf { it.isNotBlank() }
-    var hasStyleRef = false
-    if (styleUri != null && override == null) {
-        refs.add(styleUri); refIds.add("__style__"); hasStyleRef = true
-    }
+    // 对齐 web：不传画风参考图（画风只通过提示词文字约束）；
+    // 参考图顺序 角色→场景→重要道具，序号从第 1 张开始映射，上限 maxRefs
     for (a in (pageChars + pageScenes + pageMajorProps)) {
         if (refs.size >= maxRefs) break
         val uri = a.image?.let { ImageRepo.dataUri(it) } ?: continue
         refs.add(uri); refIds.add(a.id)
     }
-    if (styleUri != null && override != null && refs.size < maxRefs) {
-        refs.add(styleUri); refIds.add("__style__")
-    }
+    // 空白手动提示词视为未设置（对齐 web `||` 回退语义）
+    val override = data.pages[pageIdx].promptOverride?.trim()?.takeIf { it.isNotBlank() }
     val prompt = override
-        ?: Prompts.autoPagePrompt(data.pages[pageIdx], data, Store.currentStyleText(), settings, hasStyleRef)
+        ?: Prompts.autoPagePrompt(data.pages[pageIdx], data, Store.currentStyleText(), settings)
 
     // 删除旧图 + 清空引用
     Store.update { st ->

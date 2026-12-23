@@ -361,9 +361,8 @@ object Prompts {
         return out
     }
 
-    /** 分镜页生图提示词（对齐 web autoPagePrompt：参考图序号映射 + anchor 外貌要点 + 无图文字兜底）。
-     *  hasStyleRef=true 表示画风参考图占第 1 张传参，资产序号从第 2 张开始映射 */
-    fun autoPagePrompt(page: Page, data: ProjectData, styleText: String, settings: Settings, hasStyleRef: Boolean = false): String {
+    /** 分镜页生图提示词（对齐 web autoPagePrompt：参考图序号映射 + anchor 外貌要点 + 无图文字兜底） */
+    fun autoPagePrompt(page: Page, data: ProjectData, styleText: String, settings: Settings): String {
         val charMap = data.characters.associateBy { it.id }
         val chars = page.panels.flatMap { it.characters }.mapNotNull { charMap[it] }.distinctBy { it.id }
         val scenes = page.panels.map { it.scene }.filter { it.isNotBlank() }
@@ -371,10 +370,7 @@ object Prompts {
         val refParts = mutableListOf<String>()
         val refChars = chars.filter { !it.image.isNullOrBlank() }
         val refScenes = scenes.filter { !it.image.isNullOrBlank() }
-        var refNo = if (hasStyleRef) 2 else 1
-        if (hasStyleRef) refParts.add(
-            "画风参考图：第1张=画风参考——全图的线条、上色、光影与整体质感以第1张参考图为准，人物与场景形象仍按下方各序号参考图与外貌要点"
-        )
+        var refNo = 1
         if (refChars.isNotEmpty()) refParts.add(
             "角色参考图（按传参图片顺序一一对应）：" +
                 refChars.joinToString("、") { "第${refNo++}张=角色「${it.name}」" } +
