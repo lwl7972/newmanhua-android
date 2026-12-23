@@ -330,6 +330,7 @@ private fun NovelTab(
     }
     var nameOptions by remember { mutableStateOf<List<String>>(emptyList()) }
     var showProjSetting by remember { mutableStateOf(false) }
+    var confirmClearData by remember { mutableStateOf(false) }
     val pickTxt = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -433,6 +434,15 @@ private fun NovelTab(
                 }
             }
         }
+        if (project?.data != null) {
+            item {
+                OutlinedButton(
+                    onClick = { confirmClearData = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) { Text("清空项目解析数据（删除全部资产/分镜/生成图）") }
+            }
+        }
         item { Spacer(Modifier.height(8.dp)); Text("项目列表", fontWeight = FontWeight.Bold) }
         items(Store.data.projects, key = { it.id }) { p ->
             Row(
@@ -482,6 +492,25 @@ private fun NovelTab(
                 }
             },
             confirmButton = { TextButton(onClick = { nameOptions = emptyList() }) { Text("关闭") } },
+        )
+    }
+    if (confirmClearData) {
+        AlertDialog(
+            onDismissRequest = { confirmClearData = false },
+            title = { Text("清空项目解析数据") },
+            text = { Text("将删除当前项目的全部资产（角色/场景/道具）、分镜数据与所有生成图（含增强图与参考图），小说正文保留。此操作不可恢复，确定继续吗？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClearData = false
+                    scope.launch {
+                        try {
+                            Store.clearProjectData()
+                            onRefresh(); onNotify("已清空项目解析数据（对齐 web /project/clear）")
+                        } catch (e: Exception) { onNotify("清空失败：${e.message?.take(100)}") }
+                    }
+                }) { Text("确定清空", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmClearData = false }) { Text("取消") } },
         )
     }
     if (showProjSetting) {
@@ -534,6 +563,7 @@ private fun AssetsTab(
     val pages = data?.pages.orEmpty()
     val done = assets.count { !it.image.isNullOrBlank() }
     var confirmBatch by remember { mutableStateOf(false) }
+    var confirmReext by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Asset?>(null) }
     var viewer by remember { mutableStateOf<Pair<String, String?>?>(null) }
     var pendingUpload by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -584,6 +614,7 @@ private fun AssetsTab(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("资产（$done/${assets.size}）", fontWeight = FontWeight.Bold, fontSize = 15.sp)
             Spacer(Modifier.weight(1f))
+            OutlinedButton(onClick = { confirmReext = true }, enabled = assets.isNotEmpty()) { Text("批量重提取") }
             Button(onClick = { confirmBatch = true }, enabled = assets.isNotEmpty()) { Text("批量生成") }
         }
         if (assets.isEmpty()) {
@@ -703,6 +734,52 @@ private fun AssetsTab(
                 }) { Text("确定") }
             },
             dismissButton = { TextButton(onClick = { confirmBatch = false }) { Text("取消") } },
+        )
+    }
+    if (confirmReext) {
+        AlertDialog(
+            onDismissRequest = { confirmReext = false },
+            title = { Text("批量重新提取") },
+            text = { Text("将对全部 ${assets.size} 个资产重新提取属性（名称/外貌要点/描述词），走队列按并发数排队执行，已有参考图与设定图不受影响。对齐 web /assets/reextract-batch。确定继续吗？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmReext = false
+                    val list = assets.toList()
+                    if (list.isEmpty()) { onNotify("没有资产"); return@TextButton }
+                    batchLog.clear()
+                    runTask("批量重新提取") { p ->
+                        GenQueue.reset()
+                        // 对齐 web reextract-batch：每资产独立任务，队列按 taskConcurrent 并发、限流退避
+                        kotlinx.coroutines.coroutineScope {
+                            val sem = kotlinx.coroutines.sync.Semaphore(maxOf(1, Store.data.settings.taskConcurrent))
+                            var ok = 0
+                            var cancelled = 0
+                            val lock = Any()
+                            list.map { a ->
+                                async {
+                                    sem.acquire()
+                                    try {
+                                        GenQueue.gate()
+                                        reextractAsset(a.id) { msg -> onProgress(msg) }
+                                        synchronized(lock) { ok++; val i = list.indexOf(a) + 1; batchLog.add(0, "重提取「${a.name}」$i/${list.size} 成功") }
+                                    } catch (e: Exception) {
+                                        synchronized(lock) {
+                                            if (e.message == "已取消排队") cancelled++
+                                            else { val i = list.indexOf(a) + 1; batchLog.add(0, "重提取「${a.name}」$i/${list.size} 失败：${e.message?.take(80)}") }
+                                        }
+                                    } finally {
+                                        sem.release()
+                                    }
+                                }
+                            }.forEach { it.await() }
+                            if (cancelled > 0) batchLog.add(0, "已取消排队 $cancelled 项，成功 $ok/${list.size}")
+                            else batchLog.add(0, "批量重提取结束：成功 $ok/${list.size}")
+                        }
+                        onRefresh(); onNotify("批量重提取结束")
+                    }
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { confirmReext = false }) { Text("取消") } },
         )
     }
     editing?.let { a ->

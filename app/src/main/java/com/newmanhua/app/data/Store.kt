@@ -236,10 +236,24 @@ object Store {
         return cleared
     }
 
-    /** 清空当前项目分镜数据并释放所有图片 */
+    /** 清空当前项目分镜数据并释放所有图片（对齐 web /project/clear：只释放当前项目的图，不动其他项目） */
     suspend fun clearProjectData() = update { d ->
         val p = d.activeProject() ?: return@update
-        ImageRepo.deleteAll(d.collectRefs())
+        val victims = mutableSetOf<String>()
+        fun add(ref: String?) {
+            if (ref.isNullOrBlank()) return
+            victims += ref
+            val i = ref.lastIndexOf("_hd.")
+            if (i >= 0) victims += ref.substring(0, i) + ref.substring(i + 3)
+        }
+        p.data?.let { dd ->
+            for (a in dd.characters + dd.scenes + dd.props) { add(a.image); add(a.refImage) }
+            for (pg in dd.pages) {
+                add(pg.image)
+                for (pn in pg.panels) add(pn.image)
+            }
+        }
+        ImageRepo.deleteAll(victims)
         p.data = null
         p.updatedAt = System.currentTimeMillis()
     }
