@@ -83,8 +83,21 @@ object Store {
                 if (cp.parseConcurrency == null) cp.parseConcurrency = bp.parseConcurrency
             }
         }
-        val knownStyles = cur.styles.map { it.id }.toSet()
-        for (bs in builtin.styles) if (bs.id !in knownStyles) cur.styles.add(bs)
+        val builtinSysIds = builtin.styles.filter { it.category == "系统" }.map { it.id }.toSet()
+        for (bs in builtin.styles) {
+            val idx = cur.styles.indexOfFirst { it.id == bs.id }
+            if (idx < 0) {
+                // 系统画风缺失时插到最前（对齐 web migrate unshift）；用户画风缺失时追加尾部
+                if (bs.category == "系统") cur.styles.add(0, bs) else cur.styles.add(bs)
+            } else if (bs.category == "系统") {
+                // 系统画风只读：内容强制以内置为准（对齐 web migrate），enabled/refImage 保留用户状态
+                val cs = cur.styles[idx]
+                cs.name = bs.name; cs.prompt = bs.prompt; cs.description = bs.description
+                cs.negative = bs.negative; cs.category = bs.category
+            }
+        }
+        // 清理已下线的旧系统画风（对齐 web migrate）；用户画风不受影响
+        cur.styles.removeAll { it.category == "系统" && it.id !in builtinSysIds }
         if (cur.bannedWords.isEmpty()) cur.bannedWords.addAll(builtin.bannedWords)
         // 只补齐空字段，不覆盖用户已保存的选择；水印位置固定右下角
         val s = cur.settings
@@ -100,6 +113,9 @@ object Store {
         if (s.imageModel.isBlank()) s.imageModel = b.imageModel
         if (s.styleId.isBlank()) s.styleId = b.styleId
         if (s.style.isBlank()) s.style = b.style
+        // 默认画风失效（被停用/已删除）时写回第一个启用的画风（对齐 web migrate）
+        if (cur.styles.none { it.id == s.styleId && it.enabled })
+            s.styleId = cur.styles.find { it.enabled }?.id ?: cur.styles.firstOrNull()?.id ?: ""
         s.wmPosition = "right"
         return cur
     }

@@ -38,7 +38,8 @@ fun StylesTab(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val styles = Store.data.styles.sortedWith(compareByDescending<Style> { it.enabled }.thenBy { it.name })
+    // 启用的排在前面（稳定排序，组内保持内置原序——对齐 web /styles 列表）
+    val styles = Store.data.styles.sortedBy { if (it.enabled) 0 else 1 }
     var editing by remember { mutableStateOf<Style?>(null) }
     var showEdit by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<Style?>(null) }
@@ -145,30 +146,41 @@ fun StylesTab(
                                 }) { Text("设为默认") }
                                 TextButton(onClick = {
                                     scope.launch {
-                                        Store.update { d -> d.styles.find { it.id == s.id }?.enabled = !s.enabled }
+                                        Store.update { d ->
+                                            val st = d.styles.find { it.id == s.id } ?: return@update
+                                            st.enabled = !st.enabled
+                                            // 对齐 web PUT /styles/:id：停用默认画风时回退到第一个启用的画风
+                                            if (!st.enabled && d.settings.styleId == st.id)
+                                                d.settings.styleId = d.styles.find { it.enabled }?.id ?: ""
+                                        }
                                         onRefresh()
                                     }
                                 }) { Text(if (s.enabled) "停用" else "启用") }
-                                TextButton(onClick = {
-                                    editing = s.copy(); showEdit = true
-                                }) { Text("编辑") }
+                                if (s.category != "系统") {
+                                    TextButton(onClick = {
+                                        editing = s.copy(); showEdit = true
+                                    }) { Text("编辑") }
+                                }
                             }
                         }
                         Column {
-                            TextButton(onClick = { uploadRefFor = s; pickRefImage.launch(arrayOf("image/*")) }) {
-                                Text(if (s.refImage == null) "上传参考图" else "换参考图")
-                            }
-                            if (s.refImage != null) {
-                                TextButton(onClick = {
-                                    scope.launch {
-                                        Store.update { d ->
-                                            val st = d.styles.find { it.id == s.id } ?: return@update
-                                            st.refImage?.let { ImageRepo.delete(it) }
-                                            st.refImage = null
+                            // 系统画风只读（对齐 web：仅可切换启用，参考图不可上传/删除）
+                            if (s.category != "系统") {
+                                TextButton(onClick = { uploadRefFor = s; pickRefImage.launch(arrayOf("image/*")) }) {
+                                    Text(if (s.refImage == null) "上传参考图" else "换参考图")
+                                }
+                                if (s.refImage != null) {
+                                    TextButton(onClick = {
+                                        scope.launch {
+                                            Store.update { d ->
+                                                val st = d.styles.find { it.id == s.id } ?: return@update
+                                                st.refImage?.let { ImageRepo.delete(it) }
+                                                st.refImage = null
+                                            }
+                                            onRefresh(); onNotify("已清除参考图：${s.name}")
                                         }
-                                        onRefresh(); onNotify("已清除参考图：${s.name}")
-                                    }
-                                }) { Text("删参考图") }
+                                    }) { Text("删参考图") }
+                                }
                             }
                             TextButton(onClick = {
                                 runTask("生成画风参考图") { p ->
@@ -214,7 +226,9 @@ fun StylesTab(
                     scope.launch {
                         Store.update { d ->
                             d.styles.removeAll { it.id == s.id }
-                            if (d.settings.styleId == s.id) d.settings.styleId = ""
+                            // 对齐 web DELETE /styles/:id：默认画风被删时回退到第一个启用的画风
+                            if (d.settings.styleId == s.id)
+                                d.settings.styleId = d.styles.find { it.enabled }?.id ?: d.styles.firstOrNull()?.id ?: ""
                         }
                         confirmDelete = null; onRefresh(); onNotify("已删除")
                     }
