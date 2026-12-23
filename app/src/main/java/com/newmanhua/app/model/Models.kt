@@ -47,6 +47,9 @@ data class Asset(
     var brief: String? = null,
     var image: String? = null,
     var refImage: String? = null,
+    /** 身份归属：同一人物的不同造型（如便装/官服）拆成多个资产时共享同一 identity（对齐 web）。
+     *  生成资产图时同一 identity 的造型之间不互传参考图，避免幼态脸被带偏 */
+    var identity: String? = null,
     /** 形象参考资产：生成资产图时把这些资产的当前图一并作为参考图传入（对齐 web refAssetIds） */
     var refAssetIds: MutableList<String>? = null,
     var status: String = "idle",
@@ -128,6 +131,8 @@ data class Settings(
     var reextModel: String = "agnes:agnes-3.0-flash",
     var pageModel: String = "shagentai:gpt-image-2.5-flare-cdn",
     var assetModel: String = "shagentai:gpt-image-2.5-flare-cdn",
+    /** 通用生图模型：分镜/资产专用模型为空时回退到此模型（对齐 web settings.imageModel） */
+    var imageModel: String = "",
     var styleId: String = "st_mxtv44972r370",
     var maxPanels: Int = 3,
     var style: String = DEFAULT_STYLE,
@@ -160,7 +165,7 @@ data class StoreData(
     fun activeProject(): Project? =
         projects.find { it.id == activeProjectId } ?: projects.firstOrNull()
 
-    /** 收集当前全库所有图片引用（资产图/参考图/页图/格图，含增强前原图） */
+    /** 收集当前全库所有图片引用（资产图/参考图/页图/格图/画风参考图，含增强前原图） */
     fun collectRefs(): Set<String> {
         val out = mutableSetOf<String>()
         fun add(ref: String?) {
@@ -169,6 +174,7 @@ data class StoreData(
             val i = ref.lastIndexOf("_hd.")
             if (i >= 0) out += ref.substring(0, i) + ref.substring(i + 3)
         }
+        for (s in styles) add(s.refImage)
         for (p in projects) {
             val d = p.data ?: continue
             for (a in d.characters + d.scenes + d.props) {

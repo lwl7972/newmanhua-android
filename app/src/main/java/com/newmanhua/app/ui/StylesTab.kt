@@ -43,10 +43,33 @@ fun StylesTab(
     var showEdit by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<Style?>(null) }
     var viewer by remember { mutableStateOf<Pair<String, String?>?>(null) }
+    var uploadRefFor by remember { mutableStateOf<Style?>(null) }
 
     fun startNew() {
         editing = Style(id = "st_${System.currentTimeMillis()}", name = "新建画风", category = "自定义", prompt = "")
         showEdit = true
+    }
+
+    // 上传画风参考图：存入本地图片库并挂到该画风（对齐 web /styles/:id/ref-image/upload）
+    val pickRefImage = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val target = uploadRefFor
+        uploadRefFor = null
+        if (uri == null || target == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            try {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("读取图片失败")
+                val stored = ImageRepo.save(bytes, "styles", "styleref_${target.id}")
+                Store.update { d ->
+                    val s = d.styles.find { it.id == target.id } ?: return@update
+                    s.refImage?.let { ImageRepo.delete(it) }
+                    s.refImage = stored
+                }
+                onRefresh(); onNotify("已上传画风参考图：${target.name}")
+            } catch (e: Exception) {
+                onNotify("上传失败：${e.message?.take(120)}")
+            }
+        }
     }
 
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -129,6 +152,21 @@ fun StylesTab(
                             }
                         }
                         Column {
+                            TextButton(onClick = { uploadRefFor = s; pickRefImage.launch(arrayOf("image/*")) }) {
+                                Text(if (s.refImage == null) "上传参考图" else "换参考图")
+                            }
+                            if (s.refImage != null) {
+                                TextButton(onClick = {
+                                    scope.launch {
+                                        Store.update { d ->
+                                            val st = d.styles.find { it.id == s.id } ?: return@update
+                                            st.refImage?.let { ImageRepo.delete(it) }
+                                            st.refImage = null
+                                        }
+                                        onRefresh(); onNotify("已清除参考图：${s.name}")
+                                    }
+                                }) { Text("删参考图") }
+                            }
                             TextButton(onClick = {
                                 runTask("生成画风参考图") { p ->
                                     generateStyleRef(s.id, onProgress)
@@ -191,6 +229,7 @@ private fun StyleEditDialog(draft: Style, onSave: (Style) -> Unit, onClose: () -
     var name by remember { mutableStateOf(draft.name) }
     var desc by remember { mutableStateOf(draft.description) }
     var prompt by remember { mutableStateOf(draft.prompt) }
+    var negative by remember { mutableStateOf(draft.negative.orEmpty()) }
     var enabled by remember { mutableStateOf(draft.enabled) }
     AlertDialog(
         onDismissRequest = onClose,
@@ -201,6 +240,8 @@ private fun StyleEditDialog(draft: Style, onSave: (Style) -> Unit, onClose: () -
                 OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("简介") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = prompt, onValueChange = { prompt = it }, label = { Text("风格提示词（生图时使用）") },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 320.dp))
+                OutlinedTextField(value = negative, onValueChange = { negative = it }, label = { Text("负面约束（画面中不要出现的内容，可留空）") },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp, max = 120.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = enabled, onCheckedChange = { enabled = it })
                     Text("启用该画风")
@@ -210,7 +251,10 @@ private fun StyleEditDialog(draft: Style, onSave: (Style) -> Unit, onClose: () -
         confirmButton = {
             TextButton(onClick = {
                 if (name.isBlank() || prompt.isBlank()) return@TextButton
-                onSave(draft.copy(name = name.trim(), description = desc.trim(), prompt = prompt.trim(), enabled = enabled))
+                onSave(draft.copy(
+                    name = name.trim(), description = desc.trim(), prompt = prompt.trim(),
+                    negative = negative.trim().ifEmpty { null }, enabled = enabled,
+                ))
             }) { Text("保存") }
         },
         dismissButton = { TextButton(onClick = onClose) { Text("取消") } },

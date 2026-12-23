@@ -97,6 +97,7 @@ object Store {
         if (s.reextModel.isBlank()) s.reextModel = b.reextModel
         if (s.pageModel.isBlank()) s.pageModel = b.pageModel
         if (s.assetModel.isBlank()) s.assetModel = b.assetModel
+        if (s.imageModel.isBlank()) s.imageModel = b.imageModel
         if (s.styleId.isBlank()) s.styleId = b.styleId
         if (s.style.isBlank()) s.style = b.style
         s.wmPosition = "right"
@@ -123,11 +124,25 @@ object Store {
         return "已恢复内置配置（${keys} 个服务商含密钥）"
     }
 
-    fun currentStyleText(): String {
+    /** 当前生效画风：全局唯一（对齐 web currentStyle）——默认指向停用项时回退到第一个启用画风 */
+    fun currentStyle(): Style? {
         val s = data.settings
-        val matched = data.styles.find { it.id == s.styleId && it.enabled }
-        return matched?.prompt?.takeIf { it.isNotBlank() } ?: s.style
+        val enabled = data.styles.filter { it.enabled }
+        return enabled.find { it.id == s.styleId } ?: enabled.firstOrNull()
     }
+
+    /** 当前画风文本：生效画风 prompt → 旧 settings.style 自由文本 → 默认文案；negative 拼为负面约束（对齐 web） */
+    fun currentStyleText(): String {
+        val s = currentStyle()
+        var text = s?.prompt?.takeIf { it.isNotBlank() } ?: data.settings.style.ifBlank { "高质量漫画风格" }
+        val neg = s?.negative?.trim()
+        if (!neg.isNullOrBlank()) text += "。负面约束（画面中绝对不要出现）：$neg"
+        return text
+    }
+
+    /** 当前画风的参考图 dataUri（用户在画风库上传/AI 生成后存在），无则返回 null */
+    fun currentStyleRefUri(): String? =
+        currentStyle()?.refImage?.let { ImageRepo.dataUri(it) }
 
     suspend fun update(block: (StoreData) -> Unit) = mutex.withLock {
         block(data)

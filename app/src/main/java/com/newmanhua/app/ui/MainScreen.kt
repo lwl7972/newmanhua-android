@@ -1194,6 +1194,12 @@ private fun SettingsTab(
         item { ModelSelect("画风参考图模型", settings.refModel, imageOptions) { selected ->
             scope.launch { Store.update { st -> st.settings.refModel = selected }; onRefresh() }
         } }
+        item { ModelSelect("通用生图模型（分镜/资产为空时回退）", settings.imageModel.ifBlank { "（跟随分镜/资产专用模型）" }, listOf("（跟随分镜/资产专用模型）") + imageOptions) { selected ->
+            scope.launch {
+                Store.update { st -> st.settings.imageModel = if (selected.startsWith("（")) "" else selected }
+                onRefresh()
+            }
+        } }
         item { Text("生成参数", fontWeight = FontWeight.Bold, fontSize = 15.sp) }
         item { ModelSelect("图片尺寸", settings.imageSize, listOf("1K", "2K", "3K", "4K")) { selected ->
             scope.launch { Store.update { it.settings.imageSize = selected }; onRefresh() }

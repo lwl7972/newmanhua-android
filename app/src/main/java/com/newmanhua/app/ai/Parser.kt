@@ -245,6 +245,7 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
             val prev = prevById[a.id] ?: prevByName[a.name] ?: continue
             if (!prev.image.isNullOrBlank()) { a.image = prev.image; a.status = "done" }
             if (!prev.refImage.isNullOrBlank()) a.refImage = prev.refImage
+            if (!prev.identity.isNullOrBlank()) a.identity = prev.identity
             if (prev.refAssetIds != null) a.refAssetIds = prev.refAssetIds!!.toMutableList()
         }
     }
@@ -305,11 +306,13 @@ suspend fun generateAssetImage(assetId: String, onProgress: (String) -> Unit): S
     } ?: throw IllegalStateException("资产不存在")
     val settings = d.settings
     val styleText = Store.currentStyleText()
-    val (provider, imageModel) = resolveModel(settings.assetModel, "image")
+    val (provider, imageModel) = resolveModel(settings.assetModel.ifBlank { settings.imageModel }, "image")
     val caps = provider.modelCaps[imageModel]
     val sheet = caps?.assetStyle?.let { it == "sheet" } ?: (provider.id != "agnes")
     val maxRefs = caps?.maxRefs ?: 4
     val refs = mutableListOf<String>()
+    // 画风参考图占首位：全图线条/上色/质感以画风图为基准（对齐 web 保存的画风 refImage 语义）
+    Store.currentStyleRefUri()?.let { refs.add(it) }
     asset.refImage?.let { ImageRepo.dataUri(it) }?.let { refs.add(it) }
     // 形象参考资产（对齐 web refAssetIds）：把这些资产的当前图一并作为参考传入
     if (refs.size < maxRefs && !asset.refAssetIds.isNullOrEmpty()) {
@@ -317,6 +320,8 @@ suspend fun generateAssetImage(assetId: String, onProgress: (String) -> Unit): S
         for (rid in asset.refAssetIds!!) {
             if (refs.size >= maxRefs) break
             val ra = all.find { it.id == rid } ?: continue
+            // 同一 identity 的不同造型之间不传图（对齐 web）：避免编辑通道整张复刻参考图把年长造型带回童年脸
+            if (!asset.identity.isNullOrBlank() && ra.identity == asset.identity) continue
             val uri = ra.image?.let { ImageRepo.dataUri(it) } ?: continue
             refs.add(uri)
         }
@@ -353,13 +358,17 @@ suspend fun generatePageImage(pageId: String, onProgress: (String) -> Unit): Str
     val pageIdx = data.pages.indexOfFirst { it.id == pageId }
     if (pageIdx < 0) throw IllegalStateException("页不存在")
     val settings = d.settings
-    val (provider, imageModel) = resolveModel(settings.pageModel, "image")
+    val (provider, imageModel) = resolveModel(settings.pageModel.ifBlank { settings.imageModel }, "image")
     val maxRefs = provider.modelCaps[imageModel]?.maxRefs ?: 4
 
     val charMap = data.characters.associateBy { it.id }
+    val propMap = data.props.associateBy { it.id }
     val pageChars = data.pages[pageIdx].panels.flatMap { it.characters }.mapNotNull { charMap[it] }.distinctBy { it.id }
     val pageScenes = data.pages[pageIdx].panels.map { it.scene }.filter { it.isNotBlank() }
         .mapNotNull { name -> data.scenes.find { it.name == name } }.distinctBy { it.id }
+    // 重要道具参考图（对齐 web pageMajorProps：本页引用且 importance=major 的道具，排在角色/场景之后）
+    val pageMajorProps = data.pages[pageIdx].panels.flatMap { it.props }.mapNotNull { propMap[it] }
+        .distinctBy { it.id }.filter { it.importance == "major" }
     // 对齐 web：缺图主要资产不阻断生成，用文字兜底并给出进度提示
     val missing = (pageChars + pageScenes).filter { it.image.isNullOrBlank() }
     if (missing.isNotEmpty()) {
@@ -367,13 +376,25 @@ suspend fun generatePageImage(pageId: String, onProgress: (String) -> Unit): Str
     }
     val refs = mutableListOf<String>()
     val refIds = mutableListOf<String>()
-    for (a in (pageChars + pageScenes)) {
+    // 画风参考图（用户要求带入）：自动提示词时占第 1 张（先占位，不被资产图挤掉）并在提示词里写序号说明；
+    // 手动提示词（override）时不打乱用户自写的序号，改为追加在末尾（无名额则不传）
+    val styleUri = Store.currentStyleRefUri()
+    // 空白手动提示词视为未设置（对齐 web `||` 回退语义）
+    val override = data.pages[pageIdx].promptOverride?.trim()?.takeIf { it.isNotBlank() }
+    var hasStyleRef = false
+    if (styleUri != null && override == null) {
+        refs.add(styleUri); refIds.add("__style__"); hasStyleRef = true
+    }
+    for (a in (pageChars + pageScenes + pageMajorProps)) {
         if (refs.size >= maxRefs) break
         val uri = a.image?.let { ImageRepo.dataUri(it) } ?: continue
         refs.add(uri); refIds.add(a.id)
     }
-    val prompt = data.pages[pageIdx].promptOverride?.trim()
-        ?: Prompts.autoPagePrompt(data.pages[pageIdx], data, Store.currentStyleText(), settings)
+    if (styleUri != null && override != null && refs.size < maxRefs) {
+        refs.add(styleUri); refIds.add("__style__")
+    }
+    val prompt = override
+        ?: Prompts.autoPagePrompt(data.pages[pageIdx], data, Store.currentStyleText(), settings, hasStyleRef)
 
     // 删除旧图 + 清空引用
     Store.update { st ->
