@@ -22,20 +22,36 @@ private fun str(v: kotlinx.serialization.json.JsonElement?): String =
 private fun strList(v: kotlinx.serialization.json.JsonElement?): List<String> =
     (v as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content?.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
 
+/** 服务商限流冷却（对齐 web providerCooldownUntil + rateLimitGate）：
+ *  某任务撞 429 进入退避时，记下该服务商的全局冷却截止时间；同服务商的其他并发任务
+ *  （批量生图并发 2+）发请求前必须等冷却结束，避免一个任务退避期间其他任务继续撞 429。 */
+private val providerCooldownUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+suspend fun rateLimitGate(providerId: String) {
+    while (true) {
+        val rest = (providerCooldownUntil[providerId] ?: 0L) - System.currentTimeMillis()
+        if (rest <= 0) return
+        delay(rest)
+    }
+}
+
 suspend fun <T> retryRateLimit(
     attempts: Int,
     onProgress: (String) -> Unit,
     retryNonRateLimit: Boolean = false,
+    providerId: String? = null,
     block: suspend () -> T,
 ): T {
     var last: Exception? = null
     for (attempt in 0 until attempts) {
+        if (providerId != null) rateLimitGate(providerId)
         try {
             return block()
         } catch (e: Exception) {
             last = e
             if (isRateLimit(e) && attempt < attempts - 1) {
                 val wait = RATE_LIMIT_BACKOFF_MS[minOf(attempt, RATE_LIMIT_BACKOFF_MS.size - 1)]
+                providerId?.let { providerCooldownUntil[it] = System.currentTimeMillis() + wait }
                 onProgress("触发限流，等待 ${wait / 1000} 秒后重试（${attempt + 1}/$attempts）")
                 delay(wait)
             } else if (retryNonRateLimit && attempt < attempts - 1) {
@@ -91,7 +107,7 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         val msgs = Prompts.buildS2CMessages(
             ci, chunks[ci], known, styleText, d.bannedWords, maxShotLines, knownEnvs,
         )
-        val obj = retryRateLimit(5, onProgress, retryNonRateLimit = true) {
+        val obj = retryRateLimit(5, onProgress, retryNonRateLimit = true, providerId = provider.id) {
             onProgress("S2C 解析第 ${ci + 1}/${chunks.size} 块")
             val raw = chat(provider, chatModel, msgs, provider.maxTokens ?: settings.maxTokens, temperature = 0.0)
             val parsed = Prompts.extractJson(raw)
@@ -199,7 +215,7 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
             project.data?.layoutStyle?.takeIf { it.isNotBlank() } ?: settings.layoutStyle,
             styleText,
         )
-        val got = retryRateLimit(4, onProgress, retryNonRateLimit = true) {
+        val got = retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
             onProgress("生成分镜描述词 ${b + 1}-$end/${shots.size}")
             val raw = chat(provider, chatModel, msgs, provider.maxTokens ?: settings.maxTokens, temperature = 0.0)
             val parsed = Prompts.extractJson(raw)
@@ -340,7 +356,7 @@ suspend fun generateAssetImage(assetId: String, onProgress: (String) -> Unit): S
         }
     }
     onProgress("生成资产图「${asset.name}」")
-    val image = retryRateLimit(6, onProgress) {
+    val image = retryRateLimit(6, onProgress, providerId = provider.id) {
         generateImage(
             provider, imageModel, prompt, settings.imageSize, "3:2",
             refs.take(maxRefs), "assets", "${asset.type}_${asset.name}_${asset.id}",
@@ -407,9 +423,9 @@ suspend fun generatePageImage(pageId: String, onProgress: (String) -> Unit): Str
         }
     }
     onProgress("生成第 ${pageIdx + 1} 页（参考图 ${refs.size} 张）")
-    val image = retryRateLimit(6, onProgress) {
+    val image = retryRateLimit(6, onProgress, providerId = provider.id) {
         generateImage(
-            provider, imageModel, prompt, settings.imageSize, settings.imageRatio,
+            provider, imageModel, prompt, settings.imageSize, settings.imageRatio.ifEmpty { "3:2" },
             refs, "pages", "page_${String.format("%02d", pageIdx + 1)}_$pageId",
         )
     }

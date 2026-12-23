@@ -47,7 +47,7 @@ suspend fun regenerateDescs(projectId: String, clearOverride: Boolean, onProgres
             val msgs = Prompts.buildFjcMessages(
                 batch, context, data.dialogueStyle, data.layoutStyle, styleText,
             )
-            val got = retryRateLimit(4, onProgress, retryNonRateLimit = true) {
+            val got = retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
                 onProgress("重生成描述词 ${b + 1}-$end/${shots.size}")
                 val raw = chat(provider, chatModel, msgs, provider.maxTokens ?: settings.maxTokens, temperature = 0.0)
                 val parsed = Prompts.extractJson(raw)
@@ -122,7 +122,7 @@ $payload
 splits 必须与输入等长、i 一一对应，text 为断句后的整句文本（未改的也照抄）。
 禁止输出数组作为最外层、禁止 markdown 代码块、禁止任何解释文字或前后缀——回复的第一个字符必须是 { ，最后一个字符必须是 }。"""
                 val raw = try {
-                    retryRateLimit(4, onProgress, retryNonRateLimit = true) {
+                    retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
                         chat(provider, model, listOf(msg("system", sys), msg("user", usr)), maxTok, temperature = 0.0)
                     }
                 } catch (e: Exception) { skippedBatches++; continue }
@@ -415,7 +415,7 @@ suspend fun reextractAsset(assetId: String, onProgress: (String) -> Unit): Strin
         (if (asset.prompt.isNotBlank()) "出图提示词：${asset.prompt}\n" else "") +
         (if (!asset.brief.isNullOrBlank()) "设定简介：${asset.brief}\n" else "") +
         "\n【小说原文】\n$numbered"
-    val obj = retryRateLimit(4, onProgress, retryNonRateLimit = true) {
+    val obj = retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
         onProgress("重新提取「${asset.name}」设定")
         val raw = chat(provider, chatModel, listOf(msg("system", system), msg("user", user)),
             provider.maxTokens ?: settings.maxTokens, temperature = 0.3)
@@ -459,7 +459,7 @@ suspend fun analyzeStyleFromImages(images: List<ByteArray>, onProgress: (String)
         }
         val imageMsg = jObj("role" to jStr("user"), "content" to JsonArray(content))
         onProgress(if (images.size > 1) "正在综合解析 ${images.size} 张参考图的画风" else "正在解析参考图画风")
-        val raw = retryRateLimit(4, onProgress, retryNonRateLimit = true) {
+        val raw = retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
             chat(provider, model, listOf(msg("system", "你是漫画画风分析专家，输出简洁准确的中文风格提示词。"), imageMsg),
                 minOf(provider.maxTokens ?: d.settings.maxTokens, 4096), temperature = 0.2)
         }
@@ -478,7 +478,7 @@ suspend fun generateStyleRef(styleId: String, onProgress: (String) -> Unit): Str
     val (provider, model) = resolveModel(settings.refModel.ifBlank { settings.imageModel }, "image")
     onProgress("生成画风参考图「${style.name}」")
     val prompt = Prompts.buildStyleRefPrompt(style.name, style.prompt)
-    val ref = retryRateLimit(6, onProgress) {
+    val ref = retryRateLimit(6, onProgress, providerId = provider.id) {
         generateImage(provider, model, prompt, settings.imageSize, "3:4", emptyList(), "styles", "style_${style.id}_${style.name}")
     }
     Store.update { d ->
