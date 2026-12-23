@@ -153,3 +153,15 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **解析小说确认弹窗**：补 web 同文案的确认弹窗，修复弹窗须置于 `LazyColumn` 外（避免 `@Composable` 调用上下文错误）
 - 逐项复核确认已对齐（无需改动）：`chat`／`generateImage` 的请求与 `max_tokens` 自适应、`resolveModel` 回退链、各 `chat` 调用 temperature、`maxRefs` 截断、删页后报告引用数重算、`clearPageImages`、队列暂停/恢复/取消排队、批量增强、`autoPagePrompt` 与 13 条系统画风文本逐字一致、`reconcilePromptEdges`/`EDGE_*` 为 web 零调用死代码
 - 有意保留的配置差异：`default-store.json` 的 Android 默认画风（`st_mxtv44972r370`）及部分系统画风 `enabled` 预设为 Android 端自定义初始值，与 web 新装的「韩系平涂（默认）」+ 全启用不同；运行时仍可通过「导入 store.json」与 web 配置完全同步
+
+## 十八、全量中文文案与解析主链路复查（对照 gitee master c497635）
+
+- 程序化扫描 web 全部 `.ts` / `.tsx` 的中文字符串字面量并与 Android 源码与 assets 逐一比对，定位此前人工区间核对遗漏的 5 处真实差异并全部修复：
+  1. `ExtraTasks.reextractAsset` 的提取范围提示逐字对齐 web `pageRangeNoteOf`（角色/场景/道具、宁多勿漏、人物表/造型时间线与例外句、主次由系统判定）
+  2. `Parser.analyzeNovel` 报告末尾补「耗时分布（模型 provider:chatModel）：三阶段耗时、合计」行，并记录 ① S2C / ② FJC / ③ 整理入库三阶段计时
+  3. `AssetsTab` 批量生成资格过滤补 `status != "generating"` 跳过生成中资产（对齐 web `/assets/generate-all`），弹窗文案同步
+  4. `StoryboardTab` 每页卡片补勾选框，批量生图支持「已选 N 行」范围（与 web `sel` 勾选一致），按钮/确认弹窗/空选提示文案同步
+  5. `StoryboardTab` 单页「删除」改为删除该行至末尾（对齐 web `deleteFrom(idx)`「与桌面端向上合并删除行等效」），精确单页删除仍可用「删页区间」
+- 复核确认为 web 零调用死代码、不迁移：`splitLongPanel` / `repageSegmentAtomic` / `varyShotAngle` / `buildAnalyzeMessages` / `buildAssetExtractMessages` / `buildAssetAuditMessages` / `buildBubbleSplitMessages` / `buildPagePrompt` / `buildSinglePanelPrompt` / `EDGE_*`；`buildDesktopShotImagePrompt` 为活跃模板，与 Android `Prompts.autoPagePrompt` 逐字一致
+- 复核已一致：S2C 分块与跨条目续行并回、超限安全重切、FJC 批 20 上文 5 与格序重排、13 条系统画风逐字一致、报告引用统计与耗时格式、队列/断点保活
+- 有意保留的 UI 布局差异：资产页 Android 为按引用降序的单列表，web 为角色/场景/道具三页签（道具为 0 时隐藏）；功能与数据一致

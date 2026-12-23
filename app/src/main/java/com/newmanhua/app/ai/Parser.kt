@@ -73,6 +73,15 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     val styleText = Store.currentStyleText()
     val (provider, chatModel) = resolveModel(settings.analyzeModel, "chat")
     val maxShotLines = maxOf(1, minOf(9, settings.maxPanels))
+    // 全链路计时（对齐 web 报告末尾「耗时分布」行）
+    val t0 = System.currentTimeMillis()
+    var stageStart = t0
+    val stageTimes = mutableListOf<Pair<String, Long>>()
+    fun endStage(name: String) {
+        val now = System.currentTimeMillis()
+        stageTimes += name to (now - stageStart)
+        stageStart = now
+    }
 
     // ---------- S2C 分块 ----------
     fun s2cChunkLines(lines: List<String>, softChars: Int = 2400, softLines: Int = 48, hardChars: Int = 3600, hardLines: Int = 72): List<String> {
@@ -195,6 +204,7 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         }
     }
     shots.clear(); shots.addAll(normalized)
+    endStage("① S2C 分块解析（${chunks.size} 块 → 角色 ${roles.size} / 场景 ${envs.size} / 分镜 ${shots.size}）")
     onProgress("S2C 完成：角色 ${roles.size} / 场景 ${envs.size} / 分镜 ${shots.size}")
 
     // ---------- FJC 分镜描述词（批 20、上文 5） ----------
@@ -234,6 +244,7 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
             }
         }
     }
+    endStage("② FJC 分镜描述词（${(shots.size + FJC_BATCH - 1) / FJC_BATCH} 批 × $FJC_BATCH 条，上文 $FJC_CONTEXT）")
 
     // ---------- 构建资产与页面 ----------
     onProgress("整理分镜与资产")
@@ -301,6 +312,11 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         // 引用统计行（对齐 web）：引用多的资产值得先生成资产图；0 引用是解析提了但分镜没用的，可跳过生图
         for (l in assetStatLinesOf(characters, scenes, pages)) append("$l\n")
         append(if (badRefs == 0 && noDesc == 0) "结论：稳定性全绿，可进入生图验证" else "结论：存在异常项，建议处理后再生图")
+        endStage("③ 整理入库与质量自检")
+        val dist = stageTimes.joinToString("、") { (name, ms) ->
+            "${name.replace(Regex("（.*）"), "")} ${"%.1f".format(ms / 1000.0)} 秒"
+        }
+        append("\n耗时分布（模型 ${provider.name}:$chatModel）：$dist，合计 ${"%.1f".format((System.currentTimeMillis() - t0) / 1000.0)} 秒")
     }
 
     Store.update { st ->

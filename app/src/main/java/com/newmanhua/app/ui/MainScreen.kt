@@ -870,7 +870,8 @@ private fun AssetsTab(
         val minRefs = if (a.type == "scene") 5 else 2
         return if (refs < minRefs) "仅被 $refs 页引用（低于场景≥5页/其他≥2页的出图门槛），分镜图会用文字描述兜底" else null
     }
-    val eligible = assets.filter { assetGuard(it) == null }
+    // 对齐 web /assets/generate-all：生成中的资产自动跳过，避免重复入队
+    val eligible = assets.filter { it.status != "generating" && assetGuard(it) == null }
 
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val target = pendingUpload ?: return@rememberLauncherForActivityResult
@@ -985,7 +986,7 @@ private fun AssetsTab(
         AlertDialog(
             onDismissRequest = { confirmBatch = false },
             title = { Text("批量生成资产图") },
-            text = { Text("符合出图条件的资产 ${eligible.size} 个（按引用页数：场景≥5页、其他≥2页，不区分主次），引用过少的 ${assets.size - eligible.size} 个将跳过（分镜图用文字兜底）。已有图片会先删除旧图再重新生成。确定继续吗？") },
+            text = { Text("符合出图条件的资产 ${eligible.size} 个（按引用页数：场景≥5页、其他≥2页，不区分主次；生成中自动跳过），其余 ${assets.size - eligible.size} 个将跳过（分镜图用文字兜底）。已有图片会先删除旧图再重新生成。确定继续吗？") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmBatch = false
@@ -1176,6 +1177,7 @@ private fun StoryboardTab(
     var showDeleteRange by remember { mutableStateOf(false) }
     var detailPageId by remember { mutableStateOf<String?>(null) }
     var viewer by remember { mutableStateOf<Pair<String, String?>?>(null) }
+    var selectedPages by remember { mutableStateOf(setOf<String>()) }
 
     Column(Modifier.fillMaxSize().padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1196,7 +1198,17 @@ private fun StoryboardTab(
         }
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Button(onClick = { confirmBatch = true }, enabled = pages.isNotEmpty()) { Text("批量生图") }
+            Button(
+                onClick = {
+                    val selCount = pages.count { it.id in selectedPages }
+                    val hasTodo = if (selCount > 0) pages.any { it.id in selectedPages && it.image.isNullOrBlank() }
+                    else pages.any { it.image.isNullOrBlank() }
+                    if (!hasTodo) {
+                        onNotify(if (selCount > 0) "已选行均已生成图片，无需再生成" else "全部页面都已生成图片")
+                    } else confirmBatch = true
+                },
+                enabled = pages.isNotEmpty(),
+            ) { Text("批量生图${if (selectedPages.isNotEmpty()) "（已选 ${selectedPages.size} 行）" else "（全部未完成）"}") }
             OutlinedButton(onClick = { confirmEnhance = true }, enabled = doneCount > enhancedCount) { Text("批量增强") }
             OutlinedButton(onClick = { confirmExport = true }, enabled = doneCount > 0) { Text("导出到文件夹") }
         }
@@ -1239,6 +1251,13 @@ private fun StoryboardTab(
                     val no = pages.indexOfFirst { it.id == page.id } + 1
                     Card(Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = page.id in selectedPages,
+                                onCheckedChange = { checked ->
+                                    selectedPages = if (checked) selectedPages + page.id else selectedPages - page.id
+                                },
+                                modifier = Modifier.size(36.dp),
+                            )
                             val file = page.image?.let { ImageRepo.abs(it) }
                             if (file != null) {
                                 AsyncImage(
@@ -1276,10 +1295,12 @@ private fun StoryboardTab(
                                     }
                                 }) { Text(if (page.image.isNullOrBlank()) "生成" else "重生成") }
                                 TextButton(onClick = {
-                                    askConfirm("删除第 $no 页及其图片？删除后不可恢复。") {
-                                        runTask("删除第 $no 页") {
-                                            Store.deletePages(no, no)
-                                            onRefresh(); onNotify("已删除第 $no 页及图片")
+                                    // 对齐 web deleteFrom(idx)：与桌面端「向上合并」删除行等效，删除该行至末尾
+                                    val label = if (no == pages.size) "第 $no 页" else "第 $no ~ ${pages.size} 页"
+                                    askConfirm("删除$label？（与桌面端「向上合并」删除行等效，删除后不可恢复）") {
+                                        runTask("删除分镜行") {
+                                            Store.deletePages(no, pages.size)
+                                            onRefresh(); onNotify("已删除$label")
                                         }
                                     }
                                 }) { Text("删除", color = MaterialTheme.colorScheme.error) }
@@ -1292,12 +1313,15 @@ private fun StoryboardTab(
     }
 
     if (confirmBatch) {
-        val todo = pages.filter { it.image.isNullOrBlank() }
+        val selCount = pages.count { it.id in selectedPages }
+        val todo = if (selCount > 0) pages.filter { it.id in selectedPages && it.image.isNullOrBlank() }
+        else pages.filter { it.image.isNullOrBlank() }
+        val scope = if (selCount > 0) "已选 $selCount 行中的未生成页" else "全部未生成页"
         AlertDialog(
             onDismissRequest = { confirmBatch = false },
             title = { Text("批量生图确认") },
             text = {
-                Text("待生成 ${todo.size} 页（共 ${pages.size} 页，已生成 $doneCount 页），并发数 $concurrency。执行中可切后台，任务会继续运行。确定开始吗？")
+                Text("批量生图：$scope，共 ${todo.size} 页。按当前生图模型逐页提交后台任务（并发数 $concurrency，执行中可切后台），费用随页数增加，确认开始？")
             },
             confirmButton = {
                 TextButton(onClick = {
