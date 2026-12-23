@@ -403,7 +403,7 @@ object Prompts {
         if (noImgNotes.isNotEmpty()) refParts.add("【无图资产·文字兜底（最高优先级）】${noImgNotes.joinToString("；")}")
 
         val desc = page.description?.trim()
-            ?: page.panels.map { it.imagePrompt }.filter { it.isNotBlank() }.joinToString("\\n")
+            ?: page.panels.map { it.imagePrompt }.filter { it.isNotBlank() }.joinToString("\n")
                 .ifEmpty {
                     page.panels.flatMap { pn -> pn.bubbles.map { b ->
                         (if (b.kind == "narration") "旁白：" else if (b.kind == "thought") "心声：" else "台词：") + b.text
@@ -424,6 +424,38 @@ object Prompts {
     }
 
     private const val NO_TEXT = "画面中绝对不要出现任何文字、字母、数字或水印。"
+
+    // ---------- 火柴人画风检测（对齐 web STICK_WORDS / isStickFigureStyle） ----------
+    private val STICK_WORDS = listOf(
+        "火柴人", "火柴肢", "火柴棍", "细黑线肢", "实黑线肢", "黑线肢", "黑圆点手",
+        "stick figure", "stick-limb", "stick limbs", "matchstick",
+    )
+
+    fun isStickFigureStyle(style: String): Boolean {
+        val s = (style ?: "").lowercase()
+        return STICK_WORDS.any { s.contains(it.lowercase()) }
+    }
+
+    /** 画风参考图专用：火柴肢最高优先级覆盖（对齐 web STICK_OVERRIDE_STYLE_REF，放在提示词最前压过次要描述） */
+    private const val STICK_OVERRIDE_STYLE_REF =
+        "【最高优先级·四肢形态，覆盖下面一切描述】本画风是火柴人：手臂和腿必须是单根等粗的纯黑细线（火柴棍），从袖口/裤脚边缘直接长出，没有体积、没有厚度、没有关节球、没有肤色、没有肌肉；手是肢端一颗实心小黑圆点（无手指、无手掌、无手套）；脚是肢端一颗实心小黑圆点或短黑椭圆（无脚趾、无鞋底、无鞋子、无袜子）。绝对不要给手脚画鞋、画厚底、画袜子、画五指或肉色皮肤。即使下面的画风描述里写了服装、鞋子、头发或五官，四肢也必须严格按本条画。\n" +
+        "HIGHEST PRIORITY - STICK FIGURE LIMBS: Arms and legs must be single uniform-thickness pure black lines (matchsticks) emerging from the sleeve/hem edges, with no volume, no joints, no flesh, no muscle. Hands are solid black dots (no fingers, no palms, no gloves). Feet are solid black dots or short black ovals (no toes, no soles, NO SHOES, no socks). Never draw shoes, boots, socks, five-finger hands or flesh-colored limbs. This rule overrides every other description below.\n\n"
+
+    /** 画风参考图提示词（对齐 web buildStyleRefPrompt：火柴检测 + 混景别规则 + 画法内容分离·服装性别多样化） */
+    fun buildStyleRefPrompt(name: String, prompt: String): String {
+        val stick = isStickFigureStyle("$name $prompt")
+        val head = if (stick) STICK_OVERRIDE_STYLE_REF else ""
+        val limbNote = if (stick)
+            "全身从头到脚完整入画，手和脚必须清晰可见，四肢严格按最上方的火柴肢规则绘制，禁止鞋子、袜子与肉色四肢。"
+        else
+            "全身从头到脚完整入画，手和脚必须清晰可见。"
+        return head + mixedStyleRule(prompt, "全身") +
+            "画风示例参考图，展示「$name」画风的典型人物形象。画风与画法设定（体型比例、脸型骨架、五官画法、上色技法均以此为准，逐条画准）：$prompt。\n" +
+            "画面内容：该画风的一位典型角色单人全身立绘，居中构图、人物大小适中完整入画（严格按上面画风描述里的头身比与体型绘制，不要擅自改成 Q 版大头，也不要把头画得特别大），$limbNote" +
+            "脸型骨架与五官画法要逐字按画风画准——画风里写的头身比、脸型、眼睛画法具有最高优先级，不得自行套用萌系 Q 版或包子脸。\n" +
+            "【画法与内容分离·服装性别多样化】上面的画风描述只定义「怎么画」（脸型骨架、眼睛与五官画法、四肢形态、上色技法），这些必须严格画准、不受影响；而性别、年龄、发型、服装属于「画什么内容」，画风描述里被刻意省略、并未指定——此时要自由发挥，且每次生成应有所不同：可以是男性或女性、少年少女或成年人，服装可选现代便装/休闲装/衬衫长裤/正装/制服/运动装/奇幻服饰等，不要每次都固定画成「年轻少女＋裙子/洛丽塔裙/长发」。若画风描述里恰好写了发型发饰或服装，才按写的画；没写就按本条自由变化。服装、性别、发型的多样化绝不允许改变脸型骨架、眼睛画法、火柴肢这三项画法特征。背景为纯色留白（浅米白或浅灰纯色），画面里只要角色这一个主体，绝对不要任何场景、环境、花草、建筑、家具、道具陈设或装饰元素。严禁添加背景内容、严禁只展示笔触/色块等技法而忽略人物长相。$NO_TEXT"
+    }
+
     private const val OBJECT_STYLE_NOTE =
         "【画风适配】上述画风描述中的人物专属内容（头身比例、脸型五官、发型发色、四肢与手部画法、表情神态）仅适用于角色绘制；本图是场景/道具，只取画风中的线条粗细、上色方式、配色倾向、光影与质感特征来呈现物体与环境，保持与角色同一绘画风格；画面中禁止出现人物、角色或任何拟人化生物。"
     private const val SCENE_NO_PEOPLE =

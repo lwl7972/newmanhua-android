@@ -477,7 +477,7 @@ suspend fun generateStyleRef(styleId: String, onProgress: (String) -> Unit): Str
     val settings = Store.data.settings
     val (provider, model) = resolveModel(settings.refModel.ifBlank { settings.imageModel }, "image")
     onProgress("生成画风参考图「${style.name}」")
-    val prompt = "画风参考设定图，集中展示该风格的线条、上色、光影与质感：${style.prompt}。画面充满整张画布，无文字、无水印、无边框。"
+    val prompt = Prompts.buildStyleRefPrompt(style.name, style.prompt)
     val ref = retryRateLimit(6, onProgress) {
         generateImage(provider, model, prompt, settings.imageSize, "3:4", emptyList(), "styles", "style_${style.id}_${style.name}")
     }
