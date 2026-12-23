@@ -1145,7 +1145,7 @@ private fun AssetsTab(
                                 maxLines = if (showAnchor) 12 else 2,
                                 overflow = TextOverflow.Ellipsis,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {

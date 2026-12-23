@@ -255,3 +255,9 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **资产卡片大图标题**：对齐 web `AssetEditor`，普通图显示「资产名 · 角色/场景/道具资产」，增强版显示「资产名 · 增强前后对比」
 - **复核确认已一致**：`ai.ts` 与 `AiClient.kt` 的 `testProvider` / `fetchModels` 文案与端点探测、`store.ts` 系统画风与 migrate、`store.ts` 图片引用一致性、`imageStore.ts` 与 `ImageRepo`、`enhance.ts` 与 `Enhancer`、`batchLog.ts` 语义
 - **有意保留差异仍仅**：不拦截 `minor`（按用户首条明确口径「web 和 apk 改成一样都不拦截」，仅按引用页数场景≥5/其他≥2）、导出（SAF 水印 PNG）、后台保活与自更新、分镜列表移动端全量 LazyColumn 滚动（web 为 20 页/页分页）
+
+### 二十八、修复资产页签闪退（Compose 嵌套无限高 verticalScroll）
+
+- **根因**：第二十五轮在 `AssetsTab` 的 `LazyColumn` 子项内，给「形象提示词」`Text` 加了 `Modifier.fillMaxWidth().verticalScroll(rememberScrollState())` 且未设高度上限。`LazyColumn` 测量子项时传入 `maxHeight = Infinity`，`verticalScroll` 检测到无限高约束会直接抛 `IllegalStateException: Vertically scrollable component was measured with an infinity maximum height constraints`，导致只要有资产含形象提示词，一点「资产」页签即闪退
+- **修复**：移除该 `verticalScroll`，保留 `maxLines = if (showAnchor) 12 else 2` + `TextOverflow.Ellipsis` 与「展开/收起」交互（对齐 web 资产卡片展示逻辑）
+- **全局复查**：逐一核对全工程 `verticalScroll` / `horizontalScroll` 用法，其余均位于 `AlertDialog` 内或显式 `heightIn(max = ...)` 有限高容器中，无同类崩溃风险
