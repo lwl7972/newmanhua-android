@@ -267,31 +267,40 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     }
     val name2id = (characters + scenes).associate { it.name to it.id }
 
+    // 对齐 web：一镜一页、原文每行一格一气泡（不是整镜塞进一个 panel）；
+    // 每格继承该镜的场景、角色引用与 FJC 描述词，与 web /novel/analyze 的 pages 结构逐项一致。
     val pages = shots.mapIndexed { i, s ->
+        val panelChars = s.second.mapNotNull { name2id[it] }.toMutableList()
+        val scenePrompt = envs[s.third] ?: ""
         val bubbles = Prompts.shotTextToBubbles(s.first, s.second, d.bannedWords)
         Page(
             id = newId("pg"),
-            panels = mutableListOf(Panel(
-                id = newId("pn"),
-                scene = s.third,
-                scenePrompt = envs[s.third] ?: "",
-                characters = s.second.mapNotNull { name2id[it] }.toMutableList(),
-                imagePrompt = descs[i],
-                bubbles = bubbles.toMutableList(),
-            )),
+            panels = bubbles.map { b ->
+                Panel(
+                    id = newId("pn"),
+                    scene = s.third,
+                    scenePrompt = scenePrompt,
+                    characters = panelChars.toMutableList(),
+                    imagePrompt = descs[i],
+                    bubbles = mutableListOf(b),
+                )
+            }.toMutableList(),
             description = descs[i],
         )
     }.toMutableList()
 
     val report = buildString {
-        append("分镜规模：${pages.size} 页 / ${pages.sumOf { it.panels.size }} 格\n")
-        append("角色资产 ${characters.size} 个、场景资产 ${scenes.size} 个\n")
+        val panelCount = pages.sumOf { it.panels.size }
+        val avgLines = if (shots.isNotEmpty()) "%.1f".format(panelCount.toDouble() / shots.size) else "0"
+        append("分镜规模：${pages.size} 页 / $panelCount 格（桌面端 S2C：一页=一镜，原文行成格，均 $avgLines 格/页）\n")
+        append("角色资产 ${characters.size} 个、场景资产 ${scenes.size} 个（桌面端流程无道具资产）\n")
         val assetIds = (characters + scenes).map { it.id }.toSet()
         val badRefs = pages.sumOf { pg -> pg.panels.sumOf { pn -> pn.characters.count { it !in assetIds } } }
-        append("非法角色引用：$badRefs\n缺描述词页：${pages.count { it.description.isNullOrBlank() }}\n")
+        val noDesc = pages.count { it.description.isNullOrBlank() }
+        append("非法角色引用：$badRefs\n缺描述词页：$noDesc\n")
         // 引用统计行（对齐 web）：引用多的资产值得先生成资产图；0 引用是解析提了但分镜没用的，可跳过生图
         for (l in assetStatLinesOf(characters, scenes, pages)) append("$l\n")
-        append(if (badRefs == 0) "结论：稳定性全绿，可进入生图验证" else "结论：存在异常项，建议处理后再生图")
+        append(if (badRefs == 0 && noDesc == 0) "结论：稳定性全绿，可进入生图验证" else "结论：存在异常项，建议处理后再生图")
     }
 
     Store.update { st ->

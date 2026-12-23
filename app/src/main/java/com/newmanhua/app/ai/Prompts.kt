@@ -441,6 +441,71 @@ object Prompts {
         "【最高优先级·四肢形态，覆盖下面一切描述】本画风是火柴人：手臂和腿必须是单根等粗的纯黑细线（火柴棍），从袖口/裤脚边缘直接长出，没有体积、没有厚度、没有关节球、没有肤色、没有肌肉；手是肢端一颗实心小黑圆点（无手指、无手掌、无手套）；脚是肢端一颗实心小黑圆点或短黑椭圆（无脚趾、无鞋底、无鞋子、无袜子）。绝对不要给手脚画鞋、画厚底、画袜子、画五指或肉色皮肤。即使下面的画风描述里写了服装、鞋子、头发或五官，四肢也必须严格按本条画。\n" +
         "HIGHEST PRIORITY - STICK FIGURE LIMBS: Arms and legs must be single uniform-thickness pure black lines (matchsticks) emerging from the sleeve/hem edges, with no volume, no joints, no flesh, no muscle. Hands are solid black dots (no fingers, no palms, no gloves). Feet are solid black dots or short black ovals (no toes, no soles, NO SHOES, no socks). Never draw shoes, boots, socks, five-finger hands or flesh-colored limbs. This rule overrides every other description below.\n\n"
 
+    /** 画风解析提示词（逐字对齐 web buildStyleAnalyzeMessages：通用画风规则 / 体系判断 / 混合画风 / 火柴肢判定） */
+    fun buildStyleAnalyzeMessages(images: List<String>): List<JsonObject> {
+        val n = images.size
+        val taskNote = if (n > 1)
+            "用户这次给了 $n 张同一画风的参考图（通常是同一部作品的不同镜头/页面）。请把所有图一起分析：逐张逐格核对每张图里每个面板/格子的五官精细度与其他画法特征，交叉互补后合并成【一份】统一的画风描述；任何一张图里出现的画法（如简笔表情帧、精致特写帧）都要收进总描述，不要只看第一张，也不要把不同镜头误判成不同画风——它们都是同一画风的真实样貌。"
+        else "用户会给一张参考图，请解析其「画风」并输出 JSON。"
+        val system = asset("prompts/style_analyze.txt").replace("{taskNote}", taskNote)
+        val userContent = JsonArray(buildList {
+            add(JsonObject(mapOf(
+                "type" to JsonPrimitive("text"),
+                "text" to JsonPrimitive(if (n > 1) "请解析这 $n 张图片的画风（它们是同一个画风，请合并成一份描述）。" else "请解析这张图片的画风。"),
+            )))
+            for (u in images.take(6)) {
+                add(JsonObject(mapOf(
+                    "type" to JsonPrimitive("image_url"),
+                    "image_url" to JsonObject(mapOf("url" to JsonPrimitive(u))),
+                )))
+            }
+        })
+        return listOf(
+            JsonObject(mapOf("role" to JsonPrimitive("system"), "content" to JsonPrimitive(system))),
+            JsonObject(mapOf("role" to JsonPrimitive("user"), "content" to userContent)),
+        )
+    }
+
+    /** 资产重新提取提示词（逐字对齐 web buildAssetReextractMessages） */
+    fun buildAssetReextractMessages(
+        novelText: String,
+        a: Asset,
+        styleText: String,
+        bannedWords: List<String>,
+        pageRangeNote: String = "",
+    ): List<JsonObject> {
+        val isChar = a.type == "character"
+        val typeLabel = if (isChar) "角色" else if (a.type == "scene") "场景" else "道具"
+        val current = listOfNotNull(
+            a.anchor.takeIf { it.isNotBlank() }?.let { "外貌锚点：$it" },
+            a.prompt.takeIf { it.isNotBlank() }?.let { "出图提示词：$it" },
+            a.brief?.takeIf { it.isNotBlank() }?.let { "设定简介：$it" },
+        ).joinToString("\n")
+        val bannedNote = if (bannedWords.isNotEmpty())
+            "违禁词：${bannedWords.joinToString("、")}。描述中禁止出现这些词，用其他说法替代。" else ""
+        val descScope = if (isChar) "外貌、服装、气质、动作习惯、他人的评价与反应"
+            else "位置、陈设、外形、材质、出现的场合与相关情节"
+        val rules = if (isChar) asset("prompts/reextract_char.txt")
+            else asset("prompts/reextract_nonchar.txt").replace("{typeLabel}", typeLabel)
+        val system = asset("prompts/reextract_head.txt")
+            .replace("{typeLabel}", typeLabel)
+            .replace("{assetName}", a.name)
+            .replace("{descScope}", descScope)
+            .replace("{styleText}", styleText)
+            .replace("{bannedNote}", bannedNote)
+            .replace("{pageRangeNote}", pageRangeNote) + "\n" +
+            rules + "\n" +
+            asset("prompts/reextract_tail.txt")
+        val user = "【资产】${a.name}（${typeLabel}${if (a.importance == "minor") "，次要资产" else "，主要资产"}）\n" +
+            "【当前描述（用户不满意，仅供对照，不要照抄）】\n" +
+            "${current.ifEmpty { "（空）" }}\n\n" +
+            "【小说原文】\n$novelText"
+        return listOf(
+            JsonObject(mapOf("role" to JsonPrimitive("system"), "content" to JsonPrimitive(system))),
+            JsonObject(mapOf("role" to JsonPrimitive("user"), "content" to JsonPrimitive(user))),
+        )
+    }
+
     /** 画风参考图提示词（对齐 web buildStyleRefPrompt：火柴检测 + 混景别规则 + 画法内容分离·服装性别多样化） */
     fun buildStyleRefPrompt(name: String, prompt: String): String {
         val stick = isStickFigureStyle("$name $prompt")

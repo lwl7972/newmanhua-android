@@ -45,6 +45,12 @@ data class Asset(
     var anchor: String = "",
     var prompt: String = "",
     var brief: String? = null,
+    /** 结构化身体属性（对齐 web Asset，由重新提取写入；缺省时回退 anchor 自由文本） */
+    var gender: String? = null,
+    var age: String? = null,
+    var height: String? = null,
+    var weight: String? = null,
+    var bodyType: String? = null,
     var image: String? = null,
     var refImage: String? = null,
     /** 身份归属：同一人物的不同造型（如便装/官服）拆成多个资产时共享同一 identity（对齐 web）。

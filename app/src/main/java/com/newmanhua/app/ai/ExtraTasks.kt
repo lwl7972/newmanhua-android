@@ -391,34 +391,10 @@ suspend fun reextractAsset(assetId: String, onProgress: (String) -> Unit): Strin
     val upper = minOf(sentences.lines().size, 100 * mp)
     val rangeNote = if (sentences.lines().size <= upper) "" else
         "\n\n【资产提取范围·最高优先级】输入文本每行开头的数字是句子编号。分页规则：每格对应 1 句、每页 1~$mp 格，前 100 页最远覆盖到前 $upper 句。只提取在这前 $upper 句范围内出现过的${typeLabel}描写：范围内出现的（哪怕只出现一两次）都要提取；第 $upper 句之后才出现的描写一律不要提取——那之后的剧情不会生成分镜，不会被绘制。"
-    val system = buildString {
-        append("你是漫画资产设定师。用户对下面这个${typeLabel}资产「${asset.name}」当前的设定描述不满意，请你通读小说原文，找出与该资产相关的全部描写片段（${if (isChar) "外貌、服装、气质、动作习惯、他人的评价与反应" else "位置、陈设、外形、材质、出现的场合与相关情节"}），重新提取并改写设定描述。统一画风：$styleText。")
-        if (d.bannedWords.isNotEmpty()) append("违禁词：${d.bannedWords.joinToString("、")}。描述中禁止出现这些词，用其他说法替代。")
-        append(rangeNote)
-        append("\n\n【要求】\n- 忠实于原文描写，允许依据原文合理推断补全视觉细节，但不得编造原文没有的人名、物品或情节。服装/场景/道具细节忠实于原文语境。\n")
-        append("- 所有输出一律简体中文（专有名词除外），描述会直接用于中文提示词生成图片。\n")
-        if (isChar) {
-            append("- anchor（外貌锚点）：性别、年龄段、发型发色、脸型瞳色、体型、全身服装配饰，40 字以上；必须以年龄开头（如「十二岁少女，…」；原文无年龄则按原文线索写「少年，约 X 岁」或「成年，约 X 岁」）。服装必须按层次写具体：上装/下装/鞋袜/头饰佩饰各自的款式+颜色+材质（如「月白交领短袄绣银线纹、藏青阔腿裤、黑布靴、银蝴蝶簪」），禁止「古装/便服」这类模糊词。身高体型必须符合该年龄的自然特征（孩童娇小、少年挺拔、成年高挑），若该人物存在多个年龄阶段造型，优先用相对身形描述（如「身形约到成人腰部」）避免与其他造型矛盾。\n")
-            append("- brief（设定简介）：两三句概括该角色在小说中的身份、经历与性格印象。\n")
-            append("- prompt（出图提示词）：在 anchor 基础上补一句适合直接画图的完整外貌描述，60 字以内。\n")
-        } else {
-            append("- prompt（视觉描述）：陈设/外形/材质/光线等画面要点，30 字以内。\n")
-            append("- anchor（整体锚点）：一句话定位该${typeLabel}的整体样貌与关键特征。\n")
-            append("- brief（设定简介）：一两句说明它在小说中的作用与出处。\n")
-        }
-        append("- 只更新这个资产的描述，禁止改名，禁止输出其他资产。\n")
-        append("【输出格式】只输出一个 JSON 对象，不要解释或 markdown 代码块：{ \"anchor\": \"\", \"brief\": \"\", \"prompt\": \"\" }")
-    }
-    val user = "【资产】${asset.name}（${typeLabel}${if (asset.importance == "minor") "，次要资产" else "，主要资产"}）\n" +
-        "【当前描述（用户不满意，仅供对照，不要照抄）】\n" +
-        (if (asset.anchor.isNotBlank()) "外貌锚点：${asset.anchor}\n" else "") +
-        (if (asset.prompt.isNotBlank()) "出图提示词：${asset.prompt}\n" else "") +
-        (if (!asset.brief.isNullOrBlank()) "设定简介：${asset.brief}\n" else "") +
-        "\n【小说原文】\n$numbered"
+    val msgs = Prompts.buildAssetReextractMessages(numbered, asset, styleText, d.bannedWords, rangeNote)
     val obj = retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
         onProgress("重新提取「${asset.name}」设定")
-        val raw = chat(provider, chatModel, listOf(msg("system", system), msg("user", user)),
-            provider.maxTokens ?: settings.maxTokens, temperature = 0.3)
+        val raw = chat(provider, chatModel, msgs, provider.maxTokens ?: settings.maxTokens, temperature = 0.3)
         val parsed = Prompts.extractJson(raw)
         if (textOf(parsed["anchor"]).isEmpty() && textOf(parsed["prompt"]).isEmpty()) {
             throw IllegalStateException("重新提取结果为空")
@@ -428,12 +404,23 @@ suspend fun reextractAsset(assetId: String, onProgress: (String) -> Unit): Strin
     val anchor = textOf(obj["anchor"])
     val brief = textOf(obj["brief"])
     val prompt = textOf(obj["prompt"])
+    // 结构化身体字段来自重新提取的原文描述；主次 importance 仍由解析确定性规则判定，不采信 AI
+    val bodyFields = listOf("gender", "age", "height", "weight", "bodyType")
+        .associateWith { k -> textOf(obj[k]).takeIf { it.isNotEmpty() } }
     Store.update { st ->
         st.activeProject()?.data?.let { dd ->
             (dd.characters + dd.scenes + dd.props).find { it.id == assetId }?.let { a ->
                 if (anchor.isNotEmpty()) a.anchor = anchor
                 if (brief.isNotEmpty()) a.brief = brief
                 if (prompt.isNotEmpty()) a.prompt = prompt
+                if (a.type == "character") {
+                    bodyFields["gender"]?.let { a.gender = it }
+                    bodyFields["age"]?.let { a.age = it }
+                    bodyFields["height"]?.let { a.height = it }
+                    bodyFields["weight"]?.let { a.weight = it }
+                    bodyFields["bodyType"]?.let { a.bodyType = it }
+                }
+                a.status = if (a.image.isNullOrBlank()) "idle" else "done"
                 a.error = null
             }
         }
@@ -447,21 +434,11 @@ suspend fun analyzeStyleFromImages(images: List<ByteArray>, onProgress: (String)
     withContext(Dispatchers.IO) {
         val d = Store.data
         val (provider, model) = resolveModel(d.settings.styleModel.ifEmpty { d.settings.chatModel }, "chat")
-        val ask = if (images.size > 1)
-            "请分析这 ${images.size} 张参考图共同的漫画/插画画风（综合多张图的共同特征，忽略单张偶然差异），输出可用于生图的完整风格提示词。"
-        else "请分析这张图的漫画/插画画风，输出可用于生图的完整风格提示词。"
-        val content = buildList {
-            add(jObj("type" to jStr("text"), "text" to jStr("$ask 只输出 JSON 对象：{\"name\":\"画风名\",\"prompt\":\"完整风格描述\"}")))
-            for (b in images.take(6)) {
-                val dataUri = "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(b)
-                add(jObj("type" to jStr("image_url"), "image_url" to jObj("url" to jStr(dataUri))))
-            }
-        }
-        val imageMsg = jObj("role" to jStr("user"), "content" to JsonArray(content))
+        val dataUris = images.take(6).map { "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(it) }
+        val msgs = Prompts.buildStyleAnalyzeMessages(dataUris)
         onProgress(if (images.size > 1) "正在综合解析 ${images.size} 张参考图的画风" else "正在解析参考图画风")
         val raw = retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
-            chat(provider, model, listOf(msg("system", "你是漫画画风分析专家，输出简洁准确的中文风格提示词。"), imageMsg),
-                minOf(provider.maxTokens ?: d.settings.maxTokens, 4096), temperature = 0.2)
+            chat(provider, model, msgs, minOf(provider.maxTokens ?: d.settings.maxTokens, 4096))
         }
         val obj = Prompts.extractJson(raw)
         val name = textOf(obj["name"]).ifEmpty { "解析画风" }

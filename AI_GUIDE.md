@@ -27,7 +27,7 @@
 2. 提示词 buildS2CMessages：输入 {chunk, text} + knownRoles（前文已确立角色，保形象一致）+ knownEnvs + 画风 + 违禁词；maxLines = clamp(1..9, 默认 3)；输出 JSON {roles, environment, storyboard}
 3. 文本模型参数：temperature 0；maxTokens 取 max(服务商支持, settings.maxTokens)；解析类调用用 settings.imageModel 为空时的回退链（analyzeModel → chatModel）
 4. 多块归并：roles 首见合并（同名/别名归并到已有资产，合并 prompt/anchor，保留 image 引用）
-5. 解析完成后：分页（贪心装页，页内 ≤ maxPanels 格）；重提取提示词含 pageRangeNote
+5. 解析完成后：一镜一页、原文每行一格一气泡（1~maxPanels 格/页，与 web /novel/analyze 的 pages 结构一致）；重提取提示词含 pageRangeNote
 6. 解析报告含质量自检 + 资产引用统计行（角色/场景引用页数降序 + 0 引用清单，插在「结论：」前）；删页/删区间后重算
 
 ## 四、生图链路
@@ -63,7 +63,8 @@
 - 智能断句：提示词逐字对齐 web（铁律 + `{"splits":[...]}` JSON + 容错救回）；**校验用 isPunctuationOnlyEdit**（去标点/符号/空白后逐字相等 + 引号成对；Kotlin 无 RegexOption.UNICODE_CHARACTER_CLASS，用 Character.getType 判断）；maxTokens = max(provider, settings, 4096)
 - 分句引擎 splitToSentences 8 条规则：引号内多句拆分 / 长对白>32字逗号分格 / 【】独白整条成句 / 缺右引号换行出句 / 80 字兜底 / ……不碎片化 / 说话标签≤8字合并 / 纯符号句清理；引号对含 " ' 【】
 - 起书名：8 个四字名 JSON 输出，taken 集合排除当前项目名，单项目时提示「现名：xxx（不要与现名相同）」，temperature 0.7，1024 tokens
-- 画风解析：支持多选图（最多 6 张综合共同特征）；画风参考图生成用 buildStyleRefPrompt 完整版（火柴人检测 isStickFigureStyle + 火柴肢覆盖句 + mixedStyleRule + 画法内容分离·服装性别多样化 + 纯色背景）
+- 资产重提取：提示词逐字对齐 web `buildAssetReextractMessages`（assets/prompts/reextract_*.txt，含结构化身体字段行、主次由系统判定、pageRangeNote）；角色资产写回 gender/age/height/weight/bodyType，不采信 AI 的 importance
+- 画风解析：支持多选图（最多 6 张综合共同特征）；提示词逐字对齐 web `buildStyleAnalyzeMessages`（assets/prompts/style_analyze.txt：通用画风规则/甲乙五官体系/混合画风/火柴肢强制判定/正反例/严格禁止），temperature 默认 0.7；画风参考图生成用 buildStyleRefPrompt 完整版（火柴人检测 isStickFigureStyle + 火柴肢覆盖句 + mixedStyleRule + 画法内容分离·服装性别多样化 + 纯色背景）
 
 ## 六、队列与并发
 
@@ -96,7 +97,7 @@
 
 ## 十、确认不迁移的 web 死代码（勿"补齐"）
 
-splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSplitMessages、reconcilePromptEdges/EDGE_FINAL_RULE、consolidateAssetRounds/consolidateAuditRounds（多轮归并）、llmAssignPages（单批 LLM 分页）、buildDesktopCharacterSheetPrompt/buildDesktopScenePrompt（桌面端角色板/场景模板，无调用点；仅 buildDesktopShotImagePrompt 活跃）
+splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSplitMessages、reconcilePromptEdges/EDGE_ONLY_RULE/EDGE_FINAL_RULE/promptHasWhiteBorderConflict/buildPromptAntiWhiteBorderMessages（虽有 import 但全库零调用点）、buildSinglePanelPrompt、consolidateAssetRounds/consolidateAuditRounds（多轮归并）、llmAssignPages（单批 LLM 分页）、buildEntityPool/multi-round 骨架、buildAnalyzeMessages/buildAssetExtractMessages/buildAssetAuditMessages/buildPagePrompt（旧版整篇解析链路）。注意 buildDesktopCharacterSheetPrompt/buildDesktopScenePrompt 由 buildAssetPrompt 调用，属活跃代码，已逐字移植
 
 ## 十一、构建与发布
 
@@ -109,3 +110,11 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 1. 改前先核对本文件对应章节的现有约定；提示词改动必须逐字对照原模板
 2. 新增 Settings 字段必须带默认值；新 UI 文案与 web 语义一致
 3. commit + push main → CI 自动发版 → 下载 Release APK 验证（GitHub 下载不能带 Authorization 头访问 SAS URL；artifact zip 302 到 Azure Blob，分段 Range 下载）
+
+## 十三、第十轮对齐核验（对照 gitee master c497635）
+
+- 逐字比对 web `server/src/prompts.ts` 全部活跃提示词与 Kotlin 实现：新增 `assets/prompts/style_analyze.txt`（buildStyleAnalyzeMessages 4824 字）、`reextract_*.txt`（buildAssetReextractMessages 953 字），均经程序逐字校验相等；`default-store.json` / `banned-words.txt` / `desktopTemplates` 三份模板与 web 完全一致
+- 解析页面结构由「1 panel 多 bubbles」改为「原文每行 1 panel 1 bubble」，与 web `/novel/analyze` 的 pages/panels 结构一致；报告首行补「均 X 格/页」及结论的 noDesc 判定
+- Asset 补结构化身体字段 gender/age/height/weight/bodyType，重提取提示词与回写逻辑与 web 一致（不采信 AI 的 importance）
+- 核实 web 中 `reconcilePromptEdges`/`EDGE_*`/`buildSinglePanelPrompt` 等虽被 import 但零调用点，确属死代码，不迁移
+- 本地 Gradle 8.9 + JDK 20 + Android SDK 35 构建 `assembleDebug` / `assembleRelease` 通过；新增资源已确认打入 APK
