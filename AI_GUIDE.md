@@ -245,3 +245,13 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **任务内实时配置与迁移**：`Parser.generateAssetImage` / `generatePageImage` 改为任务执行时再读 `Store.data`（对齐 web 任务内 `getStore()`，排队期间改模型/提示词/参考图立即生效）；`Store.mergeBuiltin` 补 `Provider.maxTokens` 缺省继承；`ExtraTasks.regenerateDescs` 报告补「（生图直接用新词）」
 - **复核确认已一致**：`ModelsPage` 8 个用途模型与 hint、服务商编辑手填模型与模型启用勾选；`StylesPage` 解析确认弹窗、生成中/失败状态、参考图模型下拉；`AssetsPage` 分类标签与隐藏道具页、引用降序、形象提示词复制/展开；`ProjectsPage` 搜索/10 字限额/AI 起名/项目名唯一性；`routes.ts` 的 `assetImageGuard`（场景≥5/其他≥2）、`queueAssetImage`、`startReextractTask`、`runStyleAnalyze`、`/tasks` 控制与 `resetCancelledEntity`、`ai.ts` 尺寸规则与 generations/edits 降级
 - **有意保留差异仍仅**：不拦截 `minor`（按用户首条明确口径「web 和 apk 改成一样都不拦截」，仅按引用页数场景≥5/其他≥2）、导出（SAF 水印 PNG）、后台保活与自更新、分镜列表移动端全量 LazyColumn 滚动（web 为 20 页/页分页）
+
+### 二十七、批量执行日志、队列精确计数与官网/画风提示边界（对照 gitee master c497635）
+
+- **批量执行日志弹窗（对齐 web `batchLog.ts` + `BatchLogModal`）**：新增 `BatchTracker` / `BatchEntryState` / `BatchRunDialog`，顶部「执行日志」改为「批量执行日志（最近一次）」，分「批量生图」「批量超清增强」两栏，显示开始/结束时间、执行中待完成数、成功/失败/共数与逐项 ✓/✗/… + 备注，并附原有「最近一次执行日志」；接入资产批量生成（含跳过数量与执行日志入口提示）、分镜批量生图、批量超清增强，同类型只保留最近一次（对齐 web `startBatchRun` 覆盖语义）
+- **队列精确计数（对齐 web `tasks.ts` countTasks 与侧栏队列盒）**：`GenQueue` 增 `queued` / `running` 精确计数，由 `beginBatch(total)`、`gate()`、`taskFinished()`、`endBatch()` 维护；`QueueControlBar` 显示「AI 队列运行中/已暂停」与「等待 X · 执行 Y」，补「刷新」按钮，并以 500ms 定时采样计数与自动复位取消标记；批量生图、资产批量生成/重提取、批量超清增强全部纳入计数与暂停/取消排队闸门
+- **服务商官网补齐（对齐 web migrate `HOMEPAGE_PRESETS`）**：`Store.mergeBuiltin` 新增按 `baseUrl` 幂等补齐 `homepage` 的四条预置（agnes / shagentai / lk888 / sensenova），覆盖用户自建与从 web 导入的服务商
+- **画风参考图文案与前置校验（对齐 web `StylesPage` / `POST /styles/:id/generate-ref`）**：生成前校验画风提示词为空时提示「该画风还没有描述提示词，请先编辑」；成功提示改为「画风参考图已生成」；顶部说明补「生成在后台队列执行；画风必须有画风要求才能生成」
+- **资产卡片大图标题**：对齐 web `AssetEditor`，普通图显示「资产名 · 角色/场景/道具资产」，增强版显示「资产名 · 增强前后对比」
+- **复核确认已一致**：`ai.ts` 与 `AiClient.kt` 的 `testProvider` / `fetchModels` 文案与端点探测、`store.ts` 系统画风与 migrate、`store.ts` 图片引用一致性、`imageStore.ts` 与 `ImageRepo`、`enhance.ts` 与 `Enhancer`、`batchLog.ts` 语义
+- **有意保留差异仍仅**：不拦截 `minor`（按用户首条明确口径「web 和 apk 改成一样都不拦截」，仅按引用页数场景≥5/其他≥2）、导出（SAF 水印 PNG）、后台保活与自更新、分镜列表移动端全量 LazyColumn 滚动（web 为 20 页/页分页）

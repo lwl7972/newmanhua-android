@@ -92,6 +92,7 @@ fun MainScreen() {
     var progress by remember { mutableStateOf("") }
     var toast by remember { mutableStateOf("") }
     val logs = remember { mutableStateListOf<LogRow>() }
+    val batchTracker = remember { BatchTracker() }
     var showLog by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     var update by remember { mutableStateOf<Updater.UpdateInfo?>(null) }
@@ -189,6 +190,7 @@ fun MainScreen() {
                 )
                 1 -> AssetsTab(
                     context = context,
+                    batchTracker = batchTracker,
                     onRefresh = { refresh() },
                     onNotify = { notify(it) },
                     onProgress = { progress = it },
@@ -197,6 +199,7 @@ fun MainScreen() {
                 2 -> StoryboardTab(
                     context = context,
                     logs = logs,
+                    batchTracker = batchTracker,
                     onRefresh = { refresh() },
                     onNotify = { notify(it) },
                     onProgress = { progress = it },
@@ -250,7 +253,7 @@ fun MainScreen() {
     }
 
     if (showLog) {
-        LogDialog(logs = logs, onClose = { showLog = false })
+        BatchRunDialog(tracker = batchTracker, logs = logs, onClose = { showLog = false })
     }
     confirm?.let { (title, action) ->
         AlertDialog(
@@ -267,26 +270,112 @@ fun MainScreen() {
     }
 }
 
+/** 批量执行结果条目与统计（对齐 web batchLog.ts 的 BatchItem / BatchEntry） */
+private data class BatchRow(
+    val label: String = "",
+    val ok: Boolean? = null,
+    val note: String? = null,
+)
+
+private class BatchEntryState {
+    var startedAt by mutableLongStateOf(0L)
+    var finishedAt by mutableLongStateOf(0L)
+    val rows = mutableStateListOf<BatchRow>()
+    val done: Int get() = rows.count { it.ok != null }
+    val ok: Int get() = rows.count { it.ok == true }
+    val fail: Int get() = rows.count { it.ok == false }
+    val pending: Int get() = rows.size - done
+}
+
+/** 批量执行日志追踪器：同类型只保留最近一次（对齐 web startBatchRun / updateBatchRun / syncBatchLog） */
+private class BatchTracker {
+    val gen = BatchEntryState()
+    val enhance = BatchEntryState()
+
+    fun start(type: String, labels: List<String>) {
+        val e = entry(type)
+        e.startedAt = System.currentTimeMillis()
+        e.finishedAt = 0L
+        e.rows.clear()
+        e.rows.addAll(labels.map { BatchRow(it) })
+    }
+
+    fun mark(type: String, index: Int, ok: Boolean, note: String?) {
+        val e = entry(type)
+        if (index !in e.rows.indices) return
+        e.rows[index] = e.rows[index].copy(ok = ok, note = note?.take(200))
+    }
+
+    fun finish(type: String) {
+        entry(type).finishedAt = System.currentTimeMillis()
+    }
+
+    private fun entry(type: String) = if (type == "enhance") enhance else gen
+}
+
 @Composable
-private fun LogDialog(logs: List<LogRow>, onClose: () -> Unit) {
+private fun BatchEntrySection(e: BatchEntryState, fmt: java.text.SimpleDateFormat) {
+    if (e.startedAt == 0L) {
+        Text("暂无记录", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+    val state = if (e.finishedAt > 0L) "已完成" else "执行中（待完成 ${e.pending}）"
+    Text(
+        "开始 ${fmt.format(java.util.Date(e.startedAt))}" +
+            (if (e.finishedAt > 0L) " · 结束 ${fmt.format(java.util.Date(e.finishedAt))}" else "") +
+            " · $state · 成功 ${e.ok} / 失败 ${e.fail} / 共 ${e.rows.size}",
+        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    for (r in e.rows) {
+        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(top = 2.dp)) {
+            Text(
+                when (r.ok) { null -> "…"; true -> "✓"; false -> "✗" },
+                fontSize = 11.sp,
+                color = when (r.ok) {
+                    true -> MaterialTheme.colorScheme.primary
+                    false -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+            Text(r.label, fontSize = 11.sp, modifier = Modifier.weight(1f))
+            if (!r.note.isNullOrBlank()) {
+                Text(r.note, fontSize = 10.sp,
+                    color = if (r.ok == false) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+/** 批量执行日志弹窗（对齐 web BatchLogModal）：分「批量生图」「批量超清增强」两类，附最近执行日志 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BatchRunDialog(tracker: BatchTracker, logs: List<LogRow>, onClose: () -> Unit) {
+    val fmt = remember { java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()) }
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("最近一次执行日志") },
+        title = { Text("批量执行日志（最近一次）") },
         text = {
-            if (logs.isEmpty()) Text("暂无执行记录")
-            else LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                items(logs) { r ->
-                    Column(Modifier.padding(vertical = 5.dp)) {
-                        Text(
-                            "${java.text.SimpleDateFormat("HH:mm:ss").format(java.util.Date(r.time))}  ${r.target}",
-                            fontSize = 12.sp, fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            r.message, fontSize = 11.sp,
-                            color = if (r.ok) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
-                        )
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                Text("批量生图", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                BatchEntrySection(tracker.gen, fmt)
+                Spacer(Modifier.height(10.dp))
+                Text("批量超清增强", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                BatchEntrySection(tracker.enhance, fmt)
+                if (logs.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("最近一次执行日志", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    for (r in logs.take(60)) {
+                        Column(Modifier.padding(vertical = 3.dp)) {
+                            Text(
+                                "${java.text.SimpleDateFormat("HH:mm:ss").format(java.util.Date(r.time))}  ${r.target}",
+                                fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                            )
+                            Text(r.message, fontSize = 10.sp,
+                                color = if (r.ok) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+                        }
                     }
-                    HorizontalDivider()
                 }
             }
         },
@@ -867,6 +956,7 @@ private fun NovelTab(
 @Composable
 private fun AssetsTab(
     context: Context,
+    batchTracker: BatchTracker,
     onRefresh: () -> Unit,
     onNotify: (String) -> Unit,
     onProgress: (String) -> Unit,
@@ -983,7 +1073,7 @@ private fun AssetsTab(
             return@Column
         }
         if (batchLog.isNotEmpty()) {
-            QueueControlBar(onNotify)
+            QueueControlBar(onRefresh, onNotify)
             Text(batchLog.first(), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
@@ -1003,7 +1093,10 @@ private fun AssetsTab(
                                 AsyncImage(
                                     model = file, contentDescription = a.name, contentScale = ContentScale.Crop,
                                     modifier = Modifier.size(64.dp).clip(RoundedCornerShape(6.dp))
-                                        .clickable { viewer = "资产设定图：${a.name}" to a.image },
+                                        .clickable {
+                                            val typeName = if (a.type == "character") "角色" else if (a.type == "scene") "场景" else "道具"
+                                            viewer = (if (Enhancer.isEnhanced(a.image)) "${a.name} · 增强前后对比" else "${a.name} · ${typeName}资产") to a.image
+                                        },
                                 )
                             } else {
                                 Box(
@@ -1100,38 +1193,53 @@ private fun AssetsTab(
                     val list = eligible.toList()
                     if (list.isEmpty()) { onNotify("没有符合出图条件的资产"); return@TextButton }
                     batchLog.clear()
+                    batchTracker.start("gen", list.map { "资产「${it.name}」" })
                     runTask("批量生成资产图") { p ->
                         GenQueue.reset()
                         // 对齐 web：批量走 taskConcurrent 并发（默认 2），不是串行
                         kotlinx.coroutines.coroutineScope {
-                            GenQueue.beginBatch()
+                            GenQueue.beginBatch(list.size)
                             try {
                             val sem = kotlinx.coroutines.sync.Semaphore(maxOf(1, Store.data.settings.taskConcurrent))
                             var ok = 0
                             var cancelled = 0
                             val lock = Any()
-                            list.map { a ->
+                            list.mapIndexed { idx, a ->
                                 async {
                                     sem.acquire()
+                                    var started = false
                                     try {
                                         GenQueue.gate()
+                                        started = true
                                         generateAssetImage(a.id) { msg -> onProgress(msg) }
-                                        synchronized(lock) { ok++; val i = list.indexOf(a) + 1; batchLog.add(0, "资产「${a.name}」$i/${list.size} 成功") }
+                                        synchronized(lock) {
+                                            ok++
+                                            batchLog.add(0, "资产「${a.name}」${idx + 1}/${list.size} 成功")
+                                            batchTracker.mark("gen", idx, true, "完成")
+                                        }
                                     } catch (e: Exception) {
                                         synchronized(lock) {
                                             if (e.message == "已取消排队") cancelled++
-                                            else { val i = list.indexOf(a) + 1; batchLog.add(0, "资产「${a.name}」$i/${list.size} 失败：${e.message?.take(80)}") }
+                                            else {
+                                                val msg = e.message?.take(160) ?: "失败"
+                                                batchLog.add(0, "资产「${a.name}」${idx + 1}/${list.size} 失败：${msg.take(80)}")
+                                                batchTracker.mark("gen", idx, false, msg)
+                                            }
                                         }
                                     } finally {
+                                        if (started) GenQueue.taskFinished()
                                         sem.release()
                                     }
                                 }
                             }.forEach { it.await() }
                             if (cancelled > 0) batchLog.add(0, "已取消排队 $cancelled 项，成功 $ok/${list.size}")
                             else batchLog.add(0, "批量生成结束：成功 $ok/${list.size}")
+                            batchTracker.finish("gen")
                             // 对齐 web genAll：提示跳过数量与执行日志入口
                             onRefresh()
-                            onNotify("已提交 ${list.size} 个资产图生成任务，跳过 ${assets.size - list.size} 个（次要/未达引用门槛：场景≥5页、其他≥2页/生成中）；成功 $ok/${list.size}，失败结果可在执行日志查看")
+                            val skip = if (assets.size - list.size > 0)
+                                "，跳过 ${assets.size - list.size} 个（次要/未达引用门槛：场景≥5页、其他≥2页/生成中）" else ""
+                            onNotify("已提交 ${list.size} 个资产图生成任务$skip。成功/失败结果可在工具栏「执行日志」查看")
                             } finally { GenQueue.endBatch() }
                         }
                     }
@@ -1154,26 +1262,29 @@ private fun AssetsTab(
                     runTask("批量重新提取") { p ->
                         GenQueue.reset()
                         // 对齐 web reextract-batch：每资产独立任务，队列按 taskConcurrent 并发、限流退避
-                        kotlinx.coroutines.coroutineScope {
-                            GenQueue.beginBatch()
+                            kotlinx.coroutines.coroutineScope {
+                            GenQueue.beginBatch(list.size)
                             try {
                             val sem = kotlinx.coroutines.sync.Semaphore(maxOf(1, Store.data.settings.taskConcurrent))
                             var ok = 0
                             var cancelled = 0
                             val lock = Any()
-                            list.map { a ->
+                            list.mapIndexed { idx, a ->
                                 async {
                                     sem.acquire()
+                                    var started = false
                                     try {
                                         GenQueue.gate()
+                                        started = true
                                         reextractAsset(a.id) { msg -> onProgress(msg) }
-                                        synchronized(lock) { ok++; val i = list.indexOf(a) + 1; batchLog.add(0, "重提取「${a.name}」$i/${list.size} 成功") }
+                                        synchronized(lock) { ok++; batchLog.add(0, "重提取「${a.name}」${idx + 1}/${list.size} 成功") }
                                     } catch (e: Exception) {
                                         synchronized(lock) {
                                             if (e.message == "已取消排队") cancelled++
-                                            else { val i = list.indexOf(a) + 1; batchLog.add(0, "重提取「${a.name}」$i/${list.size} 失败：${e.message?.take(80)}") }
+                                            else { batchLog.add(0, "重提取「${a.name}」${idx + 1}/${list.size} 失败：${e.message?.take(80)}") }
                                         }
                                     } finally {
+                                        if (started) GenQueue.taskFinished()
                                         sem.release()
                                     }
                                 }
@@ -1265,6 +1376,7 @@ private fun AssetEditDialog(a: Asset, onSave: (Asset) -> Unit, onClose: () -> Un
 private fun StoryboardTab(
     context: Context,
     logs: MutableList<LogRow>,
+    batchTracker: BatchTracker,
     onRefresh: () -> Unit,
     onNotify: (String) -> Unit,
     onProgress: (String) -> Unit,
@@ -1348,7 +1460,7 @@ private fun StoryboardTab(
             }, enabled = pages.isNotEmpty()) { Text("批量超清增强") }
             OutlinedButton(onClick = { confirmExport = true }, enabled = doneCount > 0) { Text("导出到文件夹") }
         }
-        QueueControlBar(onNotify)
+        QueueControlBar(onRefresh, onNotify)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             TextButton(onClick = { confirmRegenDesc = true }, enabled = pages.isNotEmpty()) { Text("重生成描述词") }
             TextButton(onClick = { showDeleteRange = true }, enabled = pages.isNotEmpty()) { Text("删页区间") }
@@ -1487,13 +1599,18 @@ private fun StoryboardTab(
                         GenQueue.reset()
                         logs.clear()
                         val ids = todo.map { it.id }
+                        val indexOfId = ids.mapIndexed { i, id -> id to i }.toMap()
+                        batchTracker.start("gen", todo.mapIndexed { i, pg -> "第 ${pages.indexOf(pg) + 1} 页" })
                         generatePagesBatch(ids, concurrency, { onProgress(it) }) { id, ok, msg ->
                             val no = pages.indexOfFirst { it.id == id } + 1
                             logs.add(0, LogRow(System.currentTimeMillis(), "第 $no 页", ok, msg))
+                            indexOfId[id]?.let { batchTracker.mark("gen", it, ok, msg) }
                         }
                         val okCount = logs.count { it.ok }
+                        batchTracker.finish("gen")
                         logs.add(0, LogRow(System.currentTimeMillis(), "批量生图完成", true, "成功 $okCount / ${ids.size}"))
-                        onRefresh(); onNotify("批量生图完成：$okCount/${ids.size}")
+                        onRefresh()
+                        onNotify("已提交 ${ids.size}/${ids.size} 个生图任务，成功 $okCount。生成结果可在工具栏「执行日志」查看")
                     }
                 }) { Text("确定") }
             },
@@ -1638,12 +1755,18 @@ private fun StoryboardTab(
                     confirmEnhance = false
                     runTask("批量超清增强") { _ ->
                         logs.clear()
+                        batchTracker.start("enhance", listOf("批量增强（$todo 张图）"))
+                        var okCount = 0
                         Enhancer.enhanceAllPages({ onProgress(it) }) { id, ok, msg ->
                             val no = pages.indexOfFirst { it.id == id } + 1
+                            if (ok) okCount++
                             logs.add(0, LogRow(System.currentTimeMillis(), "增强第 $no 页", ok, msg))
                         }
-                        logs.add(0, LogRow(System.currentTimeMillis(), "批量增强完成", true, "成功 ${logs.count { it.ok }}"))
-                        onRefresh(); onNotify("批量增强完成")
+                        batchTracker.mark("enhance", 0, okCount == todo, "完成 $okCount/$todo")
+                        batchTracker.finish("enhance")
+                        logs.add(0, LogRow(System.currentTimeMillis(), "批量增强完成", true, "成功 $okCount/$todo"))
+                        onRefresh()
+                        onNotify("已提交批量增强任务（$todo 张）。结果可在工具栏「执行日志」查看")
                     }
                 }) { Text("确定") }
             },
@@ -2067,27 +2190,31 @@ internal fun ModelSelect(label: String, current: String, options: List<String>, 
     }
 }
 
-/** 生成队列控制条（对齐 web 任务队列的暂停/恢复/取消排队）：
+/** 生成队列控制条（对齐 web 侧栏队列盒：状态、等待/执行精确计数、暂停/恢复/取消排队/刷新）：
  *  暂停后排队中的任务不再启动，运行中的跑完为止；取消排队后未开始的任务全部跳过 */
 @Composable
-private fun QueueControlBar(onNotify: (String) -> Unit) {
+private fun QueueControlBar(onRefresh: () -> Unit, onNotify: (String) -> Unit) {
     var paused by remember { mutableStateOf(GenQueue.paused) }
     var cancelling by remember { mutableStateOf(false) }
+    var counts by remember { mutableStateOf(GenQueue.queued to GenQueue.running) }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            if (cancelling) "队列：正在取消排队" else if (paused) "队列：已暂停" else "队列：运行中",
-            fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Column {
+            Text(
+                if (cancelling) "AI 队列正在取消排队" else if (paused) "AI 队列已暂停" else "AI 队列运行中",
+                fontSize = 11.sp, fontWeight = FontWeight.Medium,
+            )
+            Text("等待 ${counts.first} · 执行 ${counts.second}", fontSize = 10.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         Spacer(Modifier.weight(1f))
         TextButton(onClick = {
             GenQueue.paused = true; paused = true
             onNotify("队列已暂停：排队任务等待，运行中的跑完为止")
-        }, enabled = !paused, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("暂停", fontSize = 12.sp) }
+        }, enabled = !paused, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("暂停", fontSize = 12.sp) }
         TextButton(onClick = {
             GenQueue.paused = false; paused = false
             onNotify("队列已恢复，继续排队任务")
-        }, enabled = paused, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("恢复", fontSize = 12.sp) }
+        }, enabled = paused, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("恢复", fontSize = 12.sp) }
         TextButton(onClick = {
             // 对齐 web /tasks/cancel-queued：无排队任务时立即反馈，不残留「正在取消排队」状态
             if (GenQueue.activeBatches == 0) {
@@ -2096,11 +2223,15 @@ private fun QueueControlBar(onNotify: (String) -> Unit) {
             }
             GenQueue.cancelRequested = true; cancelling = true
             onNotify("已请求取消排队：未开始的任务将跳过，运行中的跑完为止")
-        }, enabled = !cancelling, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("取消排队", fontSize = 12.sp) }
+        }, enabled = !cancelling, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("取消排队", fontSize = 12.sp) }
+        TextButton(onClick = onRefresh, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("刷新", fontSize = 12.sp) }
     }
-    // 批量结束时（新一轮批量会 reset）自动复位取消标记的显示状态
-    LaunchedEffect(cancelling) {
-        while (cancelling && GenQueue.cancelRequested) kotlinx.coroutines.delay(600)
-        if (!GenQueue.cancelRequested) cancelling = false
+    // 定时采样精确队列计数；批量结束时（新一轮批量会 reset）自动复位取消标记的显示状态
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(500)
+            counts = GenQueue.queued to GenQueue.running
+            if (!GenQueue.cancelRequested) cancelling = false
+        }
     }
 }

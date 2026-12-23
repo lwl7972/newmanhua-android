@@ -105,6 +105,18 @@ object Store {
                 if (cp.parseConcurrency == null) cp.parseConcurrency = bp.parseConcurrency
             }
         }
+        // 对齐 web migrate HOMEPAGE_PRESETS：按 baseUrl 幂等补齐官网（覆盖用户自建/从 web 导入的服务商）
+        val homepagePresets = listOf(
+            "api.agnes-ai.cn" to "https://api.agnes-ai.cn",
+            "yy.shagentai.com" to "https://yy.shagentai.com",
+            "api.lk888.ai" to "https://ocean.lk888.ai/home?menu=tupian",
+            "token.sensenova.cn" to "https://platform.sensenova.cn/console/keys",
+        )
+        for (p in cur.providers) {
+            if (p.homepage.isNullOrBlank()) {
+                p.homepage = homepagePresets.firstOrNull { p.baseUrl.contains(it.first) }?.second
+            }
+        }
         val builtinSysIds = builtin.styles.filter { it.category == "系统" }.map { it.id }.toSet()
         for (bs in builtin.styles) {
             val idx = cur.styles.indexOfFirst { it.id == bs.id }

@@ -244,18 +244,29 @@ object Enhancer {
             onProgress("全部图片已是增强版，无需处理")
             return@withContext
         }
-        var ok = 0
-        for ((idx, target) in targets.withIndex()) {
-            val (i, id) = target
-            onProgress("超清增强 ${idx + 1}/${targets.size}（第 ${i + 1} 页）")
-            try {
-                enhancePage(id, onProgress)
-                ok++
-                onResult(id, true, "完成")
-            } catch (e: Exception) {
-                onResult(id, false, e.message?.take(160) ?: "失败")
+        GenQueue.beginBatch(targets.size)
+        try {
+            var ok = 0
+            for ((idx, target) in targets.withIndex()) {
+                val (i, id) = target
+                onProgress("超清增强 ${idx + 1}/${targets.size}（第 ${i + 1} 页）")
+                var started = false
+                try {
+                    GenQueue.gate()
+                    started = true
+                    enhancePage(id, onProgress)
+                    ok++
+                    onResult(id, true, "完成")
+                } catch (e: Exception) {
+                    val msg = e.message ?: "失败"
+                    onResult(id, false, if (msg == "已取消排队") "已取消排队（未开始即跳过）" else msg.take(160))
+                } finally {
+                    if (started) GenQueue.taskFinished()
+                }
             }
+            onProgress("批量增强完成：$ok/${targets.size}")
+        } finally {
+            GenQueue.endBatch()
         }
-        onProgress("批量增强完成：$ok/${targets.size}")
     }
 }

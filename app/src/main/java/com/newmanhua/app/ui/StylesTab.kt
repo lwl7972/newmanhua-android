@@ -117,7 +117,7 @@ fun StylesTab(
             }
             Button(onClick = { startNew() }) { Text("新建") }
         }
-        Text("管理全部画风资源，启用的排在前面。内置 ${styles.count { it.category == "系统" }} 个系统画风，可启用/停用，但不可修改或删除。支持上传图片（最多 6 张，建议包含全身/中远景和近景特写等不同景别的截图）解析画风；参考图生成可在「模型设置」分别指定模型。",
+        Text("管理全部画风资源，启用的排在前面。内置 ${styles.count { it.category == "系统" }} 个系统画风，可启用/停用，但不可修改或删除。支持上传图片（最多 6 张，建议包含全身/中远景和近景特写等不同景别的截图）解析画风；参考图生成可在「模型设置」分别指定模型，生成在后台队列执行；画风必须有画风要求才能生成。",
             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp, bottom = 4.dp))
         // 对齐 web StylesPage「生图模型（留空 = 使用模型设置中的默认生图模型）」
@@ -214,12 +214,16 @@ fun StylesTab(
                                 TextButton(onClick = { confirmClearRef = s }) { Text("清空参考图") }
                             }
                             TextButton(onClick = {
+                                if (s.prompt.isBlank()) {
+                                    onNotify("该画风还没有描述提示词，请先编辑")
+                                    return@TextButton
+                                }
                                 runTask("生成画风参考图") { p ->
                                     refBusy = s.id
                                     refError = null
                                     try {
                                         generateStyleRef(s.id, onProgress)
-                                        onRefresh(); onNotify("参考图已生成")
+                                        onRefresh(); onNotify("画风参考图已生成")
                                     } catch (e: Exception) {
                                         refError = s.id to (e.message?.take(120) ?: "未知错误")
                                         throw e
