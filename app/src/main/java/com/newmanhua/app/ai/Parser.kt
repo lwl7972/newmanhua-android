@@ -273,6 +273,8 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         val assetIds = (characters + scenes).map { it.id }.toSet()
         val badRefs = pages.sumOf { pg -> pg.panels.sumOf { pn -> pn.characters.count { it !in assetIds } } }
         append("非法角色引用：$badRefs\n缺描述词页：${pages.count { it.description.isNullOrBlank() }}\n")
+        // 引用统计行（对齐 web）：引用多的资产值得先生成资产图；0 引用是解析提了但分镜没用的，可跳过生图
+        for (l in assetStatLinesOf(characters, scenes, pages)) append("$l\n")
         append(if (badRefs == 0) "结论：稳定性全绿，可进入生图验证" else "结论：存在异常项，建议处理后再生图")
     }
 

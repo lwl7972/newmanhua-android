@@ -208,6 +208,8 @@ object Store {
                 !rm
             }
             pages.clear(); pages.addAll(kept)
+            // 引用数变了：重算报告里的角色/场景引用统计，保持与当前分镜一致（对齐 web refreshAssetReportLines）
+            d.activeProject()?.data?.refreshAssetStatLines()
             ImageRepo.deleteAll(ImageRepo.withOriginals(victims))
         }
         return deleted

@@ -203,17 +203,22 @@ private fun formatOneSentencePerLine(text: String): String {
     return out.joinToString("\n")
 }
 
-/** 建议 8 个四字书名（对齐 web /projects/suggest-names） */
+/** 建议 8 个四字书名（对齐 web /projects/suggest-names）：排除当前项目后的已有名进禁止列表；
+ *  只有一个项目时改为「现名：xxx（不要与现名相同）」提示 */
 suspend fun suggestNames(): List<String> = withContext(Dispatchers.IO) {
     val d = Store.data
+    val project = d.activeProject() ?: throw IllegalStateException("没有活动项目")
     val (provider, model) = resolveModel(d.settings.chatModel, "chat")
-    val taken = d.projects.map { it.name }.toSet()
-    val takenNote = if (taken.isNotEmpty()) "禁止与以下已有名字重复：${taken.joinToString("、")}。" else ""
+    // 已占用的项目名（排除当前项目），AI 返回后代码兜底过滤，保证不撞名
+    val taken = d.projects.filter { it.id != project.id }.map { it.name }.toMutableSet()
+    taken.add(project.name)
+    val takenNote = if (taken.size > 1) "禁止与以下已有名字重复：${taken.joinToString("、")}。"
+        else "现名：${project.name}（不要与现名相同）。"
     val prompt = "起 8 个「四个字」的书名：不必与作品内容相关；必须简单易记、朗朗上口、无生僻字；同时要不易与其他作品重名——用常见字组合出少见、独特但自然的搭配，避开「无敌/至尊/战神/修罗/霸总/重生/逆袭」等烂大街高频词和套路化组合。$takenNote" +
         "\n\n只输出 JSON 数组，格式如 [\"名字一\",\"名字二\"]，不要任何解释。"
     val raw = chat(provider, model, listOf(
         msg("system", "你是网文书名起名专家。"), msg("user", prompt),
-    ), minOf(provider.maxTokens ?: d.settings.maxTokens, 1024), temperature = 0.8)
+    ), minOf(provider.maxTokens ?: d.settings.maxTokens, 1024))
     val m = Regex("\\[[\\s\\S]*\\]").find(raw) ?: throw IllegalStateException("模型未返回有效名称")
     val arr = Prompts.extractJson("{\"r\":${m.value}}")["r"] as? JsonArray ?: throw IllegalStateException("模型未返回有效名称")
     val seen = mutableSetOf<String>()

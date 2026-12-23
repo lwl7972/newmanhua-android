@@ -189,6 +189,47 @@ data class StoreData(
     }
 }
 
+/** 资产引用统计行（对齐 web assetStatLines）：角色/场景各被多少页引用（降序）+ 0 引用名单。
+ *  角色按分镜面板 characters 资产 id 计页数；场景按面板 scene 名计页数；同页多格只算 1 页 */
+fun assetStatLinesOf(characters: List<Asset>, scenes: List<Asset>, pages: List<Page>): List<String> {
+    val lines = mutableListOf<String>()
+    val chUse = HashMap<String, Int>()
+    for (pg in pages) {
+        val ids = pg.panels.flatMap { it.characters }.filter { it.isNotBlank() }.toSet()
+        for (id in ids) chUse[id] = (chUse[id] ?: 0) + 1
+    }
+    val chRank = characters.map { it.name to (chUse[it.id] ?: 0) }.sortedByDescending { it.second }
+    if (chRank.isNotEmpty()) {
+        lines.add("角色引用（页数，降序）：${chRank.joinToString("、") { "${it.first}×${it.second}" }}")
+        val zero = chRank.filter { it.second == 0 }
+        if (zero.isNotEmpty()) lines.add("0 引用角色（可跳过生图）：${zero.joinToString("、") { it.first }}")
+    }
+    val scUse = HashMap<String, Int>()
+    for (pg in pages) {
+        val cnames = pg.panels.map { it.scene.trim() }.filter { it.isNotBlank() }.toSet()
+        for (k in cnames) scUse[k] = (scUse[k] ?: 0) + 1
+    }
+    val scRank = scenes.map { it.name to (scUse[it.name] ?: 0) }.sortedByDescending { it.second }
+    if (scRank.isNotEmpty()) {
+        lines.add("场景引用（页数，降序）：${scRank.joinToString("、") { "${it.first}×${it.second}" }}")
+        val zero = scRank.filter { it.second == 0 }
+        if (zero.isNotEmpty()) lines.add("0 引用场景（可跳过生图）：${zero.joinToString("、") { it.first }}")
+    }
+    return lines
+}
+
+/** 重写项目报告里的引用统计行（删页后引用数变化时调用，对齐 web refreshAssetReportLines）；其余行原样保留 */
+fun ProjectData.refreshAssetStatLines() {
+    val stat = assetStatLinesOf(characters, scenes, pages)
+    val rest = report.orEmpty().split("\n").filter { l ->
+        !l.startsWith("角色引用") && !l.startsWith("0 引用角色") &&
+            !l.startsWith("场景引用") && !l.startsWith("0 引用场景")
+    }
+    val idx = rest.indexOfFirst { it.startsWith("结论：") }
+    val merged = if (idx >= 0) rest.toMutableList().also { it.addAll(idx, stat) } else rest + stat
+    report = merged.joinToString("\n")
+}
+
 @Serializable
 data class BatchLogEntry(
     var time: Long = 0,
