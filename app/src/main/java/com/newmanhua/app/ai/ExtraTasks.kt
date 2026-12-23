@@ -234,26 +234,37 @@ suspend fun reextractAsset(assetId: String, onProgress: (String) -> Unit): Strin
     val (provider, chatModel) = resolveModel(settings.chatModel, "chat")
     val isChar = asset.type == "character"
     val typeLabel = if (isChar) "角色" else if (asset.type == "scene") "场景" else "道具"
-    val numbered = formatOneSentencePerLine(novel).lines().mapIndexed { i, s -> "${i + 1}|${s}" }.joinToString("\n")
+    val sentences = formatOneSentencePerLine(novel)
+    val numbered = sentences.lines().mapIndexed { i, s -> "${i + 1}|${s}" }.joinToString("\n")
+    // 提取范围提示（对齐 web pageRangeNoteOf）：只提取会画成分镜的前 100 页范围内的描写
+    val mp = maxOf(1, settings.maxPanels)
+    val upper = minOf(sentences.lines().size, 100 * mp)
+    val rangeNote = if (sentences.lines().size <= upper) "" else
+        "\n\n【资产提取范围·最高优先级】输入文本每行开头的数字是句子编号。分页规则：每格对应 1 句、每页 1~$mp 格，前 100 页最远覆盖到前 $upper 句。只提取在这前 $upper 句范围内出现过的${typeLabel}描写：范围内出现的（哪怕只出现一两次）都要提取；第 $upper 句之后才出现的描写一律不要提取——那之后的剧情不会生成分镜，不会被绘制。"
     val system = buildString {
-        append("你是漫画资产设定师。用户对下面这个${typeLabel}资产「${asset.name}」当前的设定描述不满意，请你通读小说原文，找出与该资产相关的全部描写片段，重新提取并改写设定描述。")
-        append("统一画风：$styleText。")
+        append("你是漫画资产设定师。用户对下面这个${typeLabel}资产「${asset.name}」当前的设定描述不满意，请你通读小说原文，找出与该资产相关的全部描写片段（${if (isChar) "外貌、服装、气质、动作习惯、他人的评价与反应" else "位置、陈设、外形、材质、出现的场合与相关情节"}），重新提取并改写设定描述。统一画风：$styleText。")
         if (d.bannedWords.isNotEmpty()) append("违禁词：${d.bannedWords.joinToString("、")}。描述中禁止出现这些词，用其他说法替代。")
-        append("\n【要求】\n- 忠实于原文描写，允许依据原文合理推断补全视觉细节，但不得编造原文没有的人名、物品或情节。\n")
-        append("- 所有输出一律简体中文（专有名词除外）。\n")
+        append(rangeNote)
+        append("\n\n【要求】\n- 忠实于原文描写，允许依据原文合理推断补全视觉细节，但不得编造原文没有的人名、物品或情节。服装/场景/道具细节忠实于原文语境。\n")
+        append("- 所有输出一律简体中文（专有名词除外），描述会直接用于中文提示词生成图片。\n")
         if (isChar) {
-            append("- anchor（外貌锚点）：性别、年龄段、发型发色、脸型瞳色、体型、全身服装配饰，40 字以上；必须以年龄开头。服装必须按层次写具体：上装/下装/鞋袜/头饰佩饰各自的款式+颜色+材质，禁止「古装/便服」这类模糊词。\n")
-            append("- brief（设定简介）：两三句概括身份、经历与性格印象。\n")
+            append("- anchor（外貌锚点）：性别、年龄段、发型发色、脸型瞳色、体型、全身服装配饰，40 字以上；必须以年龄开头（如「十二岁少女，…」；原文无年龄则按原文线索写「少年，约 X 岁」或「成年，约 X 岁」）。服装必须按层次写具体：上装/下装/鞋袜/头饰佩饰各自的款式+颜色+材质（如「月白交领短袄绣银线纹、藏青阔腿裤、黑布靴、银蝴蝶簪」），禁止「古装/便服」这类模糊词。身高体型必须符合该年龄的自然特征（孩童娇小、少年挺拔、成年高挑），若该人物存在多个年龄阶段造型，优先用相对身形描述（如「身形约到成人腰部」）避免与其他造型矛盾。\n")
+            append("- brief（设定简介）：两三句概括该角色在小说中的身份、经历与性格印象。\n")
             append("- prompt（出图提示词）：在 anchor 基础上补一句适合直接画图的完整外貌描述，60 字以内。\n")
         } else {
             append("- prompt（视觉描述）：陈设/外形/材质/光线等画面要点，30 字以内。\n")
             append("- anchor（整体锚点）：一句话定位该${typeLabel}的整体样貌与关键特征。\n")
             append("- brief（设定简介）：一两句说明它在小说中的作用与出处。\n")
         }
-        append("- 禁止改名，禁止输出其他资产。\n【输出格式】只输出一个 JSON 对象：{ \"anchor\": \"\", \"brief\": \"\", \"prompt\": \"\" }")
+        append("- 只更新这个资产的描述，禁止改名，禁止输出其他资产。\n")
+        append("【输出格式】只输出一个 JSON 对象，不要解释或 markdown 代码块：{ \"anchor\": \"\", \"brief\": \"\", \"prompt\": \"\" }")
     }
-    val user = "【资产】${asset.name}（${typeLabel}）\n【当前描述（仅供对照，不要照抄）】\n" +
-        "外貌锚点：${asset.anchor}\n出图提示词：${asset.prompt}\n设定简介：${asset.brief.orEmpty()}\n\n【小说原文（带句号）】\n${numbered.take(30000)}"
+    val user = "【资产】${asset.name}（${typeLabel}${if (asset.importance == "minor") "，次要资产" else "，主要资产"}）\n" +
+        "【当前描述（用户不满意，仅供对照，不要照抄）】\n" +
+        (if (asset.anchor.isNotBlank()) "外貌锚点：${asset.anchor}\n" else "") +
+        (if (asset.prompt.isNotBlank()) "出图提示词：${asset.prompt}\n" else "") +
+        (if (!asset.brief.isNullOrBlank()) "设定简介：${asset.brief}\n" else "") +
+        "\n【小说原文】\n${numbered.take(30000)}"
     val obj = retryRateLimit(4, onProgress, retryNonRateLimit = true) {
         onProgress("重新提取「${asset.name}」设定")
         val raw = chat(provider, chatModel, listOf(msg("system", system), msg("user", user)),

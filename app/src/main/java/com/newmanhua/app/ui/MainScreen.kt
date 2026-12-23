@@ -529,12 +529,25 @@ private fun AssetsTab(
     val scope = rememberCoroutineScope()
     val data = Store.activeProject()?.data
     val assets = (data?.characters.orEmpty() + data?.scenes.orEmpty() + data?.props.orEmpty())
+    val pages = data?.pages.orEmpty()
     val done = assets.count { !it.image.isNullOrBlank() }
     var confirmBatch by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Asset?>(null) }
     var viewer by remember { mutableStateOf<Pair<String, String?>?>(null) }
     var pendingUpload by remember { mutableStateOf<Pair<String, String>?>(null) }
     val batchLog = remember { mutableStateListOf<String>() }
+
+    // 出图门槛（对齐 web assetImageGuard）：场景需被 ≥5 页引用、其他资产 ≥2 页；未达门槛不出资产图，
+    // 分镜图由文字描述兜底。返回 null 表示可生成，否则为拒绝原因。
+    fun assetGuard(a: Asset): String? {
+        val refs = pages.count { pg -> pg.panels.any { pn ->
+            if (a.type == "scene") pn.scene.trim() == a.name
+            else pn.characters.contains(a.id) || pn.props.contains(a.id)
+        } }
+        val minRefs = if (a.type == "scene") 5 else 2
+        return if (refs < minRefs) "仅被 $refs 页引用（低于场景≥5页/其他≥2页的出图门槛），分镜图会用文字描述兜底" else null
+    }
+    val eligible = assets.filter { assetGuard(it) == null }
 
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val target = pendingUpload ?: return@rememberLauncherForActivityResult
@@ -605,6 +618,8 @@ private fun AssetsTab(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             TextButton(onClick = {
+                                val guard = assetGuard(a)
+                                if (guard != null) { onNotify("「${a.name}」不生成资产图：$guard"); return@TextButton }
                                 runTask("生成资产 ${a.name}") { p ->
                                     generateAssetImage(a.id) { onProgress(it) }
                                     onRefresh(); onNotify("资产「${a.name}」完成")
@@ -645,25 +660,28 @@ private fun AssetsTab(
         AlertDialog(
             onDismissRequest = { confirmBatch = false },
             title = { Text("批量生成资产图") },
-            text = { Text("将为 ${assets.size} 个资产生成图片，已有图片会先删除旧图再重新生成，共 ${assets.size} 张。确定继续吗？") },
+            text = { Text("符合出图条件的资产 ${eligible.size} 个（场景≥5页引用、其他≥2页，与 web 端门槛一致），未达门槛的 ${assets.size - eligible.size} 个将跳过（分镜图用文字兜底）。已有图片会先删除旧图再重新生成。确定继续吗？") },
             confirmButton = {
-                confirmBatch = false
-                batchLog.clear()
-                runTask("批量生成资产图") { p ->
-                    val list = assets.map { it.id }
-                    var ok = 0
-                    for ((i, id) in list.withIndex()) {
-                        try {
-                            generateAssetImage(id) { onProgress("[${i + 1}/${list.size}] $it") }
-                            ok++
-                            batchLog.add(0, "资产 ${i + 1}/${list.size} 成功")
-                        } catch (e: Exception) {
-                            batchLog.add(0, "资产 ${i + 1}/${list.size} 失败：${e.message?.take(80)}")
+                TextButton(onClick = {
+                    confirmBatch = false
+                    val list = eligible.toList()
+                    if (list.isEmpty()) { onNotify("没有符合出图条件的资产"); return@TextButton }
+                    batchLog.clear()
+                    runTask("批量生成资产图") { p ->
+                        var ok = 0
+                        for ((i, a) in list.withIndex()) {
+                            try {
+                                generateAssetImage(a.id) { onProgress("[${i + 1}/${list.size}] $it") }
+                                ok++
+                                batchLog.add(0, "资产「${a.name}」${i + 1}/${list.size} 成功")
+                            } catch (e: Exception) {
+                                batchLog.add(0, "资产「${a.name}」${i + 1}/${list.size} 失败：${e.message?.take(80)}")
+                            }
                         }
+                        batchLog.add(0, "批量生成结束：成功 $ok/${list.size}")
+                        onRefresh(); onNotify("资产图批量生成结束：$ok/${list.size}")
                     }
-                    batchLog.add(0, "批量生成结束：成功 $ok/${list.size}")
-                    onRefresh(); onNotify("资产图批量生成结束：$ok/${list.size}")
-                }
+                }) { Text("确定") }
             },
             dismissButton = { TextButton(onClick = { confirmBatch = false }) { Text("取消") } },
         )
@@ -676,6 +694,7 @@ private fun AssetsTab(
                         (dd.characters + dd.scenes + dd.props).find { it.id == saved.id }?.let { cur ->
                             cur.name = saved.name; cur.anchor = saved.anchor
                             cur.brief = saved.brief; cur.prompt = saved.prompt
+                            cur.refAssetIds = saved.refAssetIds
                         }
                     }
                 }
@@ -693,6 +712,11 @@ private fun AssetEditDialog(a: Asset, onSave: (Asset) -> Unit, onClose: () -> Un
     var anchor by remember { mutableStateOf(a.anchor) }
     var brief by remember { mutableStateOf(a.brief.orEmpty()) }
     var prompt by remember { mutableStateOf(a.prompt) }
+    var refIds by remember { mutableStateOf(a.refAssetIds?.toList() ?: emptyList()) }
+    val others = Store.data.activeProject()?.data
+        ?.let { it.characters + it.scenes + it.props }
+        ?.filter { it.id != a.id }
+        .orEmpty()
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("编辑资产：${a.name}") },
@@ -702,9 +726,33 @@ private fun AssetEditDialog(a: Asset, onSave: (Asset) -> Unit, onClose: () -> Un
                 OutlinedTextField(value = anchor, onValueChange = { anchor = it }, label = { Text("外貌/整体锚点") }, modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 220.dp))
                 OutlinedTextField(value = brief, onValueChange = { brief = it }, label = { Text("设定简介") }, modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp, max = 140.dp))
                 OutlinedTextField(value = prompt, onValueChange = { prompt = it }, label = { Text("出图提示词") }, modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp, max = 140.dp))
+                Text("形象参考资产（生成时附其当前图作参考，与 web 端一致）", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 150.dp)) {
+                    items(others, key = { it.id }) { o ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = o.id in refIds,
+                                onCheckedChange = { c ->
+                                    refIds = if (c) refIds + o.id else refIds - o.id
+                                },
+                            )
+                            Text(
+                                "${o.name}（${if (o.type == "character") "角色" else if (o.type == "scene") "场景" else "道具"}${if (o.image.isNullOrBlank()) "·无图" else "·有图"}）",
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                }
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(a.copy(name = name.trim(), anchor = anchor.trim(), brief = brief.trim(), prompt = prompt.trim())) }) { Text("保存") } },
+        confirmButton = {
+            TextButton(onClick = {
+                onSave(a.copy(
+                    name = name.trim(), anchor = anchor.trim(), brief = brief.trim(), prompt = prompt.trim(),
+                    refAssetIds = refIds.toMutableList(),
+                ))
+            }) { Text("保存") }
+        },
         dismissButton = { TextButton(onClick = onClose) { Text("取消") } },
     )
 }

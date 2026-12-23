@@ -47,6 +47,8 @@ data class Asset(
     var brief: String? = null,
     var image: String? = null,
     var refImage: String? = null,
+    /** 形象参考资产：生成资产图时把这些资产的当前图一并作为参考图传入（对齐 web refAssetIds） */
+    var refAssetIds: MutableList<String>? = null,
     var status: String = "idle",
     var error: String? = null,
 )

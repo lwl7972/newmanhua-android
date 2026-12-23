@@ -78,12 +78,8 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         return chunks
     }
 
-    val chunkChars = provider.parseChunkChars ?: 2400
-    val chunks = s2cChunkLines(
-        novel.split(Regex("\r?\n")),
-        softChars = chunkChars,
-        hardChars = maxOf(chunkChars + 1200, 3600),
-    )
+    // 分块参数与 web 一致：固定 2400 字 / 48 行软切、3600 字 / 72 行硬切（不用 provider 自定义值）
+    val chunks = s2cChunkLines(novel.split(Regex("\r?\n")))
     onProgress("S2C 分块解析（共 ${chunks.size} 块）")
     val roles = LinkedHashMap<String, Pair<String, String>>() // name -> occupation to information
     val envs = LinkedHashMap<String, String>()
@@ -153,6 +149,9 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         if (shots[i].third != shots[i + 1].third) continue
         while (shotLines[i].isNotEmpty() && openCount(shotLines[i].last()) > 0 && shotLines[i + 1].isNotEmpty()) {
             shotLines[i].add(shotLines[i + 1].removeAt(0))
+            // 对齐 web：续行并回时把续行角色并入前条（去重），保持画面角色完整
+            val merged = (shots[i].second + shots[i + 1].second).distinct()
+            shots[i] = Triple(shots[i].first, merged, shots[i].third)
             healed++
         }
     }
@@ -193,7 +192,13 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         }
         val ctxStart = maxOf(0, b - FJC_CONTEXT)
         val context = (ctxStart until b).map { i -> (i + 1) to descs[i] }.filter { it.second.isNotBlank() }
-        val msgs = Prompts.buildFjcMessages(batch, context, settings.dialogueStyle, settings.layoutStyle, styleText)
+        // 对齐 web：对话风格/版式用项目级配置，项目未设置时回退全局设置
+        val msgs = Prompts.buildFjcMessages(
+            batch, context,
+            project.data?.dialogueStyle?.takeIf { it.isNotBlank() } ?: settings.dialogueStyle,
+            project.data?.layoutStyle?.takeIf { it.isNotBlank() } ?: settings.layoutStyle,
+            styleText,
+        )
         val got = retryRateLimit(4, onProgress, retryNonRateLimit = true) {
             onProgress("生成分镜描述词 ${b + 1}-$end/${shots.size}")
             val raw = chat(provider, chatModel, msgs, provider.maxTokens ?: settings.maxTokens, temperature = 0.0)
@@ -231,6 +236,18 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
             anchor = envs[name].orEmpty(), prompt = envs[name].orEmpty(),
         )
     }.toMutableList()
+    // 旧资产图迁移（对齐 web mkAsset）：同 id 优先、同 name 兜底，重复解析不丢已有图与参考
+    val prevAssets = project.data?.let { it.characters + it.scenes + it.props } ?: emptyList()
+    if (prevAssets.isNotEmpty()) {
+        val prevById = prevAssets.associateBy { it.id }
+        val prevByName = prevAssets.associateBy { it.name }
+        for (a in characters + scenes) {
+            val prev = prevById[a.id] ?: prevByName[a.name] ?: continue
+            if (!prev.image.isNullOrBlank()) { a.image = prev.image; a.status = "done" }
+            if (!prev.refImage.isNullOrBlank()) a.refImage = prev.refImage
+            if (prev.refAssetIds != null) a.refAssetIds = prev.refAssetIds!!.toMutableList()
+        }
+    }
     val name2id = (characters + scenes).associate { it.name to it.id }
 
     val pages = shots.mapIndexed { i, s ->
@@ -294,6 +311,16 @@ suspend fun generateAssetImage(assetId: String, onProgress: (String) -> Unit): S
     val maxRefs = caps?.maxRefs ?: 4
     val refs = mutableListOf<String>()
     asset.refImage?.let { ImageRepo.dataUri(it) }?.let { refs.add(it) }
+    // 形象参考资产（对齐 web refAssetIds）：把这些资产的当前图一并作为参考传入
+    if (refs.size < maxRefs && !asset.refAssetIds.isNullOrEmpty()) {
+        val all = d.activeProject()?.data?.let { dd -> dd.characters + dd.scenes + dd.props } ?: emptyList()
+        for (rid in asset.refAssetIds!!) {
+            if (refs.size >= maxRefs) break
+            val ra = all.find { it.id == rid } ?: continue
+            val uri = ra.image?.let { ImageRepo.dataUri(it) } ?: continue
+            refs.add(uri)
+        }
+    }
     val prompt = Prompts.buildAssetPrompt(asset, styleText, sheet) +
         (if (refs.isNotEmpty()) "\n（附参考图：仅用于保持人物长相与形象的一致性，脸型五官以参考图为准；服装、画风与构图仍严格按上面的描述执行）" else "")
 
@@ -333,6 +360,11 @@ suspend fun generatePageImage(pageId: String, onProgress: (String) -> Unit): Str
     val pageChars = data.pages[pageIdx].panels.flatMap { it.characters }.mapNotNull { charMap[it] }.distinctBy { it.id }
     val pageScenes = data.pages[pageIdx].panels.map { it.scene }.filter { it.isNotBlank() }
         .mapNotNull { name -> data.scenes.find { it.name == name } }.distinctBy { it.id }
+    // 对齐 web：缺图主要资产不阻断生成，用文字兜底并给出进度提示
+    val missing = (pageChars + pageScenes).filter { it.image.isNullOrBlank() }
+    if (missing.isNotEmpty()) {
+        onProgress("部分资产未出图，本次用文字描述兜底：${missing.joinToString("、") { it.name }}；建议出图后重生成恢复参考图一致性")
+    }
     val refs = mutableListOf<String>()
     val refIds = mutableListOf<String>()
     for (a in (pageChars + pageScenes)) {

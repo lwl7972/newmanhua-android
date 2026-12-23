@@ -11,7 +11,7 @@ import kotlin.math.min
 
 /**
  * 纯本地超清增强（不调用 AI）：
- * - 双三次近似放大（默认 ×2，2K → 超清档）
+ * - Lanczos3 分离核放大（默认 ×2，2K → 超清档），对齐 web sharp lanczos3 画质
  * - 反遮罩锐化（USM）：平坦区域低增益不引噪，边缘高增益收敛线稿与文字笔画
  * - 增强版另存为 <原名>_hd.jpg，原图保留，供左右对比；失败不碰原文件
  */
@@ -19,24 +19,112 @@ object Enhancer {
     fun isEnhanced(ref: String?): Boolean = ImageRepo.isEnhanced(ref)
     fun originalOf(ref: String?): String? = ImageRepo.originalOf(ref)
 
+    private fun lanczos3(x: Float): Float {
+        val ax = kotlin.math.abs(x)
+        if (ax < 1e-8f) return 1f
+        if (ax >= 3f) return 0f
+        val px = Math.PI.toFloat() * ax
+        val p3 = px / 3f
+        return (kotlin.math.sin(px) / px) * (kotlin.math.sin(p3) / p3)
+    }
+
+    private class Contrib(val start: Int, val weights: FloatArray)
+
+    /** 预计算每个输出像素的输入采样窗口与归一化权重（Lanczos3，放大时 support=3） */
+    private fun buildContribs(srcLen: Int, dstLen: Int): List<Contrib> {
+        val inv = srcLen.toDouble() / dstLen
+        val out = ArrayList<Contrib>(dstLen)
+        for (i in 0 until dstLen) {
+            val center = (i + 0.5) * inv - 0.5
+            val start = max(0, Math.ceil(center - 3.0).toInt())
+            val end = min(srcLen - 1, Math.floor(center + 3.0).toInt())
+            val n = end - start + 1
+            if (n <= 0) { out.add(Contrib(0, floatArrayOf(1f))); continue }
+            val ws = FloatArray(n)
+            var sum = 0.0
+            for (j in 0 until n) {
+                val w = lanczos3(((start + j) - center).toFloat()).toDouble()
+                ws[j] = w.toFloat(); sum += w
+            }
+            if (sum > 0) for (j in 0 until n) ws[j] = (ws[j] / sum).toFloat()
+            out.add(Contrib(start, ws))
+        }
+        return out
+    }
+
+    /** Lanczos3 分离核缩放（整数放大倍数），两遍：横向 → 纵向 */
+    private fun resampleLanczos3(src: android.graphics.Bitmap, factor: Int): android.graphics.Bitmap {
+        val sw = src.width; val sh = src.height
+        val dw = sw * factor; val dh = sh * factor
+        val hContribs = buildContribs(sw, dw)
+        val vContribs = buildContribs(sh, dh)
+        // 横向：每行 sw 像素 → dw 像素，写入中间缓冲
+        val mid = IntArray(dw * sh)
+        val row = IntArray(sw)
+        for (y in 0 until sh) {
+            src.getPixels(row, 0, sw, 0, y, sw, 1)
+            val base = y * dw
+            for (x in 0 until dw) {
+                val c = hContribs[x]
+                var a0 = 0f; var a1 = 0f; var a2 = 0f; var a3 = 0f
+                for (j in c.weights.indices) {
+                    val p = row[c.start + j]
+                    val w = c.weights[j]
+                    a0 += ((p ushr 16) and 0xff) * w
+                    a1 += ((p ushr 8) and 0xff) * w
+                    a2 += (p and 0xff) * w
+                    a3 += ((p ushr 24) and 0xff) * w
+                }
+                mid[base + x] = (clamp255(a3).toInt() shl 24) or (clamp255(a0).toInt() shl 16) or
+                    (clamp255(a1).toInt() shl 8) or clamp255(a2).toInt()
+            }
+        }
+        // 纵向：mid 每列 sh 像素 → dh 像素
+        val out = android.graphics.Bitmap.createBitmap(dw, dh, android.graphics.Bitmap.Config.ARGB_8888)
+        val line = IntArray(dw)
+        for (y in 0 until dh) {
+            val c = vContribs[y]
+            for (x in 0 until dw) {
+                var a0 = 0f; var a1 = 0f; var a2 = 0f; var a3 = 0f
+                for (j in c.weights.indices) {
+                    val p = mid[(c.start + j) * dw + x]
+                    val w = c.weights[j]
+                    a0 += ((p ushr 16) and 0xff) * w
+                    a1 += ((p ushr 8) and 0xff) * w
+                    a2 += (p and 0xff) * w
+                    a3 += ((p ushr 24) and 0xff) * w
+                }
+                line[x] = (clamp255(a3).toInt() shl 24) or (clamp255(a0).toInt() shl 16) or
+                    (clamp255(a1).toInt() shl 8) or clamp255(a2).toInt()
+            }
+            out.setPixels(line, 0, dw, 0, y, dw, 1)
+        }
+        return out
+    }
+
+    private fun clamp255(v: Float): Int = when {
+        v < 0f -> 0
+        v > 255f -> 255
+        else -> (v + 0.5f).toInt()
+    }
+
     /** 增强图片引用，返回新的 _hd 引用；已是增强版则直接返回原引用 */
     suspend fun enhanceRef(ref: String, scale: Int = 2): String = withContext(Dispatchers.IO) {
         if (isEnhanced(ref)) return@withContext ref
         val file = ImageRepo.abs(ref) ?: throw IllegalStateException("图片文件不存在：$ref")
         val src = android.graphics.BitmapFactory.decodeFile(file.absolutePath)
             ?: throw IllegalStateException("图片解码失败：$ref")
-        var scaled: android.graphics.Bitmap? = null
-        var dst: android.graphics.Bitmap? = null
+        var result: android.graphics.Bitmap? = null
         try {
             var factor = max(1, min(4, scale))
             // 控制峰值内存：总像素不超过 2400 万
             while (factor > 1 && src.width.toLong() * factor * src.height.toLong() * factor > 24_000_000L) factor--
-            val w = src.width * factor
-            val h = src.height * factor
-            scaled = if (factor == 1) src else android.graphics.Bitmap.createScaledBitmap(src, w, h, true)
-            dst = unsharpMask(scaled, strength = 1.35f, threshold = 2)
+            val scaled = if (factor == 1) src else resampleLanczos3(src, factor)
+            val sharpened = unsharpMask(scaled, strength = 1.35f, threshold = 2)
+            if (scaled !== src) scaled.recycle()
+            result = sharpened
             val out = ByteArrayOutputStream()
-            if (!dst.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)) {
+            if (!sharpened.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)) {
                 throw IllegalStateException("增强图编码失败")
             }
             val dir = file.parentFile ?: throw IllegalStateException("图片目录无效")
@@ -52,8 +140,7 @@ object Enhancer {
                 .replace(File.separatorChar, '/')
             "/files/$rel"
         } finally {
-            if (scaled != src) scaled?.recycle()
-            dst?.recycle()
+            if (result != null && result !== src) result.recycle()
             src.recycle()
         }
     }
