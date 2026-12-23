@@ -265,6 +265,50 @@ private fun LogDialog(logs: List<LogRow>, onClose: () -> Unit) {
     )
 }
 
+/** 桌面端内置提示词模板（逐字对齐 web App.tsx DESKTOP_PROMPTS；仅供展示与复制，实际生词/生图由代码自动组装） */
+private val DESKTOP_PROMPT_TEMPLATES = listOf(
+    "分镜描述词 · 简洁旁白版" to "分镜" to
+        "生成专业的多镜头结构。台词使用气泡样式标注，只显示纯中文台词内容部分；旁白或画外音使用方框样式标注，只显示纯中文旁白内容部分。气泡内中文字号统一偏大，约占气泡高度六成，全部气泡字号一致。无旁白 / 无对白 / 无拟声 / 无弹幕。画风与中文标注规则出图。",
+    "分镜描述词 · 花纹旁白版" to "分镜" to
+        "动态镜头的多镜头多格，韩系商业条漫画风。按「### 布局总览」排布画格（2048 | 均衡布局 | / 1920 | 纵向排版 |）。台词气泡 + 花纹旁白方框标注，仅显示纯中文内容。画风贯穿全图保持统一不混杂。",
+    "角色设定图" to "素材" to
+        "韩系平涂漫画风格，干净利落的线稿，柔雾柔光，低饱和柔和配色。同一角色多视图分栏布局（正面 / 侧面 / 背面），以 [\$1] 为整体艺术风格进行绘制，角色设定保持一致。",
+    "画风融合规则" to "画风" to
+        "若「{画风要求}」有填写，则在韩系平涂基础上融合该要求；为空则使用本文固定韩系平涂画风（干净线稿 + 柔雾柔光 + 低饱和柔和配色），画风统一不混杂。",
+)
+
+@Composable
+private fun PromptLibraryDialog(context: Context, onClose: () -> Unit) {
+    var copied by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("提示词库") },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(DESKTOP_PROMPT_TEMPLATES) { tpl ->
+                    val (name, tag) = tpl.first
+                    val text = tpl.second
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(name, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.width(6.dp))
+                            Text(tag, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(text, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText(name, text))
+                            copied = name
+                        }) { Text(if (copied == name) "已复制 ✓" else "复制模板") }
+                    }
+                    HorizontalDivider()
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("关闭") } },
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun UpdateDialog(
@@ -570,9 +614,10 @@ private fun AssetsTab(
     var pendingUpload by remember { mutableStateOf<Pair<String, String>?>(null) }
     val batchLog = remember { mutableStateListOf<String>() }
 
-    // 出图门槛（对齐 web assetImageGuard）：场景需被 ≥5 页引用、其他资产 ≥2 页；未达门槛不出资产图，
-    // 分镜图由文字描述兜底。返回 null 表示可生成，否则为拒绝原因。
+    // 出图门槛（对齐 web assetImageGuard）：次要资产不生成图片；场景需被 ≥5 页引用、其他资产 ≥2 页；
+    // 未达门槛不出资产图，分镜图由文字描述兜底。返回 null 表示可生成，否则为拒绝原因。
     fun assetGuard(a: Asset): String? {
+        if (a.importance == "minor") return "次要资产不生成图片，仅通过提示词参与分镜"
         val refs = pages.count { pg -> pg.panels.any { pn ->
             if (a.type == "scene") pn.scene.trim() == a.name
             else pn.characters.contains(a.id) || pn.props.contains(a.id)
@@ -695,7 +740,7 @@ private fun AssetsTab(
         AlertDialog(
             onDismissRequest = { confirmBatch = false },
             title = { Text("批量生成资产图") },
-            text = { Text("符合出图条件的资产 ${eligible.size} 个（场景≥5页引用、其他≥2页，与 web 端门槛一致），未达门槛的 ${assets.size - eligible.size} 个将跳过（分镜图用文字兜底）。已有图片会先删除旧图再重新生成。确定继续吗？") },
+            text = { Text("符合出图条件的资产 ${eligible.size} 个（次要资产不生成；场景≥5页引用、其他≥2页，与 web 端门槛一致），未达门槛的 ${assets.size - eligible.size} 个将跳过（分镜图用文字兜底）。已有图片会先删除旧图再重新生成。确定继续吗？") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmBatch = false
@@ -914,6 +959,14 @@ private fun StoryboardTab(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             TextButton(onClick = { confirmRegenDesc = true }, enabled = pages.isNotEmpty()) { Text("重生成描述词") }
             TextButton(onClick = { showDeleteRange = true }, enabled = pages.isNotEmpty()) { Text("删页区间") }
+            TextButton(onClick = {
+                askConfirm("清空全部已生成的整页图？分镜数据会保留（对齐 web /pages/clear-images）。") {
+                    runTask("清空全部页图") {
+                        Store.clearPageImages(pages.map { it.id }.toSet())
+                        onRefresh(); onNotify("已清空全部页图（分镜数据保留）")
+                    }
+                }
+            }, enabled = doneCount > 0) { Text("清空页图") }
             Spacer(Modifier.weight(1f))
             Text("并发", fontSize = 11.sp)
             IconButton(onClick = {
@@ -1345,6 +1398,7 @@ private fun SettingsTab(
         }
     }
     var showBanned by remember { mutableStateOf(false) }
+    var showPrompts by remember { mutableStateOf(false) }
     fun options(kind: String, current: String): List<String> {
         val list = Store.data.providers.filter { it.enabled }.flatMap { p ->
             val models = if (kind == "chat") p.chatModels else p.imageModels
@@ -1494,6 +1548,9 @@ private fun SettingsTab(
             ) { Text("清理未引用图片") }
         }
         item {
+            OutlinedButton(onClick = { showPrompts = true }, Modifier.fillMaxWidth()) { Text("提示词库") }
+        }
+        item {
             Text("应用更新", fontWeight = FontWeight.Bold, fontSize = 15.sp)
             Text("当前版本 v${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）",
                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1515,6 +1572,9 @@ private fun SettingsTab(
             },
             onClose = { showBanned = false },
         )
+    }
+    if (showPrompts) {
+        PromptLibraryDialog(context, onClose = { showPrompts = false })
     }
 }
 

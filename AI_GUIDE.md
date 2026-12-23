@@ -118,3 +118,13 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - Asset 补结构化身体字段 gender/age/height/weight/bodyType，重提取提示词与回写逻辑与 web 一致（不采信 AI 的 importance）
 - 核实 web 中 `reconcilePromptEdges`/`EDGE_*`/`buildSinglePanelPrompt` 等虽被 import 但零调用点，确属死代码，不迁移
 - 本地 Gradle 8.9 + JDK 20 + Android SDK 35 构建 `assembleDebug` / `assembleRelease` 通过；新增资源已确认打入 APK
+
+## 十四、第十一轮功能级复查（对照 gitee master c497635）
+
+- 全量核对 web 56 条 API 路由 / 6 个主导航 / 4 个项目子页签与 Android 功能覆盖：项目 CRUD、AI 起名、智能断句、解析、资产设定/参考图/重提取/批量生成、分镜描述词与手改词、分页与删页、超清增强与对比、队列并发/暂停/取消、画风库、服务商与模型、违禁词、导出水印、自更新均已对齐
+- 配置与资源复核：`default-store.json`（providers/settings/styles/bannedWords）、`banned-words.txt`、三套桌面端生图模板、活跃提示词片段零差异；`autoPagePrompt`、`assetImageGuard` 门槛、起名、重提取、分镜生图参考图顺序逐项比对
+- 修复 3 处差异：
+  1. `assetGuard` 补 `importance == "minor"` 拦截（对齐 web `assetImageGuard` 第一条，次要资产不生成图片）
+  2. 分镜工具栏新增「清空页图」（对齐 web `/pages/clear-images`：清空全部已生成页图、保留分镜数据；与单页清图、区间删页区分）
+  3. 设置页新增「提示词库」弹窗（对齐 web `PromptsPage` 的 4 条 DESKTOP_PROMPTS 模板，支持复制；仅供展示复用，不影响自动组装）
+- 有意保留的 Android 端差异：页生图首位带入画风参考图、SAF 水印 PNG 导出、后台保活与自更新；web 项目级 `styleId` / `createdAt` 与 `era/transmigration/eerie` 在当前 web 前端无入口，不迁移
