@@ -142,10 +142,16 @@ data class Settings(
     var taskConcurrent: Int = 2,
     var dialogueStyle: String = "有花纹",
     var layoutStyle: String = "适当斜切",
-    /** 导出水印位置：默认右下角（right） */
+    /** 导出水印位置：left/center/right，默认右下角（对齐 web WatermarkOptions.position） */
     var wmPosition: String = "right",
     var wmFontSize: Int = 14,
     var wmOpacity: Float = 0.8f,
+    /** 自定义水印名称；留空则显示「项目名 001」（对齐 web WatermarkOptions.text） */
+    var wmName: String = "",
+    /** 导出范围（镜头序号，1 开始含端点）；all=true 导出全部（对齐 web WmState.from/to/all） */
+    var wmAll: Boolean = true,
+    var wmFrom: Int = 1,
+    var wmTo: Int = 7,
 ) {
     companion object {
         const val DEFAULT_STYLE =

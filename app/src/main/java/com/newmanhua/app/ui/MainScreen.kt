@@ -1021,29 +1021,106 @@ private fun StoryboardTab(
         )
     }
     if (confirmExport) {
+        // 对齐 web「设置水印」对话框（WmState + WatermarkOptions）：范围/位置/名称/字号/不透明度
+        val projName = Store.activeProject()?.name ?: "漫画故事"
+        var wmWatermark by remember { mutableStateOf(true) }
+        var wmAllLocal by remember { mutableStateOf(Store.data.settings.wmAll) }
+        var wmFromLocal by remember { mutableStateOf(Store.data.settings.wmFrom.toString()) }
+        var wmToLocal by remember { mutableStateOf(Store.data.settings.wmTo.toString()) }
+        var wmNameLocal by remember { mutableStateOf(Store.data.settings.wmName) }
+        var wmPosLocal by remember { mutableStateOf(Store.data.settings.wmPosition) }
+        var wmFontLocal by remember { mutableStateOf(Store.data.settings.wmFontSize) }
+        var wmOpacPct by remember { mutableStateOf((Store.data.settings.wmOpacity * 100).toInt()) }
         AlertDialog(
             onDismissRequest = { confirmExport = false },
-            title = { Text("导出到手机相册") },
+            title = { Text("设置水印") },
             text = {
-                Text("将已生成的 $doneCount 页逐一加上右下角水印「${Store.activeProject()?.name} 001」，保存到相册「Pictures/漫画故事」。是否继续？")
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = wmWatermark, onCheckedChange = { wmWatermark = it })
+                        Text("加水印（关闭则导出原图，对齐 web「导出到电脑文件夹」）", fontSize = 12.sp)
+                    }
+                    Text("导出范围（镜头序号）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("第", fontSize = 13.sp)
+                        OutlinedTextField(
+                            value = wmFromLocal, onValueChange = { wmFromLocal = it.filter { c -> c.isDigit() } },
+                            enabled = !wmAllLocal, singleLine = true, modifier = Modifier.width(70.dp),
+                        )
+                        Text("~", fontSize = 13.sp)
+                        OutlinedTextField(
+                            value = wmToLocal, onValueChange = { wmToLocal = it.filter { c -> c.isDigit() } },
+                            enabled = !wmAllLocal, singleLine = true, modifier = Modifier.width(70.dp),
+                        )
+                        Text("页", fontSize = 13.sp)
+                        FilterChip(selected = wmAllLocal, onClick = { wmAllLocal = true }, label = { Text("全部") })
+                        if (wmAllLocal) FilterChip(selected = false, onClick = { wmAllLocal = false }, label = { Text("自定义范围") })
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text("导出选项", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("水印位置", fontSize = 13.sp)
+                        listOf("left" to "底部左侧", "center" to "底部中间", "right" to "底部右边").forEach { (pos, label) ->
+                            FilterChip(selected = wmPosLocal == pos, onClick = { wmPosLocal = pos }, label = { Text(label) })
+                        }
+                    }
+                    OutlinedTextField(
+                        value = wmNameLocal, onValueChange = { wmNameLocal = it },
+                        label = { Text("水印名称") }, placeholder = { Text("留空显示「$projName 001」") },
+                        singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("水印字号", fontSize = 13.sp)
+                        Spacer(Modifier.weight(1f))
+                        IconButton(onClick = { wmFontLocal = max(10, wmFontLocal - 1) }, modifier = Modifier.size(28.dp)) { Text("−") }
+                        Text("${wmFontLocal}pt", fontSize = 13.sp)
+                        IconButton(onClick = { wmFontLocal = min(36, wmFontLocal + 1) }, modifier = Modifier.size(28.dp)) { Text("＋") }
+                    }
+                    Text("背景不透明度 $wmOpacPct%", fontSize = 13.sp)
+                    Slider(value = wmOpacPct.toFloat(), valueRange = 0f..100f, steps = 19, onValueChange = { wmOpacPct = it.toInt() })
+                    Text("水印：${wmNameLocal.trim().ifEmpty { "$projName 001" }} · 背景不透明度 $wmOpacPct%",
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
                     confirmExport = false
+                    val fromL = max(1, wmFromLocal.toIntOrNull() ?: 1)
+                    val toL = max(1, wmToLocal.toIntOrNull() ?: 1)
+                    val saveFrom = if (wmAllLocal) max(1, fromL) else fromL
+                    val saveTo = if (wmAllLocal) maxOf(fromL, toL) else maxOf(fromL, toL)
+                    val opts = AlbumExporter.WmOptions(
+                        watermark = wmWatermark,
+                        name = wmNameLocal.trim(),
+                        position = wmPosLocal,
+                        fontSize = wmFontLocal,
+                        opacity = wmOpacPct / 100f,
+                        from = if (wmAllLocal) 1 else fromL,
+                        to = if (wmAllLocal) Int.MAX_VALUE else maxOf(fromL, toL),
+                    )
                     runTask("导出到相册") { p ->
                         logs.clear()
+                        Store.update { s ->
+                            s.settings.wmName = opts.name
+                            s.settings.wmPosition = opts.position
+                            s.settings.wmFontSize = opts.fontSize
+                            s.settings.wmOpacity = opts.opacity
+                            s.settings.wmAll = wmAllLocal
+                            s.settings.wmFrom = saveFrom
+                            s.settings.wmTo = saveTo
+                        }
                         val proj = Store.activeProject()
                         if (proj != null) {
                             val (ok, total) = AlbumExporter.exportToAlbum(
-                                context, proj.name, proj.data?.pages.orEmpty(), Store.data.settings,
+                                context, proj.name, proj.data?.pages.orEmpty(), opts,
                             ) { d, t -> onProgress("导出 $d/$t") }
-                            logs.add(0, LogRow(System.currentTimeMillis(), "导出到相册", true, "成功 $ok/$total（右下角水印）"))
+                            logs.add(0, LogRow(System.currentTimeMillis(), "导出到相册", true, "成功 $ok/$total${if (opts.watermark) "（水印）" else "（无水印）"}"))
                             onNotify("已导出 $ok 张到手机相册")
                         }
                     }
-                }) { Text("确定") }
+                }) { Text("导出到相册") }
             },
-            dismissButton = { TextButton(onClick = { confirmExport = false }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { confirmExport = false }) { Text("返回") } },
         )
     }
     if (confirmEnhance) {
@@ -1359,8 +1436,8 @@ private fun SettingsTab(
             }
         }
         item {
-            Text("导出水印（固定右下角）", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            Text("水印与文件名均为「项目名 001」，深色圆角底、文字居中；可在导出前调整字号与不透明度。",
+            Text("导出水印", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Text("水印名称/位置/导出范围在「导出到相册」时设置；此处为字号与不透明度默认值。水印为深色圆角底、文字居中，加水印时输出 PNG（对齐 web ZIP 导出）。",
                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("字号", fontSize = 13.sp)
@@ -1370,18 +1447,18 @@ private fun SettingsTab(
                 }) { Text("−") }
                 Text("${settings.wmFontSize}")
                 TextButton(onClick = {
-                    scope.launch { Store.update { it.settings.wmFontSize = min(28, it.settings.wmFontSize + 1) }; onRefresh() }
+                    scope.launch { Store.update { it.settings.wmFontSize = min(36, it.settings.wmFontSize + 1) }; onRefresh() }
                 }) { Text("＋") }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("不透明度", fontSize = 13.sp)
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = {
-                    scope.launch { Store.update { it.settings.wmOpacity = max(0.1f, it.settings.wmOpacity - 0.1f) }; onRefresh() }
+                    scope.launch { Store.update { it.settings.wmOpacity = max(0f, it.settings.wmOpacity - 0.05f) }; onRefresh() }
                 }) { Text("−") }
                 Text("${(settings.wmOpacity * 100).toInt()}%")
                 TextButton(onClick = {
-                    scope.launch { Store.update { it.settings.wmOpacity = min(1f, it.settings.wmOpacity + 0.1f) }; onRefresh() }
+                    scope.launch { Store.update { it.settings.wmOpacity = min(1f, it.settings.wmOpacity + 0.05f) }; onRefresh() }
                 }) { Text("＋") }
             }
         }
