@@ -449,16 +449,15 @@ fun resolveModel(key: String, kind: String): Pair<Provider, String> {
         pid = Store.data.settings.providerId
         model = raw
     }
+    // 逐字对齐 web routes.ts resolveModel（含错误引导文案；允许空 apiKey 以兼容本地代理）
+    val kindLabel = if (kind == "chat") "文本" else "图像"
     val p = Store.data.providers.find { it.id == pid }
-        ?: throw IllegalStateException("未找到「${if (kind == "chat") "文本" else "图像"}模型」对应的服务商（$pid）")
+        ?: throw IllegalStateException("未找到「${kindLabel}模型」对应的服务商（$pid），请到「API 配置」检查")
     if (!p.enabled) throw IllegalStateException("服务商「${p.name}」已被禁用，请先启用")
-    if (p.apiKey.isBlank()) throw IllegalStateException("服务商「${p.name}」未填写 API 密钥")
-    val m = model.ifEmpty {
-        (if (kind == "chat") p.chatModels.firstOrNull() else p.imageModels.firstOrNull()) ?: ""
-    }
-    if (m.isEmpty()) throw IllegalStateException("未设置${if (kind == "chat") "文本" else "图像"}模型")
-    if (p.modelEnabled[m] == false) throw IllegalStateException("模型 $m 在服务商「${p.name}」下已停用")
-    return p to m
+    if (model.isEmpty()) throw IllegalStateException("未设置${kindLabel}模型，请到「API 配置」选择")
+    if (p.modelEnabled[model] == false)
+        throw IllegalStateException("模型 $model 在服务商「${p.name}」下已被停用，请到「API 配置」的该服务商勾选启用")
+    return p to model
 }
 
 /** 逐字对齐 web ai.ts 的模型分类正则 */

@@ -486,22 +486,27 @@ suspend fun generatePagesBatch(
     onProgress: (String) -> Unit,
     onResult: (String, Boolean, String) -> Unit,
 ) = withContext(Dispatchers.IO) {
-    val sem = Semaphore(maxOf(1, minOf(6, concurrency)))
-    val jobs = pageIds.map { id ->
-        async {
-            sem.acquire()
-            try {
-                GenQueue.gate()
-                generatePageImage(id, onProgress)
-                onResult(id, true, "成功")
-            } catch (e: Exception) {
-                val msg = e.message ?: "未知错误"
-                onResult(id, false, if (msg == "已取消排队") "已取消排队（未开始即跳过）" else msg.take(160))
-            } finally {
-                sem.release()
+    GenQueue.beginBatch()
+    try {
+        val sem = Semaphore(maxOf(1, minOf(6, concurrency)))
+        val jobs = pageIds.map { id ->
+            async {
+                sem.acquire()
+                try {
+                    GenQueue.gate()
+                    generatePageImage(id, onProgress)
+                    onResult(id, true, "成功")
+                } catch (e: Exception) {
+                    val msg = e.message ?: "未知错误"
+                    onResult(id, false, if (msg == "已取消排队") "已取消排队（未开始即跳过）" else msg.take(160))
+                } finally {
+                    sem.release()
+                }
             }
         }
+        jobs.forEach { it.await() }
+        GenQueue.cancelRequested = false
+    } finally {
+        GenQueue.endBatch()
     }
-    jobs.forEach { it.await() }
-    GenQueue.cancelRequested = false
 }

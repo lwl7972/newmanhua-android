@@ -214,3 +214,15 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **违禁词引导文案**：`TextEditDialog` 支持 `hint`，违禁词弹窗补 web 违禁词页完整说明与「~~违禁词~~」示例效果
 - **复核确认已一致**：`default-store.json` 与 web `data/store.json` 的 14 个画风（含 13 个系统画风）、5 个服务商、28 个违禁词、`settings` 逐字相同；`buildS2CMessages`/`buildFjcMessages` 逐字一致；`queueAssetImage` 的 `sameIdentity` 跳过、限流退避重试、`assetImageGuard` 的引用页数门槛（场景 ≥5 / 其他 ≥2）一致；`ModelsTab` 服务商启停、模型开关、模型覆盖拉取与删除回退一致；`StylesTab` 启用优先排序、参考图生成状态与失败提示一致；`mergeAdjacentSinglePages`/`isFallbackPanel`/`isEnglishPanel`/`mergePages` 与 `reconcilePromptEdges`/`EDGE_*` 经调用链核查为 web 死代码、不迁移
 - **待用户确认的唯一口径差异**：web `assetImageGuard` 仍对 `importance === 'minor'` 直接拦截；apk 按用户首条明确指令「web 和 apk 改成一样都不拦截」仅按引用页数拦截。因 web 参照仓库只读，未能同步修改 web 端；如需 apk 严格按照当前 web 行为拦截 minor，可单独回退该条
+
+### 二十四、页面交互与队列取消边界复查（对照 gitee master c497635）
+
+- **资产按引用页数降序**：`AssetsTab` 对齐 web `sortedAssets`，按 `assetRefs`（场景按面板 scene 名、角色/道具按 id，同页多格只算 1 页）降序排列，并补资产页说明与空态文案
+- **resolveModel 错误引导与空 key**：`AiClient.resolveModel` 逐字对齐 web `routes.ts` 的四条错误提示（含「请到『API 配置』检查/选择/勾选启用」），移除 Android 独有的空 apiKey 拦截（与 web 一致，允许空 key 走本地代理），并去掉空模型时的静默回退
+- **设置页画风下拉与当前默认画风卡片**：`SettingsTab` 补「画风」下拉（跟随全局 + 启用画风，只写 `settings.styleId`，对齐 web `SettingsCard`），补「当前默认画风」展示（名称/系统标签/简介，未设置时引导至画风库，对齐 web `SystemPage`）；画面比例选项对齐 web 5 项（`9:16/3:4/1:1/4:3/16:9`），每页最多格数改为 web 离散选项 `[1,2,3,4,5,6,9]`
+- **违禁词逐词 chip 管理**：`ExtraDialogs.BannedWordsDialog` 对齐 web `BannedWordsPage`——输入框回车/添加、重复提示「该违禁词已存在」、逐词 chip × 删除、空态「暂无违禁词」，替代整段文本编辑
+- **画风图解析确认弹窗**：`StylesTab` 补 `parsed` 确认弹窗，支持「应用到当前编辑」与「新建为画风」双按钮（对齐 web `StylesPage`）；新建画风 category 由「自定义」改为「用户」、新增画风追加到列表末尾（对齐 web `POST /styles`）
+- **批量资产生图提示与队列取消健壮性**：批量结束提示补跳过数与执行日志入口（对齐 web `genAll`）；`GenQueue.activeBatches` 记录活跃批次，无排队任务时点「取消排队」立即提示「当前无排队任务」并复位，避免 UI 永久停在「正在取消排队」（对齐 web `/tasks/cancel-queued` 即时反馈）
+- **文案对齐**：报告卡片补「角色/场景引用页数为解析时快照；删除分镜后会自动重算。」；分镜空态补「暂无分镜。先到『小说』页解析小说。」
+- **复核确认为 web 前端零调用死代码、不迁移**：`POST /tasks/:id/cancel`（前端仅调用 `cancelQueuedTasks`）；导出中心与 `/projects/export-folder` 属导出差异，保留 SAF 水印 PNG 导出
+- **有意保留差异仍仅**：不拦截 `minor`（按用户首条明确口径「web 和 apk 改成一样都不拦截」，仅按引用页数场景≥5/其他≥2）、导出（SAF 水印 PNG）、后台保活与自更新；超清增强为本地 Lanczos3+USM 的 Android 等价实现

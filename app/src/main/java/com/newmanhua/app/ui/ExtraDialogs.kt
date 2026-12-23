@@ -105,3 +105,66 @@ fun TextEditDialog(
         dismissButton = { TextButton(onClick = onClose) { Text("取消") } },
     )
 }
+
+/** 违禁词管理：逐词 chip 增删 + 回车添加 + 重复校验（对齐 web BannedWordsPage） */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BannedWordsDialog(
+    words: List<String>,
+    onSave: (List<String>) -> Unit,
+    onNotify: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    var input by remember { mutableStateOf("") }
+    fun add() {
+        val w = input.trim()
+        if (w.isEmpty()) return
+        if (w in words) { onNotify("该违禁词已存在"); return }
+        onSave(words + w)
+        input = ""
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("违禁词") },
+        text = {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("解析小说生成对白气泡时，命中违禁词的内容会被 AI「划掉」保留原词（删除线效果）；资产描述与图片提示词中不出现这些词。对已解析的项目重新解析即可生效。示例效果：~~违禁词~~（保留原词、显示删除线）。图片提示词会自动剥除划线标记。",
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = input, onValueChange = { input = it },
+                        placeholder = { Text("输入违禁词后回车") },
+                        singleLine = true, modifier = Modifier.weight(1f),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            imeAction = androidx.compose.ui.text.input.ImeAction.Done,
+                        ),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                            onDone = { add() }, onSearch = { add() },
+                        ),
+                    )
+                    Button(onClick = { add() }) { Text("添加") }
+                }
+                if (words.isEmpty()) {
+                    Text("暂无违禁词", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    for (row in words.chunked(3)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for (w in row) {
+                                InputChip(
+                                    selected = false, onClick = { onSave(words.filter { it != w }) },
+                                    label = { Text(w, fontSize = 12.sp) },
+                                    trailingIcon = {
+                                        Text("×", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("关闭") } },
+    )
+}

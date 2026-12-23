@@ -510,6 +510,8 @@ private fun NovelTab(
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp)) {
                         Text("最近一次解析报告", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text("角色/场景引用页数为解析时快照；删除分镜后会自动重算。",
+                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(4.dp))
                         Text(report, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -856,8 +858,15 @@ private fun AssetsTab(
 ) {
     val scope = rememberCoroutineScope()
     val data = Store.activeProject()?.data
-    val assets = (data?.characters.orEmpty() + data?.scenes.orEmpty() + data?.props.orEmpty())
     val pages = data?.pages.orEmpty()
+    // 角色/场景/道具的引用页数（同页多格只算 1 页；场景按面板 scene 名、角色/道具按 id）
+    fun assetRefs(a: Asset): Int = pages.count { pg -> pg.panels.any { pn ->
+        if (a.type == "scene") pn.scene.trim() == a.name
+        else pn.characters.contains(a.id) || pn.props.contains(a.id)
+    } }
+    // 对齐 web AssetsPage sortedAssets：按引用页数降序排列
+    val assets = (data?.characters.orEmpty() + data?.scenes.orEmpty() + data?.props.orEmpty())
+        .sortedByDescending { assetRefs(it) }
     val done = assets.count { !it.image.isNullOrBlank() }
     var confirmBatch by remember { mutableStateOf(false) }
     var confirmReext by remember { mutableStateOf(false) }
@@ -868,10 +877,6 @@ private fun AssetsTab(
 
     // 出图门槛（web 与 apk 统一口径：不拦截 minor，只按引用页数）：场景 ≥5 页、其他资产 ≥2 页；
     // 未达门槛不出资产图，分镜图由文字描述兜底。返回 null 表示可生成，否则为拒绝原因。
-    fun assetRefs(a: Asset): Int = pages.count { pg -> pg.panels.any { pn ->
-        if (a.type == "scene") pn.scene.trim() == a.name
-        else pn.characters.contains(a.id) || pn.props.contains(a.id)
-    } }
     fun assetGuard(a: Asset): String? {
         val refs = assetRefs(a)
         val minRefs = if (a.type == "scene") 5 else 2
@@ -930,8 +935,11 @@ private fun AssetsTab(
                     }
             }
         }
+        Text("角色 / 场景 / 道具的设定提示词与设定图，生成整页漫画时作为一致性参考。按引用页数降序排列。",
+            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp))
         if (assets.isEmpty()) {
-            Text("请先在「小说」页解析", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("暂无资产。先到「小说」页解析小说自动提取。", color = MaterialTheme.colorScheme.onSurfaceVariant)
             return@Column
         }
         if (batchLog.isNotEmpty()) {
@@ -1025,6 +1033,8 @@ private fun AssetsTab(
                         GenQueue.reset()
                         // 对齐 web：批量走 taskConcurrent 并发（默认 2），不是串行
                         kotlinx.coroutines.coroutineScope {
+                            GenQueue.beginBatch()
+                            try {
                             val sem = kotlinx.coroutines.sync.Semaphore(maxOf(1, Store.data.settings.taskConcurrent))
                             var ok = 0
                             var cancelled = 0
@@ -1048,8 +1058,11 @@ private fun AssetsTab(
                             }.forEach { it.await() }
                             if (cancelled > 0) batchLog.add(0, "已取消排队 $cancelled 项，成功 $ok/${list.size}")
                             else batchLog.add(0, "批量生成结束：成功 $ok/${list.size}")
+                            // 对齐 web genAll：提示跳过数量与执行日志入口
+                            onRefresh()
+                            onNotify("已提交 ${list.size} 个资产图生成任务，跳过 ${assets.size - list.size} 个（次要/未达引用门槛：场景≥5页、其他≥2页/生成中）；成功 $ok/${list.size}，失败结果可在执行日志查看")
+                            } finally { GenQueue.endBatch() }
                         }
-                        onRefresh(); onNotify("资产图批量生成结束")
                     }
                 }) { Text("确定") }
             },
@@ -1071,6 +1084,8 @@ private fun AssetsTab(
                         GenQueue.reset()
                         // 对齐 web reextract-batch：每资产独立任务，队列按 taskConcurrent 并发、限流退避
                         kotlinx.coroutines.coroutineScope {
+                            GenQueue.beginBatch()
+                            try {
                             val sem = kotlinx.coroutines.sync.Semaphore(maxOf(1, Store.data.settings.taskConcurrent))
                             var ok = 0
                             var cancelled = 0
@@ -1094,6 +1109,7 @@ private fun AssetsTab(
                             }.forEach { it.await() }
                             if (cancelled > 0) batchLog.add(0, "已取消排队 $cancelled 项，成功 $ok/${list.size}")
                             else batchLog.add(0, "批量重提取结束：成功 $ok/${list.size}")
+                            } finally { GenQueue.endBatch() }
                         }
                         onRefresh(); onNotify("批量重提取结束")
                     }
@@ -1289,7 +1305,8 @@ private fun StoryboardTab(
         }
         Spacer(Modifier.height(8.dp))
         if (shown.isEmpty()) {
-            Text("当前筛选下没有页面", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if (pages.isEmpty()) "暂无分镜。先到「小说」页解析小说。" else "当前筛选下没有页面",
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(shown, key = { it.id }) { page ->
@@ -1805,21 +1822,15 @@ private fun SettingsTab(
         item { ModelSelect("图片尺寸", settings.imageSize, listOf("1K", "2K", "3K", "4K")) { selected ->
             scope.launch { Store.update { it.settings.imageSize = selected }; onRefresh() }
         } }
+        // 对齐 web SettingsCard：画面比例与每页最多格数的可选值逐项一致
         item { ModelSelect("画面比例", settings.imageRatio,
-            listOf("3:4", "1:1", "4:3", "16:9", "9:16", "2:3", "3:2", "21:9")) { selected ->
+            listOf("9:16", "3:4", "1:1", "4:3", "16:9")) { selected ->
             scope.launch { Store.update { it.settings.imageRatio = selected }; onRefresh() }
         } }
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("每页最多格数", fontSize = 13.sp)
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = {
-                    scope.launch { Store.update { it.settings.maxPanels = max(1, it.settings.maxPanels - 1) }; onRefresh() }
-                }) { Text("−") }
-                Text("${settings.maxPanels}")
-                TextButton(onClick = {
-                    scope.launch { Store.update { it.settings.maxPanels = min(9, it.settings.maxPanels + 1) }; onRefresh() }
-                }) { Text("＋") }
+            val panelOpts = listOf(1, 2, 3, 4, 5, 6, 9)
+            ModelSelect("每页最多格数", "${settings.maxPanels} 格", panelOpts.map { "$it 格" }) { selected ->
+                scope.launch { Store.update { it.settings.maxPanels = selected.substringBefore(" ").toIntOrNull() ?: 3 }; onRefresh() }
             }
         }
         item {
@@ -1834,6 +1845,30 @@ private fun SettingsTab(
                     scope.launch { Store.update { it.settings.maxTokens = min(131072, it.settings.maxTokens + 4096) }; onRefresh() }
                 }) { Text("＋") }
             }
+        }
+        item {
+            // 对齐 web SettingsCard「画风」下拉：只写 settings.styleId，不联动改 style 自由文本
+            val enabledStyles = Store.data.styles.filter { it.enabled }
+            val curLabel = enabledStyles.find { it.id == settings.styleId }
+                ?.let { "${it.id}:${it.name}" } ?: "跟随全局"
+            ModelSelect("画风", curLabel, listOf("跟随全局") + enabledStyles.map { "${it.id}:${it.name}" }) { selected ->
+                scope.launch {
+                    Store.update { it.settings.styleId = if (selected == "跟随全局") "" else selected.substringBefore(":") }
+                    onRefresh()
+                }
+            }
+            // 对齐 web SystemPage「当前默认画风」卡片
+            val def = Store.data.styles.find { it.id == Store.data.settings.styleId }
+            Text("当前默认画风", fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
+            if (def != null) {
+                Text("${def.name}${if (def.category == "系统") " · 系统" else ""}", fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                Text(def.description.ifBlank { def.prompt }, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                Text("未设置默认画风。到「画风库」选择一个画风并设为默认。",
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text("画风库管理在「画风」页；服务商与模型选择（生文/生图可不同平台，每个用途单独持久化）在「模型」页。",
+                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         item {
             var style by remember { mutableStateOf(settings.style) }
@@ -1904,16 +1939,12 @@ private fun SettingsTab(
         }
     }
     if (showBanned) {
-        TextEditDialog(
-            title = "违禁词（每行一个）",
-            initial = Store.data.bannedWords.joinToString("\n"),
-            label = "违禁词列表",
-            hint = "解析小说生成对白气泡时，命中违禁词的内容会被 AI「划掉」保留原词（删除线效果）；资产描述与图片提示词中不出现这些词。对已解析的项目重新解析即可生效。示例效果：~~违禁词~~（保留原词、显示删除线）。图片提示词会自动剥除划线标记。",
-            onSave = { text ->
-                // 对齐 web PUT /banned-words：trim + 去重
-                val words = text.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct().toMutableList()
-                scope.launch { Store.update { it.bannedWords = words }; onRefresh(); onNotify("已保存 ${words.size} 个违禁词") }
+        BannedWordsDialog(
+            words = Store.data.bannedWords,
+            onSave = { words ->
+                scope.launch { Store.update { it.bannedWords = words.toMutableList() }; onRefresh() }
             },
+            onNotify = onNotify,
             onClose = { showBanned = false },
         )
     }
@@ -1972,6 +2003,11 @@ private fun QueueControlBar(onNotify: (String) -> Unit) {
             onNotify("队列已恢复，继续排队任务")
         }, enabled = paused, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("恢复", fontSize = 12.sp) }
         TextButton(onClick = {
+            // 对齐 web /tasks/cancel-queued：无排队任务时立即反馈，不残留「正在取消排队」状态
+            if (GenQueue.activeBatches == 0) {
+                onNotify("当前无排队任务")
+                return@TextButton
+            }
             GenQueue.cancelRequested = true; cancelling = true
             onNotify("已请求取消排队：未开始的任务将跳过，运行中的跑完为止")
         }, enabled = !cancelling, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("取消排队", fontSize = 12.sp) }

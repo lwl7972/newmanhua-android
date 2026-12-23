@@ -5,6 +5,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -49,9 +51,11 @@ fun StylesTab(
     // 对齐 web StylesPage 的 styleRefTask：参考图生成中/失败状态展示
     var refBusy by remember { mutableStateOf<String?>(null) }
     var refError by remember { mutableStateOf<Pair<String, String>?>(null) }
+    // 对齐 web StylesPage analyzed：图解析结果先确认，再「应用到当前编辑」或「新建为画风」
+    var parsed by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     fun startNew() {
-        editing = Style(id = "st_${System.currentTimeMillis()}", name = "新画风", category = "自定义", prompt = "")
+        editing = Style(id = "st_${System.currentTimeMillis()}", name = "新画风", category = "用户", prompt = "")
         showEdit = true
     }
 
@@ -94,9 +98,8 @@ fun StylesTab(
                 } else {
                     onProgress(if (bytesList.size > 1) "综合解析 ${bytesList.size} 张参考图画风" else "解析参考图画风")
                     val (name, prompt) = analyzeStyleFromImages(bytesList, onProgress)
-                    editing = Style(id = "st_${System.currentTimeMillis()}", name = name, category = "自定义", prompt = prompt)
-                    showEdit = true
-                    onNotify("已解析画风：$name${if (bytesList.size > 1) "（综合 ${bytesList.size} 张参考图）" else ""}，可修改后保存")
+                    parsed = name to prompt
+                    onNotify("解析完成（${bytesList.size} 张图），请确认后应用")
                 }
             } catch (e: Exception) {
                 onNotify("画风解析失败：${e.message?.take(120)}")
@@ -253,7 +256,8 @@ fun StylesTab(
                 scope.launch {
                     Store.update { d ->
                         val idx = d.styles.indexOfFirst { it.id == saved.id }
-                        if (idx >= 0) d.styles[idx] = saved else d.styles.add(0, saved)
+                        // 对齐 web POST /styles：新画风追加到列表末尾
+                        if (idx >= 0) d.styles[idx] = saved else d.styles.add(saved)
                         // 对齐 web PUT /styles/:id：停用默认画风时回退到第一个启用的画风并清项目级绑定
                         if (!saved.enabled) {
                             if (d.settings.styleId == saved.id)
@@ -288,6 +292,35 @@ fun StylesTab(
                 }) { Text("确定") }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("取消") } },
+        )
+    }
+    parsed?.let { (name, prompt) ->
+        AlertDialog(
+            onDismissRequest = { parsed = null },
+            title = { Text("解析结果") },
+            text = {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("名称：$name", fontWeight = FontWeight.Medium)
+                    Text(prompt, fontSize = 12.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    editing = Style(id = "st_${System.currentTimeMillis()}", name = name, category = "用户", prompt = prompt)
+                    parsed = null; showEdit = true
+                }) { Text("应用到当前编辑") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        Store.update { d ->
+                            d.styles.add(Style(id = "st_${System.currentTimeMillis()}", name = name, category = "用户", prompt = prompt, enabled = true))
+                        }
+                        parsed = null; onRefresh(); onNotify("已新建画风：$name")
+                    }
+                }) { Text("新建为画风") }
+            },
         )
     }
     viewer?.let { (title, ref) -> ImageCompareDialog(title, ref, onClose = { viewer = null }) }

@@ -14,6 +14,13 @@ object GenQueue {
     @Volatile
     var cancelRequested: Boolean = false
 
+    /** 正在运行的批量批次数量（供队列控制条判断是否有排队任务可取消） */
+    @Volatile
+    var activeBatches: Int = 0
+
+    fun beginBatch() { activeBatches++ }
+    fun endBatch() { activeBatches = maxOf(0, activeBatches - 1) }
+
     /** 恢复队列并清掉取消标记（新批量开始前调用，避免上次的取消请求影响新一轮） */
     fun reset() {
         cancelRequested = false
