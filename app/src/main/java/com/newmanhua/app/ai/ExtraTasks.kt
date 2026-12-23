@@ -93,35 +93,83 @@ suspend fun splitSentences(text: String, maxChars: Int = 24, onProgress: (String
         } else {
             val settings = Store.data.settings
             val (provider, model) = resolveModel(settings.chatModel, "chat")
+            // 对齐 web：断句输出比输入长（加了标点），给足 max_tokens
+            val maxTok = maxOf(provider.maxTokens ?: 0, settings.maxTokens, 4096)
             val replacements = mutableListOf<Triple<Int, Int, String>>()
+            var skippedBatches = 0
             for (i in long.indices step 6) {
                 val batch = long.subList(i, minOf(i + 6, long.size))
                 onProgress("智能断句 ${i + 1}-${i + batch.size}/${long.size}")
-                val payload = batch.mapIndexed { j, s -> "${j + 1}|${s.third}" }.joinToString("\n")
-                val sys = "你是中文网文排版助手。将输入的长句按语义与标点拆成不超过 $limit 字的短句，逐字保真，不得增删改写任何字词，不得合并不同编号的句子；只输出 JSON 数组，如 [\"句1\",\"句2\"]，顺序与输入编号一致。"
-                val raw = retryRateLimit(4, onProgress, retryNonRateLimit = true) {
-                    chat(provider, model, listOf(msg("system", sys), msg("user", payload)), 4096, temperature = 0.0)
-                }
-                val m = Regex("\\[[\\s\\S]*\\]").find(raw)
-                val arr = m?.let { runCatching { Prompts.extractJson("{\"r\":${it.value}}")["r"] as? JsonArray }.getOrNull() }
-                if (arr != null) {
-                    for (j in batch.indices) {
-                        val got = arr.getOrNull(j) as? JsonPrimitive ?: continue
-                        val candidate = got.content.trim()
-                        if (candidate.isNotEmpty() && candidate.replace(Regex("\\s+"), "") == batch[j].third.replace(Regex("\\s+"), "")) {
-                            replacements += Triple(batch[j].first, batch[j].second, candidate)
-                        }
+                // 对齐 web buildSentenceSplitMessages：铁律提示词 + JSON 数组输入 + {"splits":[...]} 输出
+                val payload = JsonArray(batch.mapIndexed { j, s ->
+                    jObj("i" to JsonPrimitive(j), "text" to jStr(s.third))
+                }).toString()
+                val sys = "你是中文小说断句编辑。只输出 JSON。"
+                val usr = """下面是一篇小说里过长的句子（编号）。请在**不改动任何文字**的前提下，仅通过增加或调整标点符号，把它们断成多个语义完整、语序自然的短句，使每句尽量不超过 $limit 字。
+
+铁律（违反即作废）：
+1. 严禁增删、替换、调换任何一个汉字、词语、称谓、语气词、数字、字母；所有原文字必须按原顺序一字不差地出现。你唯一能做的是增删或替换标点符号（。，、；：！？「」『』等）。
+2. 保持原意、语气、人物口吻，不新增信息、不删减信息、不改写措辞。
+3. 优先用句末标点（。！？）产生真正的句子边界；只在语义自然停顿处断开，不切断词语/成语/固定搭配。
+4. 引号必须成对：「对」、『对』。对白（「…」包裹）过长时，可在引号内用句末标点断句；若一句对白含多个独立意思，可在停顿处闭合引号再开新引号（如「甲。」「乙。」），但**绝不允许出现落单的引号**。
+5. 无法在不改字的前提下自然断开的句子，原样返回（text 与输入完全相同）。
+
+输入（JSON 数组）：
+$payload
+
+【输出格式·必须严格遵守】只输出一个 JSON 对象，最外层是花括号，形如：
+{"splits":[{"i":0,"text":"断句后的完整文本"},{"i":1,"text":"..."}]}
+splits 必须与输入等长、i 一一对应，text 为断句后的整句文本（未改的也照抄）。
+禁止输出数组作为最外层、禁止 markdown 代码块、禁止任何解释文字或前后缀——回复的第一个字符必须是 { ，最后一个字符必须是 }。"""
+                val raw = try {
+                    retryRateLimit(4, onProgress, retryNonRateLimit = true) {
+                        chat(provider, model, listOf(msg("system", sys), msg("user", usr)), maxTok, temperature = 0.0)
                     }
+                } catch (e: Exception) { skippedBatches++; continue }
+                // 解析容错：优先标准 {"splits":[...]}；模型偶发输出顶层数组或截断，尽力救回
+                val arr: JsonArray? = run {
+                    val obj = runCatching { Prompts.extractJson(raw) }.getOrNull()
+                    (obj?.get("splits") as? JsonArray)
+                        ?: Regex("\\[[\\s\\S]*\\]").find(raw)?.value
+                            ?.let { runCatching { Prompts.extractJson("{\"r\":$it}")["r"] as? JsonArray }.getOrNull() }
+                }
+                if (arr == null) { skippedBatches++; continue }
+                for (j in batch.indices) {
+                    val item = arr.getOrNull(j) as? JsonObject ?: continue
+                    val candidate = textOf(item["text"]).ifEmpty { batch[j].third }
+                    // 校验：只加标点、文字逐字不变、引号成对；无变化的保持原文
+                    if (candidate == batch[j].third) continue
+                    if (!isPunctuationOnlyEdit(batch[j].third, candidate)) continue
+                    replacements += Triple(batch[j].first, batch[j].second, candidate)
                 }
             }
             var out = stripped.first
             for ((start, end, rep) in replacements.sortedByDescending { it.first }) {
                 out = out.substring(0, start) + rep + out.substring(end)
             }
-            out = formatOneSentencePerLine(out)
-            out to "清理序号 ${stripped.second} 处，断句 ${replacements.size} 处，已格式化为每句一行"
+            val formatted = formatOneSentencePerLine(out)
+            val extra = if (formatted != out) 1 else 0
+            val changed = replacements.size + stripped.second + extra
+            val skipNote = if (skippedBatches > 0) "，$skippedBatches 批因模型输出异常已跳过（对应句子保持原文）" else ""
+            formatted to "分析 ${long.size} 个长句，优化 $changed 处（仅调整标点，文字未改动）$skipNote"
         }
     }
+
+/** 逐字保真校验（对齐 web isPunctuationOnlyEdit）：去掉所有标点/符号/空白后文本必须与原文完全一致，
+ *  只允许增删替换标点符号；引号必须成对；空串视为失败。 */
+private fun isPunctuationOnlyEdit(before: String, after: String): Boolean {
+    val plain = Regex("[\\s\\p{P}\\p{S}]", RegexOption.UNICODE_CHARACTER_CLASS)
+    val stripQuote = Regex("[「」『』“”\"'（）()《》<>【】\\[\\]]")
+    val a = plain.replace(stripQuote.replace(before, ""), "")
+    val b = plain.replace(stripQuote.replace(after, ""), "")
+    if (b.isEmpty() || a != b) return false
+    for ((open, close) in listOf("「" to "」", "『" to "』", "“" to "”")) {
+        val oc = after.split(open).size - 1
+        val cc = after.split(close).size - 1
+        if (oc != cc) return false
+    }
+    return true
+}
 
 private fun stripSentenceSerials(input: String): Pair<String, Int> {
     data class Hit(val start: Int, val end: Int, val value: Int)
@@ -154,7 +202,7 @@ private fun locateLongSentences(text: String, maxChars: Int): List<Triple<Int, I
     val out = mutableListOf<Triple<Int, Int, String>>()
     var start = 0
     var quote = ""
-    val quotes = mapOf('「' to '」', '『' to '』', '“' to '”')
+    val quotes = mapOf('「' to '」', '『' to '』', '“' to '”', '"' to '"', '\'' to '\'', '【' to '】')
     for (i in text.indices) {
         val ch = text[i]
         if (quote.isNotEmpty()) {
@@ -175,32 +223,118 @@ private fun locateLongSentences(text: String, maxChars: Int): List<Triple<Int, I
     return out
 }
 
-private fun formatOneSentencePerLine(text: String): String {
+/** 格式化为每句一行：复用 splitToSentences 句界，逐字保真（对齐 web formatOneSentencePerLine） */
+private fun formatOneSentencePerLine(text: String): String =
+    splitToSentences(text).joinToString("\n")
+
+/** 分句引擎（逐字对齐 web splitToSentences）：中文网文分句的全部规则——
+ *  引号对白整条成句（引号内句末标点+下一字符非闭合符才断，让「甲。乙。」拆两句）、
+ *  长对白（>32 字）逗号也分格、【】独白整条成句（内部 ？！ 不断）、
+ *  缺右引号时「句末标点后换行」出句（跨行长对白内部换行丢弃）、
+ *  超长未闭合（>80 字）句末标点兜底、省略号「……」不碎片化、
+ *  说话标签短句（≤8 字）合并回前句对白、纯符号句并入相邻句 */
+private fun splitToSentences(text: String): List<String> {
+    val t = text.replace("\r", "")
+    val quotes = mapOf('「' to '」', '『' to '』', '“' to '”', '"' to '"', '\'' to '\'', '【' to '】')
     val out = mutableListOf<String>()
-    var start = 0
-    var quote = ""
-    val quotes = mapOf('「' to '」', '『' to '』', '“' to '”')
     val buf = StringBuilder()
+    var quote: Char? = null
+    var quoteStart = 0      // 开符的 1-based 序号
+    var longQuote = false   // 长对白（整条 >32 字）：逗号也作为分格点
     fun flush() {
         val s = buf.toString().trim()
         if (s.isNotEmpty()) out += s
         buf.clear()
     }
-    for (i in text.indices) {
-        val ch = text[i]
-        if (quote.isNotEmpty()) {
+    // 找闭合符：跨行时只有「句末标点后换行」才算本条对白结束（缺右引号，下一行是另一句）
+    fun findQuoteClose(from: Int, close: Char): Int {
+        for (i in from until t.length) {
+            val c = t[i]
+            if (c == '\n') {
+                var j = i - 1
+                while (j >= 0 && t[j].isWhitespace()) j--
+                if (j >= 0 && SENTENCE_END.containsMatchIn(t[j].toString())) return -1
+                continue
+            }
+            if (c == close) return i
+        }
+        return -1
+    }
+    for ((i, ch) in t.withIndex()) {
+        val charIdx = i + 1
+        val q = quote
+        if (q != null) {
+            val closeCh = quotes[q]!!
+            if (ch == '\n') {
+                // 缺右引号的对白：句末标点后换行说明本句已完整（下一行是另一句），出句重置
+                if (q != '【') {
+                    val last = buf.toString().trim().lastOrNull()
+                    if (last != null && SENTENCE_END.containsMatchIn(last.toString())) { flush(); quote = null; longQuote = false }
+                }
+                // 否则丢弃引号内换行（不留入气泡文本）
+                continue
+            }
             buf.append(ch)
-            if (ch.toString() == quote) quote = ""
+            if (ch == closeCh) {
+                // 引号闭合即出句：防止对白把后面整段叙述粘到下一个句末标点
+                flush()
+                quote = null; longQuote = false
+            } else if (q == '【') {
+                // 【】独白整条成句：内部 ？！， 都不是句界；仅缺右引号超 80 字时句末标点兜底
+                if (charIdx - quoteStart > 80 && SENTENCE_END.containsMatchIn(ch.toString())) flush()
+            } else {
+                val next = t.getOrNull(i + 1)
+                if (SENTENCE_END.containsMatchIn(ch.toString()) && !(ch == '…' && next == '…') &&
+                    next != closeCh && buf.isNotBlank()
+                ) {
+                    // 引号内多句对白：「甲。乙。」按「甲。」+「乙。」拆分；省略号「……」不断
+                    flush()
+                } else if (longQuote && (ch == '，' || ch == ',') && next != closeCh && buf.isNotBlank()) {
+                    // 长对白（>32 字）：连逗号也作为分格点
+                    flush()
+                } else if (charIdx - quoteStart > 80 && SENTENCE_END.containsMatchIn(ch.toString())) {
+                    // 引号超长未闭合（原文缺右引号）：句末标点处强行断句
+                    flush()
+                }
+            }
             continue
         }
-        if (quotes.containsKey(ch)) { quote = quotes[ch].toString(); buf.append(ch); continue }
-        if (ch == '\n') { flush(); start = i + 1; continue }
+        if (quotes.containsKey(ch)) {
+            quote = ch; quoteStart = charIdx; buf.append(ch)
+            val closePos = findQuoteClose(charIdx, quotes[ch]!!)
+            longQuote = ch != '【' && closePos != -1 && closePos - i + 1 > 32
+            continue
+        }
+        // 叙述文本换行 = 句界（一段一句）
+        if (ch == '\n') { flush(); continue }
         buf.append(ch)
-        val isEllipsis = ch == '…' && i + 1 < text.length && text[i + 1] == '…'
-        if (SENTENCE_END.containsMatchIn(ch.toString()) && !isEllipsis) flush()
+        val next = t.getOrNull(i + 1)
+        if (SENTENCE_END.containsMatchIn(ch.toString())) {
+            // 省略号「……」由两个 … 组成：后瞻下一个还是 … 时不从第一个断
+            if (ch == '…' && next == '…') continue
+            flush()
+        }
     }
     flush()
-    return out.joinToString("\n")
+    // 后处理：对白句后紧跟的「说话标签」短句（≤8 字且以句末标点结尾，如「她说。」）合并回前句
+    val labelTail = Regex("[」』”\"']$")
+    val merged = mutableListOf<String>()
+    for (s in out) {
+        val prev = merged.lastOrNull()
+        if (prev != null && labelTail.containsMatchIn(prev) && s.length <= 8 &&
+            s.isNotEmpty() && SENTENCE_END.containsMatchIn(s.takeLast(1))
+        ) merged[merged.size - 1] = prev + s else merged += s
+    }
+    // 后处理2：无实际文字的纯符号句（单独一个 」 或 …）倒序并入相邻句：优先前一句，句首并入后一句
+    val hasContent = Regex("[\\p{L}\\p{N}]", RegexOption.UNICODE_CHARACTER_CLASS)
+    val compact = merged.toMutableList()
+    for (i in compact.indices.reversed()) {
+        if (hasContent.containsMatchIn(compact[i])) continue
+        if (i > 0) compact[i - 1] += compact[i]
+        else if (compact.size > 1) compact[1] = compact[i] + compact[1]
+        compact.removeAt(i)
+    }
+    return compact.filter { it.isNotBlank() }
 }
 
 /** 建议 8 个四字书名（对齐 web /projects/suggest-names）：排除当前项目后的已有名进禁止列表；
@@ -269,7 +403,7 @@ suspend fun reextractAsset(assetId: String, onProgress: (String) -> Unit): Strin
         (if (asset.anchor.isNotBlank()) "外貌锚点：${asset.anchor}\n" else "") +
         (if (asset.prompt.isNotBlank()) "出图提示词：${asset.prompt}\n" else "") +
         (if (!asset.brief.isNullOrBlank()) "设定简介：${asset.brief}\n" else "") +
-        "\n【小说原文】\n${numbered.take(30000)}"
+        "\n【小说原文】\n$numbered"
     val obj = retryRateLimit(4, onProgress, retryNonRateLimit = true) {
         onProgress("重新提取「${asset.name}」设定")
         val raw = chat(provider, chatModel, listOf(msg("system", system), msg("user", user)),
