@@ -848,18 +848,16 @@ private fun NovelTab(
                 TextButton(onClick = {
                     confirmAnalyze = false
                     runTask("解析小说") { p ->
-                        scope.launch {
-                            var cur = Store.activeProject()
-                            if (cur == null) cur = Store.newProject(name, novel)
-                            else if (cur.novelText != novel || cur.name != name) {
-                                Store.update { d ->
-                                    val c = d.activeProject() ?: return@update
-                                    c.name = name; c.novelText = novel
-                                }
+                        var cur = Store.activeProject()
+                        if (cur == null) cur = Store.newProject(name, novel)
+                        else if (cur.novelText != novel || cur.name != name) {
+                            Store.update { d ->
+                                val c = d.activeProject() ?: return@update
+                                c.name = name; c.novelText = novel
                             }
-                            val report = analyzeNovel(cur.id) { onProgress(it) }
-                            onNotify("解析完成：${report.take(60)}")
-                        }.join()
+                        }
+                        val report = analyzeNovel(cur.id) { onProgress(it) }
+                        onNotify("解析完成：${report.take(60)}")
                     }
                 }) { Text("确定") }
             },

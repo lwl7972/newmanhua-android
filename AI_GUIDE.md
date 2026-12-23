@@ -266,3 +266,8 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 
 - **问题**：此前违禁词仅以「违禁词（N 个）+ 编辑」小行藏在「设置」页底部并弹窗管理，而 web 侧边栏 NAV 中「违禁词」是独立一级页签，用户在主界面不易发现
 - **调整**：`MainScreen` 顶部 TabRow 扩为「小说/资产/分镜/画风/违禁词/模型/设置」，新增 `BannedWordsTab` 独立页面（对齐 web `BannedWordsPage`）：标题「违禁词」、说明文案、「输入违禁词后回车」+「添加」按钮、逐词 chip 列表（× 删除、重复提示「该违禁词已存在」）、`bannedAnnotated` 删除线示例效果与当前词数；设置页原违禁词行保留数量展示，按钮改为「前往管理」跳转该页签
+
+### 三十、小说解析与全库保存改为异步落盘
+
+- **问题**：`Store.update` / `Store.newProject` 在调用方线程（小说页入口为主线程）同步序列化并写 `store.json`，解析小说后保存整份大 JSON 会阻塞 UI；`confirmAnalyze` 另有 `scope.launch { ... }.join()` 多余协程嵌套
+- **修复**：`Store.update` 保持内存修改在调用方线程持锁串行执行（避免与 Compose 组合并发读写），将 JSON 序列化与 `store.json` 原子写盘切到 `Dispatchers.IO` 异步执行；`Store.newProject` 改为 `suspend` 并走 `update`；`confirmAnalyze` 去掉多余 `scope.launch().join()`，与 web 异步任务保存行为一致

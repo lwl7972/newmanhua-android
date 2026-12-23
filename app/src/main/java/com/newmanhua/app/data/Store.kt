@@ -2,8 +2,10 @@ package com.newmanhua.app.data
 
 import android.content.Context
 import com.newmanhua.app.model.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.io.File
 
@@ -52,7 +54,7 @@ object Store {
             }
         }
         if (stuck > 0) android.util.Log.i("Store", "启动清理：重置 $stuck 个遗留的 generating 状态为 error")
-        persistLocked(data)
+        persistTextLocked(AppJson.encodeToString(StoreData.serializer(), data))
         // 启动时清理孤儿图片（例如上次生成中途进程被杀）
         ImageRepo.gc(data.collectRefs())
     }
@@ -193,14 +195,17 @@ object Store {
         return text
     }
 
+    /** 异步持久化：内存修改仍在调用方线程持锁串行执行（避免与 UI 组合并发读写），
+     *  序列化与 store.json 写盘切到 Dispatchers.IO，防止解析小说等大 JSON 落盘阻塞主线程。 */
     suspend fun update(block: (StoreData) -> Unit) = mutex.withLock {
         block(data)
-        persistLocked(data)
+        val text = AppJson.encodeToString(StoreData.serializer(), data)
+        withContext(Dispatchers.IO) { persistTextLocked(text) }
     }
 
-    private fun persistLocked(d: StoreData) {
+    private fun persistTextLocked(text: String) {
         val tmp = File(file.parentFile, "store.json.tmp")
-        tmp.writeText(AppJson.encodeToString(StoreData.serializer(), d))
+        tmp.writeText(text)
         if (!tmp.renameTo(file)) {
             file.writeBytes(tmp.readBytes())
             tmp.delete()
@@ -209,7 +214,7 @@ object Store {
 
     fun activeProject(): Project? = data.activeProject()
 
-    fun newProject(name: String, novelText: String): Project {
+    suspend fun newProject(name: String, novelText: String): Project {
         val now = System.currentTimeMillis()
         val p = Project(
             id = "pj_${now}_${(Math.random() * 1e5).toInt()}",
@@ -220,9 +225,10 @@ object Store {
             createdAt = now,
             updatedAt = now,
         )
-        data.projects.add(0, p)
-        data.activeProjectId = p.id
-        persistLocked(data)
+        update { d ->
+            d.projects.add(0, p)
+            d.activeProjectId = p.id
+        }
         return p
     }
 
