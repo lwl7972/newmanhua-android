@@ -423,7 +423,7 @@ suspend fun generatePageImage(pageId: String, onProgress: (String) -> Unit): Str
     image
 }
 
-/** 批量生图：并发可调，逐页写日志回调 */
+/** 批量生图：并发可调，逐页写日志回调；支持队列暂停/取消排队（对齐 web /tasks 控制） */
 suspend fun generatePagesBatch(
     pageIds: List<String>,
     concurrency: Int,
@@ -435,14 +435,17 @@ suspend fun generatePagesBatch(
         async {
             sem.acquire()
             try {
+                GenQueue.gate()
                 generatePageImage(id, onProgress)
                 onResult(id, true, "成功")
             } catch (e: Exception) {
-                onResult(id, false, e.message?.take(160) ?: "未知错误")
+                val msg = e.message ?: "未知错误"
+                onResult(id, false, if (msg == "已取消排队") "已取消排队（未开始即跳过）" else msg.take(160))
             } finally {
                 sem.release()
             }
         }
     }
     jobs.forEach { it.await() }
+    GenQueue.cancelRequested = false
 }

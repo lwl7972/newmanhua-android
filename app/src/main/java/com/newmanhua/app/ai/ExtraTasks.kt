@@ -296,20 +296,24 @@ suspend fun reextractAsset(assetId: String, onProgress: (String) -> Unit): Strin
     "已重新提取「${asset.name}」设定"
 }
 
-/** 从参考图解析画风（视觉模型，对齐 web /styles/analyze-image） */
-suspend fun analyzeStyleFromImage(bytes: ByteArray, onProgress: (String) -> Unit): Pair<String, String> =
+/** 从参考图解析画风（视觉模型，对齐 web /styles/analyze-image / analyze-style 多图数组）：
+ *  支持单张或多张（多张时综合各图共同画风特征，画风更稳） */
+suspend fun analyzeStyleFromImages(images: List<ByteArray>, onProgress: (String) -> Unit): Pair<String, String> =
     withContext(Dispatchers.IO) {
         val d = Store.data
         val (provider, model) = resolveModel(d.settings.styleModel.ifEmpty { d.settings.chatModel }, "chat")
-        val dataUri = "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(bytes)
-        val imageMsg = jObj(
-            "role" to jStr("user"),
-            "content" to JsonArray(listOf(
-                jObj("type" to jStr("text"), "text" to jStr("请分析这张图的漫画/插画画风，输出可用于生图的完整风格提示词。只输出 JSON 对象：{\"name\":\"画风名\",\"prompt\":\"完整风格描述\"}"),),
-                jObj("type" to jStr("image_url"), "image_url" to jObj("url" to jStr(dataUri))),
-            )),
-        )
-        onProgress("正在解析参考图画风")
+        val ask = if (images.size > 1)
+            "请分析这 ${images.size} 张参考图共同的漫画/插画画风（综合多张图的共同特征，忽略单张偶然差异），输出可用于生图的完整风格提示词。"
+        else "请分析这张图的漫画/插画画风，输出可用于生图的完整风格提示词。"
+        val content = buildList {
+            add(jObj("type" to jStr("text"), "text" to jStr("$ask 只输出 JSON 对象：{\"name\":\"画风名\",\"prompt\":\"完整风格描述\"}")))
+            for (b in images.take(6)) {
+                val dataUri = "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(b)
+                add(jObj("type" to jStr("image_url"), "image_url" to jObj("url" to jStr(dataUri))))
+            }
+        }
+        val imageMsg = jObj("role" to jStr("user"), "content" to JsonArray(content))
+        onProgress(if (images.size > 1) "正在综合解析 ${images.size} 张参考图的画风" else "正在解析参考图画风")
         val raw = retryRateLimit(4, onProgress, retryNonRateLimit = true) {
             chat(provider, model, listOf(msg("system", "你是漫画画风分析专家，输出简洁准确的中文风格提示词。"), imageMsg),
                 minOf(provider.maxTokens ?: d.settings.maxTokens, 4096), temperature = 0.2)

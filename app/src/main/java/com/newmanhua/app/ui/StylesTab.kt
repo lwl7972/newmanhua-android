@@ -21,7 +21,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.newmanhua.app.ai.analyzeStyleFromImage
+import com.newmanhua.app.ai.analyzeStyleFromImages
 import com.newmanhua.app.ai.generateStyleRef
 import com.newmanhua.app.data.ImageRepo
 import com.newmanhua.app.data.Store
@@ -72,17 +72,20 @@ fun StylesTab(
         }
     }
 
-    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    // 图解析画风：支持一次选多张（对齐 web /styles/analyze-style 多图数组，综合共同画风更稳）
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
             try {
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: throw IllegalStateException("读取图片失败")
-                onProgress("解析参考图画风")
-                val (name, prompt) = analyzeStyleFromImage(bytes, onProgress)
+                val bytesList = uris.mapNotNull { uri ->
+                    runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+                }
+                if (bytesList.isEmpty()) throw IllegalStateException("读取图片失败")
+                onProgress(if (bytesList.size > 1) "综合解析 ${bytesList.size} 张参考图画风" else "解析参考图画风")
+                val (name, prompt) = analyzeStyleFromImages(bytesList, onProgress)
                 editing = Style(id = "st_${System.currentTimeMillis()}", name = name, category = "自定义", prompt = prompt)
                 showEdit = true
-                onNotify("已解析画风：$name，可修改后保存")
+                onNotify("已解析画风：$name${if (bytesList.size > 1) "（综合 ${bytesList.size} 张参考图）" else ""}，可修改后保存")
             } catch (e: Exception) {
                 onNotify("画风解析失败：${e.message?.take(120)}")
             }

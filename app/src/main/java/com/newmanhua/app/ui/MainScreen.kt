@@ -33,6 +33,7 @@ import com.newmanhua.app.ai.analyzeNovel
 import com.newmanhua.app.ai.Enhancer
 import com.newmanhua.app.ai.generateAssetImage
 import com.newmanhua.app.ai.generatePagesBatch
+import com.newmanhua.app.ai.GenQueue
 import com.newmanhua.app.ai.reextractAsset
 import com.newmanhua.app.ai.regenerateDescs
 import com.newmanhua.app.ai.splitSentences
@@ -43,6 +44,7 @@ import com.newmanhua.app.export.AlbumExporter
 import com.newmanhua.app.model.*
 import com.newmanhua.app.update.Updater
 import com.newmanhua.app.worker.GenerationService
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.min
@@ -589,6 +591,7 @@ private fun AssetsTab(
             return@Column
         }
         if (batchLog.isNotEmpty()) {
+            QueueControlBar(onNotify)
             Text(batchLog.first(), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
@@ -668,18 +671,34 @@ private fun AssetsTab(
                     if (list.isEmpty()) { onNotify("没有符合出图条件的资产"); return@TextButton }
                     batchLog.clear()
                     runTask("批量生成资产图") { p ->
-                        var ok = 0
-                        for ((i, a) in list.withIndex()) {
-                            try {
-                                generateAssetImage(a.id) { onProgress("[${i + 1}/${list.size}] $it") }
-                                ok++
-                                batchLog.add(0, "资产「${a.name}」${i + 1}/${list.size} 成功")
-                            } catch (e: Exception) {
-                                batchLog.add(0, "资产「${a.name}」${i + 1}/${list.size} 失败：${e.message?.take(80)}")
-                            }
+                        GenQueue.reset()
+                        // 对齐 web：批量走 taskConcurrent 并发（默认 2），不是串行
+                        kotlinx.coroutines.coroutineScope {
+                            val sem = kotlinx.coroutines.sync.Semaphore(maxOf(1, Store.data.settings.taskConcurrent))
+                            var ok = 0
+                            var cancelled = 0
+                            val lock = Any()
+                            list.map { a ->
+                                async {
+                                    sem.acquire()
+                                    try {
+                                        GenQueue.gate()
+                                        generateAssetImage(a.id) { msg -> onProgress(msg) }
+                                        synchronized(lock) { ok++; val i = list.indexOf(a) + 1; batchLog.add(0, "资产「${a.name}」$i/${list.size} 成功") }
+                                    } catch (e: Exception) {
+                                        synchronized(lock) {
+                                            if (e.message == "已取消排队") cancelled++
+                                            else { val i = list.indexOf(a) + 1; batchLog.add(0, "资产「${a.name}」$i/${list.size} 失败：${e.message?.take(80)}") }
+                                        }
+                                    } finally {
+                                        sem.release()
+                                    }
+                                }
+                            }.forEach { it.await() }
+                            if (cancelled > 0) batchLog.add(0, "已取消排队 $cancelled 项，成功 $ok/${list.size}")
+                            else batchLog.add(0, "批量生成结束：成功 $ok/${list.size}")
                         }
-                        batchLog.add(0, "批量生成结束：成功 $ok/${list.size}")
-                        onRefresh(); onNotify("资产图批量生成结束：$ok/${list.size}")
+                        onRefresh(); onNotify("资产图批量生成结束")
                     }
                 }) { Text("确定") }
             },
@@ -813,6 +832,7 @@ private fun StoryboardTab(
             OutlinedButton(onClick = { confirmEnhance = true }, enabled = doneCount > enhancedCount) { Text("批量增强") }
             OutlinedButton(onClick = { confirmExport = true }, enabled = doneCount > 0) { Text("导出到相册") }
         }
+        QueueControlBar(onNotify)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             TextButton(onClick = { confirmRegenDesc = true }, enabled = pages.isNotEmpty()) { Text("重生成描述词") }
             TextButton(onClick = { showDeleteRange = true }, enabled = pages.isNotEmpty()) { Text("删页区间") }
@@ -907,6 +927,7 @@ private fun StoryboardTab(
                 TextButton(onClick = {
                     confirmBatch = false
                     runTask("批量生图") { p ->
+                        GenQueue.reset()
                         logs.clear()
                         val ids = todo.map { it.id }
                         generatePagesBatch(ids, concurrency, { onProgress(it) }) { id, ok, msg ->
@@ -1335,5 +1356,38 @@ private fun ModelSelect(label: String, current: String, options: List<String>, o
                 DropdownMenuItem(text = { Text(opt) }, onClick = { expanded = false; onSelect(opt) })
             }
         }
+    }
+}
+
+/** 生成队列控制条（对齐 web 任务队列的暂停/恢复/取消排队）：
+ *  暂停后排队中的任务不再启动，运行中的跑完为止；取消排队后未开始的任务全部跳过 */
+@Composable
+private fun QueueControlBar(onNotify: (String) -> Unit) {
+    var paused by remember { mutableStateOf(GenQueue.paused) }
+    var cancelling by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            if (cancelling) "队列：正在取消排队" else if (paused) "队列：已暂停" else "队列：运行中",
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.weight(1f))
+        TextButton(onClick = {
+            GenQueue.paused = true; paused = true
+            onNotify("队列已暂停：排队任务等待，运行中的跑完为止")
+        }, enabled = !paused, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("暂停", fontSize = 12.sp) }
+        TextButton(onClick = {
+            GenQueue.paused = false; paused = false
+            onNotify("队列已恢复，继续排队任务")
+        }, enabled = paused, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("恢复", fontSize = 12.sp) }
+        TextButton(onClick = {
+            GenQueue.cancelRequested = true; cancelling = true
+            onNotify("已请求取消排队：未开始的任务将跳过，运行中的跑完为止")
+        }, enabled = !cancelling, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("取消排队", fontSize = 12.sp) }
+    }
+    // 批量结束时（新一轮批量会 reset）自动复位取消标记的显示状态
+    LaunchedEffect(cancelling) {
+        while (cancelling && GenQueue.cancelRequested) kotlinx.coroutines.delay(600)
+        if (!GenQueue.cancelRequested) cancelling = false
     }
 }
