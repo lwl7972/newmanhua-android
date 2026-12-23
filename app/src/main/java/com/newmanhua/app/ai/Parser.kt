@@ -424,16 +424,18 @@ suspend fun generatePageImage(pageId: String, onProgress: (String) -> Unit): Str
     // 重要道具参考图（对齐 web pageMajorProps：本页引用且 importance=major 的道具，排在角色/场景之后）
     val pageMajorProps = data.pages[pageIdx].panels.flatMap { it.props }.mapNotNull { propMap[it] }
         .distinctBy { it.id }.filter { it.importance == "major" }
-    // 对齐 web：缺图主要资产不阻断生成，用文字兜底并给出进度提示
-    val missing = (pageChars + pageScenes).filter { it.image.isNullOrBlank() }
+    // 对齐 web missingMajorAssets：缺图主要资产（角色/场景/道具）不阻断生成，用文字兜底并给出进度提示
+    val boundAssets = (pageChars + pageScenes + pageMajorProps).distinctBy { it.id }
+    val missing = boundAssets.filter { it.importance == "major" && it.image.isNullOrBlank() }
     if (missing.isNotEmpty()) {
-        onProgress("部分资产未出图，本次用文字描述兜底：${missing.joinToString("、") { it.name }}；建议出图后重生成恢复参考图一致性")
+        fun typeLabel(a: Asset) = if (a.type == "scene") "场景" else if (a.type == "character") "角色" else "道具"
+        onProgress("部分资产未出图，本次用文字描述兜底：${missing.joinToString("、") { "${typeLabel(it)}「${it.name}」" }}。建议出图后重新生成本页以恢复参考图一致性")
     }
     val refs = mutableListOf<String>()
     val refIds = mutableListOf<String>()
     // 对齐 web：不传画风参考图（画风只通过提示词文字约束）；
     // 参考图顺序 角色→场景→重要道具，序号从第 1 张开始映射，上限 maxRefs
-    for (a in (pageChars + pageScenes + pageMajorProps)) {
+    for (a in boundAssets) {
         if (refs.size >= maxRefs) break
         val uri = a.image?.let { ImageRepo.dataUri(it) } ?: continue
         refs.add(uri); refIds.add(a.id)

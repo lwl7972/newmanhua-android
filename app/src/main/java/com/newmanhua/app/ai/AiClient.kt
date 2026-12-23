@@ -59,7 +59,8 @@ private suspend fun <T> doFetch(block: () -> T): T {
 
 private fun execute(url: String, requestBuilder: Request.Builder, timeoutMs: Long): String {
     val req = requestBuilder.url(url).build()
-    client.newCall(req).execute().use { res ->
+    val timedClient = client.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+    timedClient.newCall(req).execute().use { res ->
         val text = res.body?.string().orEmpty()
         if (!res.isSuccessful) {
             throw IllegalStateException("请求失败 HTTP ${res.code}: ${text.take(400)}")
@@ -78,7 +79,7 @@ private fun capsOf(provider: Provider, model: String): ModelCaps =
     provider.modelCaps[model] ?: ModelCaps()
 
 /** 端点探测：优先记忆端点，404/405 时清除重探 */
-private suspend fun apiPost(provider: Provider, kind: String, ep: String, body: JsonObject): JsonObject {
+private suspend fun apiPost(provider: Provider, kind: String, ep: String, body: JsonObject, timeoutMs: Long = 600_000): JsonObject {
     val json = body.toString()
     val remembered = provider.endpoints[kind]
     if (remembered != null) {
@@ -88,7 +89,7 @@ private suspend fun apiPost(provider: Provider, kind: String, ep: String, body: 
                     remembered,
                     Request.Builder().post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
                         .header("Authorization", "Bearer ${provider.apiKey}"),
-                    600_000,
+                    timeoutMs,
                 )
             }
             return AppJson.parseToJsonElement(text) as JsonObject
@@ -106,7 +107,7 @@ private suspend fun apiPost(provider: Provider, kind: String, ep: String, body: 
                     url,
                     Request.Builder().post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
                         .header("Authorization", "Bearer ${provider.apiKey}"),
-                    600_000,
+                    timeoutMs,
                 )
             }
             rememberProvider(provider) { it.endpoints[kind] = url }
@@ -264,6 +265,7 @@ private suspend fun apiPostEdits(
     prompt: String,
     sp: Map<String, String>,
     refs: List<String>,
+    retryAfterClear: Boolean = true,
 ): JsonObject {
     val build = {
         val builder = MultipartBody.Builder().setType(MultipartBody.FORM)
@@ -290,6 +292,11 @@ private suspend fun apiPostEdits(
         } catch (e: Exception) {
             if (e.message?.contains("HTTP 404") == true || e.message?.contains("HTTP 405") == true) {
                 lastErr = e
+                // 对齐 web apiPostEdits：记忆端点失效时清除并重新探测候选端点
+                if (remembered != null && retryAfterClear) {
+                    rememberProvider(provider) { it.endpoints.remove("imageEdit") }
+                    return apiPostEdits(provider, model, prompt, sp, refs, retryAfterClear = false)
+                }
                 continue
             }
             throw e
@@ -345,15 +352,32 @@ suspend fun generateImage(
 
     suspend fun callEdits(): ByteArray = extractImage(apiPostEdits(provider, model, prompt, sp, refs))
 
-    if (hasRefs && caps.refMode == "edits") return ImageRepo.save(callEdits(), category, prefix)
+    fun isImageSizeError(msg: String): Boolean = Regex(
+        "尺寸|size.{0,24}(无效|不支持|错误|invalid|not allowed|exceeds)|invalid.{0,24}size|resolution.{0,24}(invalid|unsupported)|像素|exceeds|maximum.*size",
+        RegexOption.IGNORE_CASE,
+    ).containsMatchIn(msg)
+
+    fun sizeReject(channel: String, msg: String): IllegalStateException = IllegalStateException(
+        "[$model] $channel 尺寸参数被拒绝：档位 ${size.uppercase()} / 比例 ${ratio.ifEmpty { "1:1" }} → $sp。" +
+            "请检查该模型的 imageSizeFormat 标注（tier=档位+比例 / px=精确像素）是否与服务商实际支持一致；原始错误：${msg.take(180)}",
+    )
+
+    if (hasRefs && caps.refMode == "edits") {
+        return try {
+            ImageRepo.save(callEdits(), category, prefix)
+        } catch (e: Exception) {
+            val msg = e.message.orEmpty()
+            if (isImageSizeError(msg)) throw sizeReject("images/edits", msg)
+            throw e
+        }
+    }
 
     return try {
-        val data = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps, refs))
+        val data = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps, refs), 360_000)
         ImageRepo.save(extractImage(data), category, prefix)
     } catch (e: Exception) {
         val msg = e.message.orEmpty()
-        val isSizeError = Regex("尺寸|size.{0,24}(无效|不支持|错误|invalid|not allowed|exceeds)|invalid.{0,24}size|像素|maximum.*size", RegexOption.IGNORE_CASE).containsMatchIn(msg)
-        if (isSizeError) throw IllegalStateException("[$model] images/generations 尺寸参数被拒绝：$sp；原始错误：${msg.take(180)}")
+        // 降级顺序逐条对齐 web：参考图不被 generations 接受 → 改走 edits；不认标记 → 去掉；尺寸被拒 → 诊断文案
         if (hasRefs && caps.refMode != "edits" && Regex("unexpected_image_input|不接受参考图|不接受.*蒙版|图片编辑接口", RegexOption.IGNORE_CASE).containsMatchIn(msg)) {
             rememberProvider(provider) {
                 it.modelCaps[model] = (it.modelCaps[model] ?: ModelCaps()).copy(refMode = "edits")
@@ -361,13 +385,15 @@ suspend fun generateImage(
             return ImageRepo.save(callEdits(), category, prefix)
         }
         val isParamFlag = Regex("unknown parameter|unexpected parameter|unsupported parameter|return_base64|response_format|extra_body", RegexOption.IGNORE_CASE).containsMatchIn(msg)
+            && !isImageSizeError(msg)
         if (caps.noResponseFormatFlags != true && isParamFlag) {
             rememberProvider(provider) {
                 it.modelCaps[model] = (it.modelCaps[model] ?: ModelCaps()).copy(noResponseFormatFlags = true)
             }
-            val data2 = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps.copy(noResponseFormatFlags = true), refs))
+            val data2 = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps.copy(noResponseFormatFlags = true), refs), 360_000)
             return ImageRepo.save(extractImage(data2), category, prefix)
         }
+        if (isImageSizeError(msg)) throw sizeReject("images/generations", msg)
         throw e
     }
 }
@@ -398,11 +424,21 @@ fun resolveModel(key: String, kind: String): Pair<Provider, String> {
     return p to m
 }
 
+/** 逐字对齐 web ai.ts 的模型分类正则 */
+private val NON_TEXT_MODEL_RE = Regex(
+    "image|img|flux|dall|sd3|sdxl|seedream|seededit|seedance|banana|kolors|cogview|photo|picture|vision-?gen|ideogram|recraft|midjourney|veo|kling|sora|runway|muse|firefly|adx3|minimax-h3|video",
+    RegexOption.IGNORE_CASE,
+)
+private val IMAGE_MODEL_RE = Regex(
+    "image|img|flux|dall|sd3|sdxl|seedream|seededit|banana|kolors|cogview|photo|picture|vision-?gen|ideogram|recraft|midjourney|muse|adx3|qwen-image|wan2",
+    RegexOption.IGNORE_CASE,
+)
+
 /** 服务商连通性测试：逐个尝试已启用的文本模型（对齐 web testProvider） */
 suspend fun testProvider(provider: Provider): String {
-    val nonText = Regex("seedance|suno|tts|speech|music|video|omni_flash|wan2|vidu|hailuo|happyhorse|pixverse|mj_imagine|kling-avatar", RegexOption.IGNORE_CASE)
+    val t0 = System.currentTimeMillis()
     val candidates = provider.chatModels.filter {
-        provider.modelEnabled[it] != false && !nonText.containsMatchIn(it)
+        provider.modelEnabled[it] != false && !NON_TEXT_MODEL_RE.containsMatchIn(it)
     }.take(6)
     if (candidates.isEmpty()) return "该服务商没有可用文本模型（仅有图像/视频模型），无法用文本请求检测"
     val failures = mutableListOf<String>()
@@ -411,7 +447,7 @@ suspend fun testProvider(provider: Provider): String {
             val reply = chat(provider, model, listOf(
                 buildJsonObject("role" to JsonPrimitive("user"), "content" to JsonPrimitive("请回复两个字：正常")),
             ), 256)
-            return "连通正常（模型 $model）：${reply.trim().take(40)}"
+            return "连通正常（${System.currentTimeMillis() - t0}ms，模型 $model）：${reply.trim().take(40)}"
         } catch (e: Exception) {
             val msg = e.message.orEmpty()
             failures.add("$model: ${msg.take(60)}")
@@ -425,8 +461,6 @@ suspend fun testProvider(provider: Provider): String {
 
 /** 从 /models 拉取模型列表并按图像/文本分类（对齐 web fetchModels） */
 suspend fun fetchModels(provider: Provider): Pair<MutableList<String>, MutableList<String>> {
-    val imageRe = Regex("image|banana|seedream|flux|gpt-image|mj_|midjourney|gk-image|wan2\\.\\d-image|kling-image|minimax-h3-image|qwen-image", RegexOption.IGNORE_CASE)
-    val nonTextRe = Regex("seedance|suno|tts|speech|music|video|omni_flash|wan2|vidu|hailuo|happyhorse|pixverse|mj_imagine|kling-avatar|r2v|i2v|t2v", RegexOption.IGNORE_CASE)
     val remembered = provider.endpoints["models"]
     val urls = if (remembered != null) listOf(remembered) else endpointCandidates(provider.baseUrl, "models")
     var lastErr: Exception? = null
@@ -450,8 +484,8 @@ suspend fun fetchModels(provider: Provider): Pair<MutableList<String>, MutableLi
                     ?: (obj["model"] as? JsonPrimitive)?.content
                     ?: (obj["name"] as? JsonPrimitive)?.content).orEmpty()
                 if (id.isBlank()) continue
-                if (nonTextRe.containsMatchIn(id)) {
-                    if (imageRe.containsMatchIn(id)) images.add(id)
+                if (NON_TEXT_MODEL_RE.containsMatchIn(id)) {
+                    if (IMAGE_MODEL_RE.containsMatchIn(id)) images.add(id)
                     continue
                 }
                 chats.add(id)
@@ -459,12 +493,17 @@ suspend fun fetchModels(provider: Provider): Pair<MutableList<String>, MutableLi
             return images to chats
         } catch (e: Exception) {
             lastErr = e
-            // 对齐 web fetchModels：记忆端点失效（404/405）时清除记忆并重新探测候选端点
-            if (remembered != null && (e.message?.contains("HTTP 404") == true || e.message?.contains("HTTP 405") == true)) {
-                rememberProvider(provider) { it.endpoints.remove("models") }
-                return fetchModels(provider)
+            val msg = e.message.orEmpty()
+            if (msg.contains("HTTP 404") || msg.contains("HTTP 405")) {
+                // 记忆端点失效时清除记忆并以已清副本重新探测（provider 是值对象，必须传副本，否则无限递归）
+                if (remembered != null) {
+                    rememberProvider(provider) { it.endpoints.remove("models") }
+                    return fetchModels(provider.copy(endpoints = (provider.endpoints - "models").toMutableMap()))
+                }
+                continue
             }
+            throw IllegalStateException("拉取模型失败 ${msg.take(300)}")
         }
     }
-    throw IllegalStateException("拉取模型失败：${lastErr?.message?.take(200)}")
+    throw IllegalStateException("拉取模型失败：所有端点候选均不可用（${urls.joinToString(", ")}）：${lastErr?.message}")
 }

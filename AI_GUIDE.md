@@ -174,3 +174,14 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **设置与画风边界**：违禁词保存 trim + 去重（`PUT /banned-words`）；模型下拉为所有用途的当前值补齐已停用选项（`ModelSelect`）；`StyleEditDialog` 编辑为禁用时回退默认画风并清项目级 `styleId`，新建默认名「新画风」
 - **服务商边界**：`testProvider` 对「返回内容为空」继续试下一个、`fetchModels` 记忆端点 404/405 时清除记忆并重新探测（对齐 web `ai.ts`）；`regenerateDescs` 每批写回同步 `updatedAt`
 - 复核已一致：`useModelPicker` / `groupedModelOptions` / `modelKey` 编码、`DESKTOP_PROMPT_TEMPLATES` 四条模板、`/enhance/all` 与 `_hd` 原图对比、`writeRegenDescs` 逐字段、水印默认名「项目名 001」
+
+## 二十、AI 客户端与数据迁移边界复查（对照 gitee master c497635）
+
+- **页生图缺图兜底提示**：`Parser.generatePageImage` 的 `missingMajorAssets` 对齐 web——纳入主要道具、只提示 `importance == "major"` 的缺图资产，文案带「角色/场景/道具」类型与「建议出图后重新生成本页以恢复参考图一致性」
+- **请求超时生效**：`AiClient.execute` 使用 `client.newBuilder().callTimeout(timeoutMs)`（OkHttp `Request.Builder` 无 `callTimeout`），`apiPost` 增加 `timeoutMs` 透传；图像 generations 用 360s、chat 600s、edits 360s、/models 30s，对齐 web `IMAGE_TIMEOUT` / `TEXT_TIMEOUT`
+- **端点记忆容错**：`apiPostEdits` 记忆端点 404/405 时清除 `imageEdit` 并重新探测；修复 `fetchModels` 记忆端点 404/405 清除后递归传值对象导致的**无限递归**（改传清除了 `models` 的 `provider.copy`）
+- **生图降级顺序与诊断**：`generateImage` 按 web 顺序先判参考图改走 `edits`、再判 `noResponseFormatFlags`、最后判尺寸错误；补齐 `resolution...(invalid|unsupported)` 识别与 `isParamFlagError` 排除尺寸错误；`edits` 与 `generations` 尺寸被拒均输出含档位/比例/实际传参与 `imageSizeFormat` 诊断建议的文案
+- **模型分类正则**：`testProvider` / `fetchModels` 的 `NON_TEXT_MODEL_RE` / `IMAGE_MODEL_RE` 逐字对齐 web `ai.ts`（覆盖 img/dall/sd3/sdxl/kolors/cogview/ideogram/recraft/flux 等）；连通检测成功文案补耗时 `ms`
+- **数据迁移**：`Store.mergeBuiltin` 增补项目级失效 `styleId` 清理（对齐 web `migrate`），避免导入或升级后残留已停用/删除画风的绑定
+- 复核已一致：`missing` 提示不阻断生图、参考图顺序与 `maxRefs` 截断、`sizeStyleFor` 规则（`gpt-image`/`tt-image` 默认即 pixel）、`extractImage` 对 `b64_json`/`url`/`image_url` 的兼容、队列暂停/恢复/取消排队入口
+- 有意保留差异仍仅：导出（SAF 水印 PNG 导出，无水印设置弹窗与 ZIP/文件夹导出）、后台保活与自更新；超清增强为本地 Lanczos3+USM 的 Android 等价实现（JPEG `_hd` 输出，web 为 sharp Lanczos3+USM PNG `_hd`）

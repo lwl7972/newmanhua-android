@@ -114,8 +114,11 @@ object Store {
         if (s.styleId.isBlank()) s.styleId = b.styleId
         if (s.style.isBlank()) s.style = b.style
         // 默认画风失效（被停用/已删除）时写回第一个启用的画风（对齐 web migrate）
-        if (cur.styles.none { it.id == s.styleId && it.enabled })
+        val enabledIds = cur.styles.filter { it.enabled }.map { it.id }.toSet()
+        if (s.styleId !in enabledIds)
             s.styleId = cur.styles.find { it.enabled }?.id ?: cur.styles.firstOrNull()?.id ?: ""
+        // 项目绑定的画风若被停用/删除，清空绑定回退全局默认（对齐 web migrate）
+        for (p in cur.projects) if (p.styleId.isNotBlank() && p.styleId !in enabledIds) p.styleId = ""
         s.wmPosition = "right"
         return cur
     }
