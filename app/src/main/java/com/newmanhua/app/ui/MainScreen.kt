@@ -862,11 +862,12 @@ private fun AssetsTab(
 
     // 出图门槛（web 与 apk 统一口径：不拦截 minor，只按引用页数）：场景 ≥5 页、其他资产 ≥2 页；
     // 未达门槛不出资产图，分镜图由文字描述兜底。返回 null 表示可生成，否则为拒绝原因。
+    fun assetRefs(a: Asset): Int = pages.count { pg -> pg.panels.any { pn ->
+        if (a.type == "scene") pn.scene.trim() == a.name
+        else pn.characters.contains(a.id) || pn.props.contains(a.id)
+    } }
     fun assetGuard(a: Asset): String? {
-        val refs = pages.count { pg -> pg.panels.any { pn ->
-            if (a.type == "scene") pn.scene.trim() == a.name
-            else pn.characters.contains(a.id) || pn.props.contains(a.id)
-        } }
+        val refs = assetRefs(a)
         val minRefs = if (a.type == "scene") 5 else 2
         return if (refs < minRefs) "仅被 $refs 页引用（低于场景≥5页/其他≥2页的出图门槛），分镜图会用文字描述兜底" else null
     }
@@ -907,7 +908,7 @@ private fun AssetsTab(
             Text("资产（$done/${assets.size}）", fontWeight = FontWeight.Bold, fontSize = 15.sp)
             Spacer(Modifier.weight(1f))
             OutlinedButton(onClick = { confirmReext = true }, enabled = assets.isNotEmpty()) { Text("批量重提取") }
-            Button(onClick = { confirmBatch = true }, enabled = assets.isNotEmpty()) { Text("批量生成") }
+            Button(onClick = { confirmBatch = true }, enabled = assets.isNotEmpty()) { Text("批量生成资产图") }
         }
         if (assets.isEmpty()) {
             Text("请先在「小说」页解析", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -920,10 +921,12 @@ private fun AssetsTab(
         }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
             items(assets, key = { it.id }) { a ->
+                // 对齐 web AssetEditor：生成中隐藏旧图、禁用生图与增强按钮
+                val isGenerating = a.status == "generating"
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            val file = a.image?.let { ImageRepo.abs(it) }
+                            val file = if (isGenerating) null else a.image?.let { ImageRepo.abs(it) }
                             if (file != null) {
                                 AsyncImage(
                                     model = file, contentDescription = a.name, contentScale = ContentScale.Crop,
@@ -935,22 +938,27 @@ private fun AssetsTab(
                                     Modifier.size(64.dp).clip(RoundedCornerShape(6.dp))
                                         .background(MaterialTheme.colorScheme.surfaceVariant),
                                     contentAlignment = Alignment.Center,
-                                ) { Text("无图", fontSize = 11.sp) }
+                                ) { Text(if (isGenerating) "生成中…" else "未出图", fontSize = 11.sp) }
                             }
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text("${a.name}（${if (a.type == "character") "角色" else if (a.type == "scene") "场景" else "道具"}）", fontWeight = FontWeight.Medium)
+                                Text("${if (a.importance == "major") "主要" else "次要"} · 引用 ${assetRefs(a)} 页", fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(a.anchor.take(60), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            TextButton(onClick = {
-                                val guard = assetGuard(a)
-                                if (guard != null) { onNotify("「${a.name}」不生成资产图：$guard"); return@TextButton }
-                                runTask("生成资产 ${a.name}") { p ->
-                                    generateAssetImage(a.id) { onProgress(it) }
-                                    onRefresh(); onNotify("资产「${a.name}」完成")
+                            TextButton(
+                                enabled = !isGenerating,
+                                onClick = {
+                                    val guard = assetGuard(a)
+                                    if (guard != null) { onNotify("「${a.name}」不生成资产图：$guard"); return@TextButton }
+                                    runTask("生成资产 ${a.name}") { p ->
+                                        generateAssetImage(a.id) { onProgress(it) }
+                                        onRefresh(); onNotify("资产「${a.name}」完成")
+                                    }
                                 }
-                            }) { Text(if (a.image.isNullOrBlank()) "生成" else "重生成") }
+                            ) { Text(if (isGenerating) "生成中…" else if (a.image.isNullOrBlank()) "生成" else "重生成") }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
                             TextButton(onClick = { editing = a.copy() }) { Text("编辑设定") }
@@ -969,7 +977,7 @@ private fun AssetsTab(
                                 pickImage.launch(arrayOf("image/*"))
                             }) { Text("传设定图") }
                             if (!a.image.isNullOrBlank()) {
-                                TextButton(onClick = {
+                                TextButton(enabled = !isGenerating, onClick = {
                                     runTask("增强资产 ${a.name}") { p ->
                                         Enhancer.enhanceAsset(a.id, onProgress)
                                         onRefresh(); onNotify("已增强，点图可左右对比")
@@ -1249,6 +1257,14 @@ private fun StoryboardTab(
             LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(shown, key = { it.id }) { page ->
                     val no = pages.indexOfFirst { it.id == page.id } + 1
+                    // 对齐 web BoardRow：生成中隐藏旧图并禁用生成/删除，展示本页绑定的场景与角色/道具（预设）
+                    val isGenerating = page.status == "generating"
+                    val allAssets = data?.let { it.characters + it.scenes + it.props }.orEmpty()
+                    val bound = buildList {
+                        page.panels.map { it.scene }.filter { it.isNotBlank() }.distinct().forEach { add("场·$it") }
+                        page.panels.flatMap { it.characters + it.props }.distinct()
+                            .map { id -> allAssets.find { a -> a.id == id }?.name ?: id }.forEach { add(it) }
+                    }
                     Card(Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(
@@ -1258,7 +1274,7 @@ private fun StoryboardTab(
                                 },
                                 modifier = Modifier.size(36.dp),
                             )
-                            val file = page.image?.let { ImageRepo.abs(it) }
+                            val file = if (isGenerating) null else page.image?.let { ImageRepo.abs(it) }
                             if (file != null) {
                                 AsyncImage(
                                     model = file, contentDescription = "第 $no 页",
@@ -1271,7 +1287,7 @@ private fun StoryboardTab(
                                     Modifier.size(56.dp).clip(RoundedCornerShape(6.dp))
                                         .background(MaterialTheme.colorScheme.surfaceVariant),
                                     contentAlignment = Alignment.Center,
-                                ) { Text("无图", fontSize = 11.sp) }
+                                ) { Text(if (isGenerating) "生成中…" else "无图", fontSize = 11.sp) }
                             }
                             Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f)) {
@@ -1281,6 +1297,11 @@ private fun StoryboardTab(
                                     fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                if (bound.isNotEmpty()) Text(
+                                    "预设：" + bound.take(6).joinToString(" · ") + if (bound.size > 6) " +${bound.size - 6}" else "",
+                                    fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                                 if (page.status == "error") Text(
                                     page.error.orEmpty(), fontSize = 10.sp, color = MaterialTheme.colorScheme.error,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -1288,22 +1309,28 @@ private fun StoryboardTab(
                             }
                             Column {
                                 TextButton(onClick = { detailPageId = page.id }) { Text("详情") }
-                                TextButton(onClick = {
-                                    runTask("生成第 $no 页") { p ->
-                                        generatePageLog(page.id, { onProgress(it) }, logs, onRefresh)
-                                        onRefresh()
-                                    }
-                                }) { Text(if (page.image.isNullOrBlank()) "生成" else "重生成") }
-                                TextButton(onClick = {
-                                    // 对齐 web deleteFrom(idx)：与桌面端「向上合并」删除行等效，删除该行至末尾
-                                    val label = if (no == pages.size) "第 $no 页" else "第 $no ~ ${pages.size} 页"
-                                    askConfirm("删除$label？（与桌面端「向上合并」删除行等效，删除后不可恢复）") {
-                                        runTask("删除分镜行") {
-                                            Store.deletePages(no, pages.size)
-                                            onRefresh(); onNotify("已删除$label")
+                                TextButton(
+                                    enabled = !isGenerating,
+                                    onClick = {
+                                        runTask("生成第 $no 页") { p ->
+                                            generatePageLog(page.id, { onProgress(it) }, logs, onRefresh)
+                                            onRefresh()
                                         }
-                                    }
-                                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                                    },
+                                ) { Text(if (isGenerating) "生成中…" else if (page.image.isNullOrBlank()) "生成" else "重生成") }
+                                TextButton(
+                                    enabled = !isGenerating,
+                                    onClick = {
+                                        // 对齐 web deleteFrom(idx)：与桌面端「向上合并」删除行等效，删除该行至末尾
+                                        val label = if (no == pages.size) "第 $no 页" else "第 $no ~ ${pages.size} 页"
+                                        askConfirm("删除$label？（与桌面端「向上合并」删除行等效，删除后不可恢复）") {
+                                            runTask("删除分镜行") {
+                                                Store.deletePages(no, pages.size)
+                                                onRefresh(); onNotify("已删除$label")
+                                            }
+                                        }
+                                    },
+                                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
                             }
                         }
                     }
@@ -1628,9 +1655,12 @@ private fun PageDetailDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = { onSaveOverride(if (override.trim() == autoPrompt.trim()) "" else override.trim()) }) { Text("保存手改") }
                     if (!page.image.isNullOrBlank()) {
-                        TextButton(onClick = onCompare) { Text("查看/对比") }
-                        TextButton(onClick = onEnhance) { Text(if (Enhancer.isEnhanced(page.image)) "已增强" else "超清增强") }
-                        TextButton(onClick = onClearImage, colors = ButtonDefaults.textButtonColors(
+                        val isGenerating = page.status == "generating"
+                        TextButton(enabled = !isGenerating, onClick = onCompare) { Text("查看/对比") }
+                        TextButton(enabled = !isGenerating && !Enhancer.isEnhanced(page.image), onClick = onEnhance) {
+                            Text(if (Enhancer.isEnhanced(page.image)) "已增强" else "超清增强")
+                        }
+                        TextButton(enabled = !isGenerating, onClick = onClearImage, colors = ButtonDefaults.textButtonColors(
                             contentColor = MaterialTheme.colorScheme.error)) { Text("清空图片") }
                     }
                 }
@@ -1680,16 +1710,17 @@ private fun SettingsTab(
     }
     var showBanned by remember { mutableStateOf(false) }
     var showPrompts by remember { mutableStateOf(false) }
-    fun options(kind: String, current: String): List<String> {
+    // 对齐 web ModelSelect：任一用途持久化的模型若已停用，仍补进选项避免选中值凭空消失
+    fun options(kind: String, vararg currents: String): List<String> {
         val list = Store.data.providers.filter { it.enabled }.flatMap { p ->
             val models = if (kind == "chat") p.chatModels else p.imageModels
             models.filter { p.modelEnabled[it] != false }.map { "${p.id}:$it" }
         }.toMutableList()
-        if (current.isNotBlank() && current !in list) list.add(0, current)
+        for (cur in currents.reversed()) if (cur.isNotBlank() && cur !in list) list.add(0, cur)
         return list
     }
-    val chatOptions = options("chat", settings.chatModel)
-    val imageOptions = options("image", settings.pageModel)
+    val chatOptions = options("chat", settings.chatModel, settings.analyzeModel, settings.styleModel, settings.reextModel)
+    val imageOptions = options("image", settings.pageModel, settings.assetModel, settings.refModel, settings.imageModel)
 
     LazyColumn(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
@@ -1839,7 +1870,8 @@ private fun SettingsTab(
             initial = Store.data.bannedWords.joinToString("\n"),
             label = "违禁词列表",
             onSave = { text ->
-                val words = text.lines().map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+                // 对齐 web PUT /banned-words：trim + 去重
+                val words = text.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct().toMutableList()
                 scope.launch { Store.update { it.bannedWords = words }; onRefresh(); onNotify("已保存 ${words.size} 个违禁词") }
             },
             onClose = { showBanned = false },

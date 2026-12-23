@@ -165,3 +165,12 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - 复核确认为 web 零调用死代码、不迁移：`splitLongPanel` / `repageSegmentAtomic` / `varyShotAngle` / `buildAnalyzeMessages` / `buildAssetExtractMessages` / `buildAssetAuditMessages` / `buildBubbleSplitMessages` / `buildPagePrompt` / `buildSinglePanelPrompt` / `EDGE_*`；`buildDesktopShotImagePrompt` 为活跃模板，与 Android `Prompts.autoPagePrompt` 逐字一致
 - 复核已一致：S2C 分块与跨条目续行并回、超限安全重切、FJC 批 20 上文 5 与格序重排、13 条系统画风逐字一致、报告引用统计与耗时格式、队列/断点保活
 - 有意保留的 UI 布局差异：资产页 Android 为按引用降序的单列表，web 为角色/场景/道具三页签（道具为 0 时隐藏）；功能与数据一致
+
+## 十九、前端交互与生成状态边界复查（对照 gitee master c497635）
+
+- **生成中 / 失败状态**：`Parser.generateAssetImage`／`generatePageImage` 入队即置 `status="generating"`（资产生图同步删旧图），失败时落 `status="error"` + 300 字内错误；资产卡片与分镜卡片生成中隐藏旧图、显示「生成中…」并禁用生成/删除/增强，失败显示错误文案（对齐 web `queueAssetImage`、`/pages/:pageId/image`、`AssetEditor`、`BoardRow` 的 `isGenerating`）
+- **分镜卡片「预设」展示**：按 web `BoardRow` 展示本页绑定场景（`场·` 前缀）与角色/道具，最多 6 项 +N；资产卡片补「主要/次要 · 引用 N 页」与 `assetRefs` 复用
+- **单资产重提取状态**：`ExtraTasks.reextractAsset` 入队即置 `generating`、按 `projectId` 定位防止切项目写错、失败写 `error` 并复位状态（对齐 web `startReextractTask`）
+- **设置与画风边界**：违禁词保存 trim + 去重（`PUT /banned-words`）；模型下拉为所有用途的当前值补齐已停用选项（`ModelSelect`）；`StyleEditDialog` 编辑为禁用时回退默认画风并清项目级 `styleId`，新建默认名「新画风」
+- **服务商边界**：`testProvider` 对「返回内容为空」继续试下一个、`fetchModels` 记忆端点 404/405 时清除记忆并重新探测（对齐 web `ai.ts`）；`regenerateDescs` 每批写回同步 `updatedAt`
+- 复核已一致：`useModelPicker` / `groupedModelOptions` / `modelKey` 编码、`DESKTOP_PROMPT_TEMPLATES` 四条模板、`/enhance/all` 与 `_hd` 原图对比、`writeRegenDescs` 逐字段、水印默认名「项目名 001」

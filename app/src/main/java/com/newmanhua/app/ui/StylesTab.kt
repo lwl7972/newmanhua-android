@@ -47,7 +47,7 @@ fun StylesTab(
     var uploadRefFor by remember { mutableStateOf<Style?>(null) }
 
     fun startNew() {
-        editing = Style(id = "st_${System.currentTimeMillis()}", name = "新建画风", category = "自定义", prompt = "")
+        editing = Style(id = "st_${System.currentTimeMillis()}", name = "新画风", category = "自定义", prompt = "")
         showEdit = true
     }
 
@@ -214,6 +214,12 @@ fun StylesTab(
                     Store.update { d ->
                         val idx = d.styles.indexOfFirst { it.id == saved.id }
                         if (idx >= 0) d.styles[idx] = saved else d.styles.add(0, saved)
+                        // 对齐 web PUT /styles/:id：停用默认画风时回退到第一个启用的画风并清项目级绑定
+                        if (!saved.enabled) {
+                            if (d.settings.styleId == saved.id)
+                                d.settings.styleId = d.styles.find { it.enabled }?.id ?: ""
+                            for (p in d.projects) if (p.styleId == saved.id) p.styleId = ""
+                        }
                         if (d.settings.styleId == saved.id) d.settings.style = saved.prompt
                     }
                     showEdit = false; onRefresh(); onNotify("画风已保存")

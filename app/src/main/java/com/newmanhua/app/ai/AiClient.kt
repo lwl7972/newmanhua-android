@@ -404,7 +404,7 @@ suspend fun testProvider(provider: Provider): String {
     val candidates = provider.chatModels.filter {
         provider.modelEnabled[it] != false && !nonText.containsMatchIn(it)
     }.take(6)
-    if (candidates.isEmpty()) return "该服务商没有可用文本模型，无法用文本请求检测"
+    if (candidates.isEmpty()) return "该服务商没有可用文本模型（仅有图像/视频模型），无法用文本请求检测"
     val failures = mutableListOf<String>()
     for (model in candidates) {
         try {
@@ -415,7 +415,9 @@ suspend fun testProvider(provider: Provider): String {
         } catch (e: Exception) {
             val msg = e.message.orEmpty()
             failures.add("$model: ${msg.take(60)}")
+            // 鉴权失败换模型无用，立即停止；正文为空则继续试下一个（对齐 web testProvider）
             if (Regex("401|403|unauthorized|invalid.*(api.?key|token)|鉴权", RegexOption.IGNORE_CASE).containsMatchIn(msg)) break
+            if (Regex("返回内容为空|content.*empty", RegexOption.IGNORE_CASE).containsMatchIn(msg)) continue
         }
     }
     return "检测失败：${failures.take(3).joinToString("；").take(300)}"
@@ -457,8 +459,10 @@ suspend fun fetchModels(provider: Provider): Pair<MutableList<String>, MutableLi
             return images to chats
         } catch (e: Exception) {
             lastErr = e
+            // 对齐 web fetchModels：记忆端点失效（404/405）时清除记忆并重新探测候选端点
             if (remembered != null && (e.message?.contains("HTTP 404") == true || e.message?.contains("HTTP 405") == true)) {
                 rememberProvider(provider) { it.endpoints.remove("models") }
+                return fetchModels(provider)
             }
         }
     }

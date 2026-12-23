@@ -345,6 +345,15 @@ suspend fun generateAssetImage(assetId: String, onProgress: (String) -> Unit): S
     val asset = d.activeProject()?.data?.let { dd ->
         (dd.characters + dd.scenes + dd.props).find { it.id == assetId }
     } ?: throw IllegalStateException("资产不存在")
+    // 对齐 web queueAssetImage：入队即删旧图并置 generating；失败时落 error 状态供卡片展示
+    Store.update { st ->
+        val a = st.activeProject()?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
+        if (a != null) {
+            a.image?.let { ImageRepo.delete(it) }
+            a.image = null; a.status = "generating"; a.error = null
+        }
+    }
+    try {
     val settings = d.settings
     val styleText = Store.currentStyleText()
     val (provider, imageModel) = resolveModel(settings.assetModel.ifBlank { settings.imageModel }, "image")
@@ -369,14 +378,6 @@ suspend fun generateAssetImage(assetId: String, onProgress: (String) -> Unit): S
     val prompt = Prompts.buildAssetPrompt(asset, styleText, sheet) +
         (if (refs.isNotEmpty()) "\n（附参考图：仅用于保持人物长相与形象的一致性，脸型五官以参考图为准；服装、画风与构图仍严格按上面的描述执行）" else "")
 
-    // 先删旧图再生成（与 web 一致：失败不恢复）
-    Store.update { st ->
-        val a = st.activeProject()?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
-        if (a != null) {
-            a.image?.let { ImageRepo.delete(it) }
-            a.image = null; a.status = "generating"; a.error = null
-        }
-    }
     onProgress("生成资产图「${asset.name}」")
     val image = retryRateLimit(6, onProgress, providerId = provider.id) {
         generateImage(
@@ -389,6 +390,13 @@ suspend fun generateAssetImage(assetId: String, onProgress: (String) -> Unit): S
         if (a != null) { a.image = image; a.status = "done"; a.error = null }
     }
     image
+    } catch (e: Exception) {
+        Store.update { st ->
+            val a = st.activeProject()?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
+            if (a != null) { a.status = "error"; a.error = e.message?.take(300) ?: "资产生图失败" }
+        }
+        throw e
+    }
 }
 
 /** 分镜页生图：先删旧图再生成，参考图顺序与提示词序号映射严格一致 */
@@ -397,6 +405,13 @@ suspend fun generatePageImage(pageId: String, onProgress: (String) -> Unit): Str
     val data = d.activeProject()?.data ?: throw IllegalStateException("尚未解析小说")
     val pageIdx = data.pages.indexOfFirst { it.id == pageId }
     if (pageIdx < 0) throw IllegalStateException("页不存在")
+    // 对齐 web /pages/:pageId/image：入队前持久化 generating，失败时落 error 状态供卡片展示
+    Store.update { st ->
+        st.activeProject()?.data?.pages?.find { it.id == pageId }?.let {
+            it.status = "generating"; it.error = null
+        }
+    }
+    try {
     val settings = d.settings
     val (provider, imageModel) = resolveModel(settings.pageModel.ifBlank { settings.imageModel }, "image")
     val maxRefs = provider.modelCaps[imageModel]?.maxRefs ?: 4
@@ -451,6 +466,14 @@ suspend fun generatePageImage(pageId: String, onProgress: (String) -> Unit): Str
         }
     }
     image
+    } catch (e: Exception) {
+        Store.update { st ->
+            st.activeProject()?.data?.pages?.find { it.id == pageId }?.let {
+                it.status = "error"; it.error = e.message?.take(300) ?: "分镜生图失败"
+            }
+        }
+        throw e
+    }
 }
 
 /** 批量生图：并发可调，逐页写日志回调；支持队列暂停/取消排队（对齐 web /tasks 控制） */

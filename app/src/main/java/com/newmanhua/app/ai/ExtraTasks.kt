@@ -69,13 +69,15 @@ suspend fun regenerateDescs(projectId: String, clearOverride: Boolean, onProgres
                 }
             }
             Store.update { st ->
-                val cur = st.projects.find { it.id == projectId }?.data ?: return@update
+                val p = st.projects.find { it.id == projectId } ?: return@update
+                val cur = p.data ?: return@update
                 for (i in b until end) {
                     val pg = cur.pages.getOrNull(i) ?: continue
                     pg.description = descs[i]
                     for (pn in pg.panels) pn.imagePrompt = descs[i]
                     if (clearOverride) pg.promptOverride = null
                 }
+                p.updatedAt = System.currentTimeMillis()
             }
         }
         "已重新生成 ${shots.size} 条分镜描述词${if (clearOverride) "，并清空手改描述词" else "（手改描述词保留）"}"
@@ -387,10 +389,20 @@ suspend fun suggestNames(projectId: String? = null): List<String> = withContext(
 suspend fun reextractAsset(assetId: String, onProgress: (String) -> Unit): String = withContext(Dispatchers.IO) {
     val d = Store.data
     val project = d.activeProject() ?: throw IllegalStateException("没有活动项目")
+    val projectId = project.id
     val novel = project.novelText.trim()
     if (novel.isEmpty()) throw IllegalStateException("小说内容为空，无法重新提取")
     val asset = project.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
         ?: throw IllegalStateException("资产不存在")
+    // 对齐 web startReextractTask：入队即置 generating，结束/失败均按是否有图复位
+    Store.update { st ->
+        st.projects.find { it.id == projectId }?.data?.let { dd ->
+            (dd.characters + dd.scenes + dd.props).find { it.id == assetId }?.let {
+                it.status = "generating"; it.error = null
+            }
+        }
+    }
+    try {
     val settings = d.settings
     val styleText = Store.currentStyleText()
     val (provider, chatModel) = resolveModel(settings.chatModel, "chat")
@@ -419,7 +431,7 @@ suspend fun reextractAsset(assetId: String, onProgress: (String) -> Unit): Strin
     val bodyFields = listOf("gender", "age", "height", "weight", "bodyType")
         .associateWith { k -> textOf(obj[k]).takeIf { it.isNotEmpty() } }
     Store.update { st ->
-        st.activeProject()?.data?.let { dd ->
+        st.projects.find { it.id == projectId }?.data?.let { dd ->
             (dd.characters + dd.scenes + dd.props).find { it.id == assetId }?.let { a ->
                 if (anchor.isNotEmpty()) a.anchor = anchor
                 if (brief.isNotEmpty()) a.brief = brief
@@ -433,10 +445,23 @@ suspend fun reextractAsset(assetId: String, onProgress: (String) -> Unit): Strin
                 }
                 a.status = if (a.image.isNullOrBlank()) "idle" else "done"
                 a.error = null
+                st.projects.find { it.id == projectId }?.updatedAt = System.currentTimeMillis()
             }
         }
     }
     "已重新提取「${asset.name}」设定"
+    } catch (e: Exception) {
+        val msg = "重新提取失败：${e.message?.take(200) ?: "未知错误"}"
+        Store.update { st ->
+            st.projects.find { it.id == projectId }?.data?.let { dd ->
+                (dd.characters + dd.scenes + dd.props).find { it.id == assetId }?.let { a ->
+                    a.status = if (a.image.isNullOrBlank()) "idle" else "done"
+                    a.error = msg
+                }
+            }
+        }
+        throw IllegalStateException(msg, e)
+    }
 }
 
 /** 从参考图解析画风（视觉模型，对齐 web /styles/analyze-image / analyze-style 多图数组）：
