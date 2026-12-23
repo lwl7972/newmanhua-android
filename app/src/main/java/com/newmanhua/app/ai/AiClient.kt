@@ -39,10 +39,13 @@ private fun endpointCandidates(baseUrl: String, ep: String): List<String> {
 }
 
 private fun isConnectionError(e: Throwable): Boolean =
-    e is IOException && Regex("timeout|reset|refused|hang up|ECONNRESET|ETIMEDOUT|EOF", RegexOption.IGNORE_CASE)
-        .containsMatchIn(e.message.orEmpty())
+    e is java.net.UnknownHostException || (e is IOException &&
+        Regex("timeout|reset|refused|hang up|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|EOF", RegexOption.IGNORE_CASE)
+            .containsMatchIn(e.message.orEmpty()))
 
-private suspend fun <T> doFetch(block: () -> T): T {
+/** 统一 fetch：连接级网络抖动退避重试 2 次（0.8s / 1.6s）；仍失败则给出含 URL 与原因的可操作中文诊断
+ *  （对齐 web ai.ts doFetch）：长时间无响应提示换非推理模型，连接失败提示检查 Base URL / 网络 / 代理。 */
+private suspend fun <T> doFetch(url: String, block: () -> T): T {
     for (attempt in 0..2) {
         try {
             return withContext(Dispatchers.IO) { block() }
@@ -50,6 +53,20 @@ private suspend fun <T> doFetch(block: () -> T): T {
             if (attempt < 2 && isConnectionError(e)) {
                 delay(800L * (attempt + 1))
                 continue
+            }
+            if (isConnectionError(e)) {
+                val cause = e.message?.take(160).orEmpty()
+                if (e is java.net.SocketTimeoutException || Regex("timeout", RegexOption.IGNORE_CASE).containsMatchIn(cause)) {
+                    throw IllegalStateException(
+                        "请求超时（长时间无响应被中止）: $url。模型可能思考/生成过久（非流式接口要等全部生成完才返回）或服务商拥堵；若反复出现，建议换非推理模型",
+                        e,
+                    )
+                }
+                throw IllegalStateException(
+                    "无法连接 $url${if (cause.isNotBlank()) "（$cause）" else ""}${if (attempt > 0) "（已重试 $attempt 次）" else ""}。" +
+                        "请检查：Base URL 是否正确、网络/代理是否可达、服务商是否需要特殊网络环境",
+                    e,
+                )
             }
             throw e
         }
@@ -84,7 +101,7 @@ private suspend fun apiPost(provider: Provider, kind: String, ep: String, body: 
     val remembered = provider.endpoints[kind]
     if (remembered != null) {
         try {
-            val text = doFetch {
+            val text = doFetch(remembered) {
                 execute(
                     remembered,
                     Request.Builder().post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -102,7 +119,7 @@ private suspend fun apiPost(provider: Provider, kind: String, ep: String, body: 
     var lastErr: Exception? = null
     for (url in endpointCandidates(provider.baseUrl, ep)) {
         try {
-            val text = doFetch {
+            val text = doFetch(url) {
                 execute(
                     url,
                     Request.Builder().post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -301,7 +318,7 @@ private suspend fun apiPostEdits(
     var lastErr: Exception? = null
     for (url in candidates) {
         try {
-            val text = doFetch { execute(url, Request.Builder().post(build()).header("Authorization", "Bearer ${provider.apiKey}"), 360_000) }
+            val text = doFetch(url) { execute(url, Request.Builder().post(build()).header("Authorization", "Bearer ${provider.apiKey}"), 360_000) }
             if (remembered == null) rememberProvider(provider) { it.endpoints["imageEdit"] = url }
             return AppJson.parseToJsonElement(text) as JsonObject
         } catch (e: Exception) {
@@ -338,7 +355,7 @@ private suspend fun extractImage(data: JsonObject): ByteArray {
     val url = str(obj?.get("url")) ?: str(obj?.get("image_url"))
         ?: str((obj?.get("image_url") as? JsonObject)?.get("url"))
     if (!url.isNullOrBlank() && url.startsWith("http")) {
-        val bytes = doFetch {
+        val bytes = doFetch(url) {
             client.newCall(Request.Builder().url(url).build()).execute().use { r ->
                 if (!r.isSuccessful) throw IllegalStateException("下载生成图片失败 HTTP ${r.code}")
                 r.body?.bytes() ?: throw IllegalStateException("下载图片为空")
@@ -486,7 +503,7 @@ suspend fun fetchModels(provider: Provider): Pair<MutableList<String>, MutableLi
     var lastErr: Exception? = null
     for (url in urls) {
         try {
-            val text = doFetch {
+            val text = doFetch(url) {
                 execute(url, Request.Builder().get().header("Authorization", "Bearer ${provider.apiKey}"), 30_000)
             }
             rememberProvider(provider) { it.endpoints["models"] = url }

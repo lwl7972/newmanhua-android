@@ -197,3 +197,9 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - 复核确认为 web 前端零调用死代码、不迁移：`POST /generated/clear`（仅后端定义，App.tsx 无任何调用）；`POST /projects/export-folder`（导出范围差异，保留 SAF 水印 PNG 导出）
 - 复核已一致：`splitSentences` 全套（含 `stripSentenceSerials`/`formatOneSentencePerLine`/`isPunctuationOnlyEdit`/`locateLongSentences`）、`fixFjcDescOrder`、`applyBanned`、`stripTrailingPunctuation`、`collectRefs`、`newProject` 项目级样式默认、`mergeBuiltin` 系统画风只读与失效 styleId 清理、`chat` 的 `chatMaxTokens`/`reasoningMinTokens` 自适应、`resolveModel`、`testProvider`/`fetchModels` 分类正则、`sizeStyleFor`/`PIXEL_SIZE_TABLE`、`extractImage` 兼容结构
 - 有意保留差异仍仅：不拦截 `minor`（按用户明确口径，web 端仍有 minor 拦截而 apk 统一按引用页数）、导出（SAF 水印 PNG 导出）、后台保活与自更新；超清增强为本地 Lanczos3+USM 的 Android 等价实现
+
+### 二十二、启动自愈与错误诊断边界复查（对照 gitee master c497635）
+
+- **启动清理遗留 `generating` 状态**：`Store.init` 对齐 web `index.ts` 的启动自愈——遍历全部项目的资产（角色/场景/道具）与分镜页，把上次进程被杀后残留的 `generating` 置为 `error` 并写「服务重启导致任务中断，请重新生成」，同时写盘；避免资产/页永久卡在「生成中…」
+- **AI 客户端网络诊断文案**：`AiClient.doFetch` 新增 URL 参数，连接级错误重试 2 次（0.8s/1.6s）后按 web `ai.ts doFetch` 输出中文可操作诊断——超时提示「请求超时（长时间无响应被中止）…建议换非推理模型」，其余提示「无法连接 …请检查 Base URL / 网络 / 代理是否可达」并附重试次数；`isConnectionError` 补 `UnknownHostException` 与 `ENOTFOUND/EAI_AGAIN/EPIPE` 识别
+- **复核确认已一致**：`StylesTab` 启用画风优先排序（web `GET /styles`）、`setDefault` 同时写 `settings.styleId` 与 `settings.style`（web `StylesPage`）、`currentStyle` 全局唯一画风（项目级 `styleId` 为预留字段，web 端亦不消费）、`desktopTemplates.ts` 三大模板与 `prompts/*.txt` 逐字一致（角色设定板 4073 字 / 场景 667 字 / 分镜 497 字）、`style_analyze.txt` 4822 字逐字一致、`splitSentences` 全套、`regenerateDescs` 与 `refreshAssetStatLines`、`deletePages` 报告引用统计重算、`chat` 的 `max_tokens`/`reasoningMinTokens` 自适应与 600s 超时、`reconcilePromptEdges`/`EDGE_*` 在 web 中仅定义未调用（死代码，不迁移）

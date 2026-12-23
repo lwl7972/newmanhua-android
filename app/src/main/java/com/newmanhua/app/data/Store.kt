@@ -31,6 +31,27 @@ object Store {
                 .getOrElse { builtin }
                 .let { mergeBuiltin(it, builtin) }
         } else builtin
+        // 启动自愈（对齐 web index.ts）：队列在内存中，进程被杀后遗留的 generating 状态永远不会有任务更新，
+        // 统一置为 error，避免资产/页永久卡在「生成中…」
+        var stuck = 0
+        for (p in data.projects) {
+            val d = p.data ?: continue
+            for (a in d.characters + d.scenes + d.props) {
+                if (a.status == "generating") {
+                    a.status = "error"
+                    a.error = "服务重启导致任务中断，请重新生成"
+                    stuck++
+                }
+            }
+            for (pg in d.pages) {
+                if (pg.status == "generating") {
+                    pg.status = "error"
+                    pg.error = "服务重启导致任务中断，请重新生成"
+                    stuck++
+                }
+            }
+        }
+        if (stuck > 0) android.util.Log.i("Store", "启动清理：重置 $stuck 个遗留的 generating 状态为 error")
         persistLocked(data)
         // 启动时清理孤儿图片（例如上次生成中途进程被杀）
         ImageRepo.gc(data.collectRefs())
