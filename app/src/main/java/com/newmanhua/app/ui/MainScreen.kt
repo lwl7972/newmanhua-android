@@ -614,10 +614,10 @@ private fun AssetsTab(
     var pendingUpload by remember { mutableStateOf<Pair<String, String>?>(null) }
     val batchLog = remember { mutableStateListOf<String>() }
 
-    // 出图门槛（对齐 web assetImageGuard）：次要资产不生成图片；场景需被 ≥5 页引用、其他资产 ≥2 页；
-    // 未达门槛不出资产图，分镜图由文字描述兜底。返回 null 表示可生成，否则为拒绝原因。
+    // 出图门槛（对齐 web 前端按钮禁用条件）：只看引用页数、不按 importance 区分主次——
+    // 场景需被 ≥5 页引用、其他资产 ≥2 页；引用页数过少一律不生成资产图，分镜图用文字描述兜底。
+    // 返回 null 表示可生成，否则为拒绝原因。
     fun assetGuard(a: Asset): String? {
-        if (a.importance == "minor") return "次要资产不生成图片，仅通过提示词参与分镜"
         val refs = pages.count { pg -> pg.panels.any { pn ->
             if (a.type == "scene") pn.scene.trim() == a.name
             else pn.characters.contains(a.id) || pn.props.contains(a.id)
@@ -740,7 +740,7 @@ private fun AssetsTab(
         AlertDialog(
             onDismissRequest = { confirmBatch = false },
             title = { Text("批量生成资产图") },
-            text = { Text("符合出图条件的资产 ${eligible.size} 个（次要资产不生成；场景≥5页引用、其他≥2页，与 web 端门槛一致），未达门槛的 ${assets.size - eligible.size} 个将跳过（分镜图用文字兜底）。已有图片会先删除旧图再重新生成。确定继续吗？") },
+            text = { Text("符合出图条件的资产 ${eligible.size} 个（按引用页数：场景≥5页、其他≥2页，不区分主次），引用过少的 ${assets.size - eligible.size} 个将跳过（分镜图用文字兜底）。已有图片会先删除旧图再重新生成。确定继续吗？") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmBatch = false
