@@ -456,11 +456,17 @@ private fun NovelTab(
                 Button(
                     onClick = {
                         scope.launch {
-                            val p = Store.activeProject()
-                            if (p == null) Store.newProject(name, novel)
+                            val curId = Store.activeProject()?.id
+                            val trimmed = name.trim().ifEmpty { "未命名漫画" }
+                            // 对齐 web POST /projects 与 PUT /projects/:id：项目名必须唯一
+                            if (Store.data.projects.any { it.id != curId && it.name == trimmed }) {
+                                onNotify("已存在同名项目，项目名必须唯一")
+                                return@launch
+                            }
+                            if (curId == null) Store.newProject(trimmed, novel)
                             else Store.update { d ->
                                 val cur = d.activeProject() ?: return@update
-                                cur.name = name; cur.novelText = novel; cur.updatedAt = System.currentTimeMillis()
+                                cur.name = trimmed; cur.novelText = novel; cur.updatedAt = System.currentTimeMillis()
                             }
                             onRefresh(); onNotify("已保存")
                         }
@@ -910,6 +916,20 @@ private fun AssetsTab(
             OutlinedButton(onClick = { confirmReext = true }, enabled = assets.isNotEmpty()) { Text("批量重提取") }
             Button(onClick = { confirmBatch = true }, enabled = assets.isNotEmpty()) { Text("批量生成资产图") }
         }
+        // 对齐 web 资产设定页「本模块生图模型」：选择即自动保存到 settings.assetModel
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("本模块生图模型", fontSize = 11.sp)
+            Box(Modifier.weight(1f)) {
+                val curModel = Store.data.settings.assetModel
+                ModelSelect("", if (curModel.isBlank()) "默认（跟随上方）" else curModel,
+                    moduleImageOptions(curModel, Store.data.settings.imageModel), compact = true) { selected ->
+                        scope.launch {
+                            Store.update { it.settings.assetModel = if (selected.startsWith("默认")) "" else selected }
+                            onRefresh(); onNotify("资产模块生图模型已保存")
+                        }
+                    }
+            }
+        }
         if (assets.isEmpty()) {
             Text("请先在「小说」页解析", color = MaterialTheme.colorScheme.onSurfaceVariant)
             return@Column
@@ -1196,12 +1216,29 @@ private fun StoryboardTab(
         }
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("全部", "未生成", "已生成").forEachIndexed { i, label ->
-                FilterChip(
-                    selected = filter == i,
-                    onClick = { filter = i },
-                    label = { Text(label) },
-                )
+            // 对齐 web seg-filter：状态过滤按钮带实时数量
+            listOf("全部" to pages.size, "未生成" to (pages.size - doneCount), "已生成" to doneCount)
+                .forEachIndexed { i, (label, count) ->
+                    FilterChip(
+                        selected = filter == i,
+                        onClick = { filter = i },
+                        label = { Text("$label $count") },
+                    )
+                }
+        }
+        Spacer(Modifier.height(6.dp))
+        // 对齐 web 分镜工作台「本模块生图模型」：选择即自动保存到 settings.pageModel
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("本模块生图模型", fontSize = 11.sp)
+            Box(Modifier.weight(1f)) {
+                val curModel = Store.data.settings.pageModel
+                ModelSelect("", if (curModel.isBlank()) "默认（跟随上方）" else curModel,
+                    moduleImageOptions(curModel, Store.data.settings.imageModel), compact = true) { selected ->
+                        scope.launch {
+                            Store.update { it.settings.pageModel = if (selected.startsWith("默认")) "" else selected }
+                            onRefresh(); onNotify("分镜模块生图模型已保存")
+                        }
+                    }
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -1871,6 +1908,7 @@ private fun SettingsTab(
             title = "违禁词（每行一个）",
             initial = Store.data.bannedWords.joinToString("\n"),
             label = "违禁词列表",
+            hint = "解析小说生成对白气泡时，命中违禁词的内容会被 AI「划掉」保留原词（删除线效果）；资产描述与图片提示词中不出现这些词。对已解析的项目重新解析即可生效。示例效果：~~违禁词~~（保留原词、显示删除线）。图片提示词会自动剥除划线标记。",
             onSave = { text ->
                 // 对齐 web PUT /banned-words：trim + 去重
                 val words = text.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct().toMutableList()
@@ -1884,15 +1922,25 @@ private fun SettingsTab(
     }
 }
 
+/** 模块级生图模型下拉选项（对齐 web ModelSelect + groupedModelOptions）：
+ *  首项留空表示跟随系统默认；已停用的当前模型仍补进选项，避免选中值凭空消失。 */
+internal fun moduleImageOptions(vararg currents: String): List<String> {
+    val enabled = Store.data.providers.filter { it.enabled }.flatMap { p ->
+        p.imageModels.filter { p.modelEnabled[it] != false }.map { "${p.id}:$it" }
+    }.toMutableList()
+    for (cur in currents.reversed()) if (cur.isNotBlank() && cur !in enabled) enabled.add(0, cur)
+    return listOf("默认（跟随上方）") + enabled
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ModelSelect(label: String, current: String, options: List<String>, onSelect: (String) -> Unit) {
+internal fun ModelSelect(label: String, current: String, options: List<String>, compact: Boolean = false, onSelect: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
         OutlinedTextField(
-            value = current, onValueChange = {}, readOnly = true, label = { Text(label) },
+            value = current, onValueChange = {}, readOnly = true, label = if (label.isEmpty()) null else { { Text(label) } },
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
-            modifier = Modifier.fillMaxWidth().menuAnchor(),
+            modifier = Modifier.fillMaxWidth().then(if (compact) Modifier.height(42.dp) else Modifier).menuAnchor(),
         )
         ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             options.forEach { opt ->

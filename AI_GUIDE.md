@@ -203,3 +203,14 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **启动清理遗留 `generating` 状态**：`Store.init` 对齐 web `index.ts` 的启动自愈——遍历全部项目的资产（角色/场景/道具）与分镜页，把上次进程被杀后残留的 `generating` 置为 `error` 并写「服务重启导致任务中断，请重新生成」，同时写盘；避免资产/页永久卡在「生成中…」
 - **AI 客户端网络诊断文案**：`AiClient.doFetch` 新增 URL 参数，连接级错误重试 2 次（0.8s/1.6s）后按 web `ai.ts doFetch` 输出中文可操作诊断——超时提示「请求超时（长时间无响应被中止）…建议换非推理模型」，其余提示「无法连接 …请检查 Base URL / 网络 / 代理是否可达」并附重试次数；`isConnectionError` 补 `UnknownHostException` 与 `ENOTFOUND/EAI_AGAIN/EPIPE` 识别
 - **复核确认已一致**：`StylesTab` 启用画风优先排序（web `GET /styles`）、`setDefault` 同时写 `settings.styleId` 与 `settings.style`（web `StylesPage`）、`currentStyle` 全局唯一画风（项目级 `styleId` 为预留字段，web 端亦不消费）、`desktopTemplates.ts` 三大模板与 `prompts/*.txt` 逐字一致（角色设定板 4073 字 / 场景 667 字 / 分镜 497 字）、`style_analyze.txt` 4822 字逐字一致、`splitSentences` 全套、`regenerateDescs` 与 `refreshAssetStatLines`、`deletePages` 报告引用统计重算、`chat` 的 `max_tokens`/`reasoningMinTokens` 自适应与 600s 超时、`reconcilePromptEdges`/`EDGE_*` 在 web 中仅定义未调用（死代码，不迁移）
+
+### 二十三、模块级模型入口与图片 MIME 边界复查（对照 gitee master c497635）
+
+- **画风图解析 MIME 按文件头识别**：`ExtraTasks.imageMimeOf` / `isSupportedImage` 逐字对齐 web `routes.ts imageKind`（PNG/JPEG/GIF/WEBP/BMP 魔数，无法识别回退 `image/png`），`analyzeStyleFromImages` 由固定 `data:image/jpeg` 改为按真实 MIME 组装 data URI（对齐 web `/styles/analyze-image`）；`StylesTab` 上传前校验图片格式，避免 PNG/WebP 被误标为 JPEG
+- **服务商编辑支持手填模型列表**：`ModelsTab.ProviderEditDialog` 补「生文模型（逗号分隔）」「生图模型（逗号分隔）」输入，按 `[,，\n]` 拆分并 trim（对齐 web `ModelsPage` 编辑弹窗），新建服务商也可直接手填模型，不依赖「拉取模型」
+- **模块级生图模型入口**：`MainScreen` 抽出 `internal moduleImageOptions` / `ModelSelect(compact)`，分镜工作台与资产设定页各补「本模块生图模型」下拉，选择即自动保存 `settings.pageModel` / `settings.assetModel`（对齐 web `saveModuleModel`）；`StylesTab` 补「参考图生图模型」下拉保存 `settings.refModel`（对齐 web `StylesPage`），并补系统画风只读提示
+- **分镜状态过滤带数量**：`StoryboardTab` 过滤标签改为「全部 N / 未生成 N / 已生成 N」（对齐 web `seg-filter`）
+- **项目名唯一性校验**：`NovelTab`「保存」新建/改名时按 web `POST /projects`、`PUT /projects/:id` 校验重名，提示「已存在同名项目，项目名必须唯一」，并统一 trim 与空名兜底
+- **违禁词引导文案**：`TextEditDialog` 支持 `hint`，违禁词弹窗补 web 违禁词页完整说明与「~~违禁词~~」示例效果
+- **复核确认已一致**：`default-store.json` 与 web `data/store.json` 的 14 个画风（含 13 个系统画风）、5 个服务商、28 个违禁词、`settings` 逐字相同；`buildS2CMessages`/`buildFjcMessages` 逐字一致；`queueAssetImage` 的 `sameIdentity` 跳过、限流退避重试、`assetImageGuard` 的引用页数门槛（场景 ≥5 / 其他 ≥2）一致；`ModelsTab` 服务商启停、模型开关、模型覆盖拉取与删除回退一致；`StylesTab` 启用优先排序、参考图生成状态与失败提示一致；`mergeAdjacentSinglePages`/`isFallbackPanel`/`isEnglishPanel`/`mergePages` 与 `reconcilePromptEdges`/`EDGE_*` 经调用链核查为 web 死代码、不迁移
+- **待用户确认的唯一口径差异**：web `assetImageGuard` 仍对 `importance === 'minor'` 直接拦截；apk 按用户首条明确指令「web 和 apk 改成一样都不拦截」仅按引用页数拦截。因 web 参照仓库只读，未能同步修改 web 端；如需 apk 严格按照当前 web 行为拦截 minor，可单独回退该条

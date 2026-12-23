@@ -466,11 +466,39 @@ suspend fun reextractAsset(assetId: String, onProgress: (String) -> Unit): Strin
 
 /** 从参考图解析画风（视觉模型，对齐 web /styles/analyze-image / analyze-style 多图数组）：
  *  支持单张或多张（多张时综合各图共同画风特征，画风更稳） */
+/** 按文件头魔数识别图片 MIME（逐字对齐 web routes.ts imageKind）；无法识别时回退 image/png */
+fun imageMimeOf(buf: ByteArray): String {
+    if (buf.size < 12) return "image/png"
+    val ascii = { start: Int, end: Int ->
+        (start until minOf(end, buf.size)).joinToString("") { buf[it].toInt().toChar().toString() }
+    }
+    return when {
+        buf[0] == 0x89.toByte() && ascii(1, 4) == "PNG" -> "image/png"
+        buf[0] == 0xff.toByte() && buf[1] == 0xd8.toByte() && buf[2] == 0xff.toByte() -> "image/jpeg"
+        ascii(0, 3) == "GIF" -> "image/gif"
+        ascii(0, 4) == "RIFF" && ascii(8, 12) == "WEBP" -> "image/webp"
+        buf[0] == 0x42.toByte() && buf[1] == 0x4d.toByte() -> "image/bmp"
+        else -> "image/png"
+    }
+}
+
+fun isSupportedImage(buf: ByteArray): Boolean {
+    if (buf.size < 12) return false
+    val ascii = { start: Int, end: Int ->
+        (start until minOf(end, buf.size)).joinToString("") { buf[it].toInt().toChar().toString() }
+    }
+    return (buf[0] == 0x89.toByte() && ascii(1, 4) == "PNG") ||
+        (buf[0] == 0xff.toByte() && buf[1] == 0xd8.toByte() && buf[2] == 0xff.toByte()) ||
+        ascii(0, 3) == "GIF" ||
+        (ascii(0, 4) == "RIFF" && ascii(8, 12) == "WEBP") ||
+        (buf[0] == 0x42.toByte() && buf[1] == 0x4d.toByte())
+}
+
 suspend fun analyzeStyleFromImages(images: List<ByteArray>, onProgress: (String) -> Unit): Pair<String, String> =
     withContext(Dispatchers.IO) {
         val d = Store.data
         val (provider, model) = resolveModel(d.settings.styleModel.ifEmpty { d.settings.chatModel }, "chat")
-        val dataUris = images.take(6).map { "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(it) }
+        val dataUris = images.take(6).map { "data:${imageMimeOf(it)};base64," + Base64.getEncoder().encodeToString(it) }
         val msgs = Prompts.buildStyleAnalyzeMessages(dataUris)
         onProgress(if (images.size > 1) "正在综合解析 ${images.size} 张参考图的画风" else "正在解析参考图画风")
         val raw = retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {

@@ -180,6 +180,8 @@ private fun ProviderEditDialog(draft: Provider, onSave: (Provider) -> Unit, onCl
     var chunk by remember { mutableStateOf(draft.parseChunkChars?.toString().orEmpty()) }
     var conc by remember { mutableStateOf(draft.parseConcurrency?.toString().orEmpty()) }
     var maxTokens by remember { mutableStateOf(draft.maxTokens?.toString().orEmpty()) }
+    var chatModels by remember { mutableStateOf(draft.chatModels.joinToString(", ")) }
+    var imageModels by remember { mutableStateOf(draft.imageModels.joinToString(", ")) }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("编辑服务商") },
@@ -194,17 +196,23 @@ private fun ProviderEditDialog(draft: Provider, onSave: (Provider) -> Unit, onCl
                     OutlinedTextField(value = conc, onValueChange = { conc = it }, label = { Text("解析并发") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
                 OutlinedTextField(value = maxTokens, onValueChange = { maxTokens = it }, label = { Text("maxTokens（可选，≥256）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                // 对齐 web ModelsPage 编辑弹窗：支持手工填写生文/生图模型（逗号或换行分隔）
+                OutlinedTextField(value = chatModels, onValueChange = { chatModels = it }, label = { Text("生文模型（逗号分隔）") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = imageModels, onValueChange = { imageModels = it }, label = { Text("生图模型（逗号分隔）") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
             }
         },
         confirmButton = {
             TextButton(onClick = {
                 if (name.isBlank() || baseUrl.isBlank()) return@TextButton
+                fun parseModels(s: String) = s.split(Regex("[,，\\n]")).map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
                 onSave(draft.copy(
                     name = name.trim(), baseUrl = baseUrl.trim().trimEnd('/'), apiKey = apiKey.trim(),
                     homepage = homepage.trim().ifEmpty { null },
                     parseChunkChars = chunk.toIntOrNull()?.takeIf { it >= 200 }?.coerceAtMost(2000),
                     parseConcurrency = conc.toIntOrNull()?.takeIf { it >= 1 }?.coerceAtMost(10),
                     maxTokens = maxTokens.toIntOrNull()?.takeIf { it >= 256 },
+                    chatModels = parseModels(chatModels),
+                    imageModels = parseModels(imageModels),
                 ))
             }) { Text("保存") }
         },

@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.newmanhua.app.ai.analyzeStyleFromImages
 import com.newmanhua.app.ai.generateStyleRef
+import com.newmanhua.app.ai.isSupportedImage
 import com.newmanhua.app.data.ImageRepo
 import com.newmanhua.app.data.Store
 import com.newmanhua.app.model.Style
@@ -85,6 +86,8 @@ fun StylesTab(
                     runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
                 }
                 if (bytesList.isEmpty()) throw IllegalStateException("读取图片失败")
+                // 对齐 web uploadedImage：校验图片格式（PNG/JPG/GIF/WEBP/BMP）
+                if (bytesList.any { !isSupportedImage(it) }) throw IllegalStateException("不是支持的图片格式（PNG/JPG/GIF/WEBP/BMP）")
                 // 对齐 web /styles/analyze-style：一次最多解析 6 张图片
                 if (bytesList.size > 6) {
                     onNotify("一次最多解析 6 张图片")
@@ -110,9 +113,24 @@ fun StylesTab(
             }
             Button(onClick = { startNew() }) { Text("新建") }
         }
-        Text("默认画风决定解析与生图的统一风格；「设为默认」后无需手改统一画风。",
+        Text("默认画风决定解析与生图的统一风格；「设为默认」后无需手改统一画风。系统画风只读，不可修改或删除，但可启用/停用或「设为默认」。",
             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+            modifier = Modifier.padding(top = 4.dp, bottom = 4.dp))
+        // 对齐 web StylesPage「生图模型（留空 = 使用模型设置中的默认生图模型）」
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("参考图生图模型", fontSize = 11.sp)
+            Box(Modifier.weight(1f)) {
+                val curRef = Store.data.settings.refModel
+                ModelSelect("", if (curRef.isBlank()) "默认（跟随设置）" else curRef,
+                    listOf("默认（跟随设置）") + moduleImageOptions(curRef).drop(1), compact = true) { selected ->
+                        scope.launch {
+                            Store.update { it.settings.refModel = if (selected.startsWith("默认")) "" else selected }
+                            onRefresh(); onNotify("画风参考图生图模型已保存")
+                        }
+                    }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(styles, key = { it.id }) { s ->
                 val isDefault = Store.data.settings.styleId == s.id

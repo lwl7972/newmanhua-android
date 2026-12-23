@@ -79,6 +79,7 @@ fun TextEditDialog(
     title: String,
     initial: String,
     label: String = "内容",
+    hint: String = "",
     minLines: Int = 8,
     onSave: (String) -> Unit,
     onClose: () -> Unit,
@@ -88,12 +89,17 @@ fun TextEditDialog(
         onDismissRequest = onClose,
         title = { Text(title) },
         text = {
-            OutlinedTextField(
-                value = value, onValueChange = { value = it },
-                label = { Text(label) },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp, max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (hint.isNotBlank()) {
+                    Text(hint, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                OutlinedTextField(
+                    value = value, onValueChange = { value = it },
+                    label = { Text(label) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp, max = 460.dp)
+                        .verticalScroll(rememberScrollState()),
+                )
+            }
         },
         confirmButton = { TextButton(onClick = { onSave(value); onClose() }) { Text("保存") } },
         dismissButton = { TextButton(onClick = onClose) { Text("取消") } },
