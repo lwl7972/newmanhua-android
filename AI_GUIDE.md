@@ -1,0 +1,111 @@
+# AI 开发指南：newmanhua-android（漫画故事 APK）
+
+> 本文档供 AI 工具在其他服务器上开发/维护本 APK 时参考。本 APK 是 web 项目「newmanhua」（小说→AI 解析→角色/场景/道具资产→分镜→整页生图→导出）的原生 Android 完整复刻。**本文档自包含：无需 web 源码即可理解全部业务逻辑约定。**
+
+## 一、技术栈与结构
+
+- Kotlin + Jetpack Compose (Material3)、kotlinx-serialization、OkHttp、Coil；Java 17 / Gradle 8.9
+- 无后端：APK 直连用户配置的 AI 服务商（OpenAI 兼容 chat 接口 + 生图接口），数据存本地 JSON + 应用私有目录图片
+- 包结构 `com.newmanhua.app`：
+  - `model/Models.kt` — 全部数据类（@Serializable，加字段必须带默认值以兼容旧 JSON）
+  - `data/Store.kt` — 单例存储（projects 列表 + activeProjectId + settings + bannedWords + styles），含迁移 mergeBuiltin
+  - `data/ImageRepo.kt` — 图片读写；引用格式 `/files/<分类>/<稳定文件名>.png?v=<hash>`（?v 仅缓存失效，不参与路径）
+  - `ai/AiClient.kt` — AI 调用层；`ai/Parser.kt` — 解析/生图主链路；`ai/ExtraTasks.kt` — 断句/分句/重提取/书名/画风解析；`ai/Prompts.kt` — 全部提示词；`ai/GenQueue.kt` — 队列闸门
+  - `export/AlbumExporter.kt` — 水印导出；`worker/GenerationService.kt` — 前台服务保活；`update/Updater.kt` — 应用内自更新
+- 严格纪律：**字段名与字符串状态值逐字保留**（如资产 importance 的 "major"/"minor"、气泡 kind 的 "narration"/"thought"）；提示词与 web 逐字对齐，禁止意译改写
+
+## 二、核心数据模型
+
+- Project { id, name, data }: data = { pages, characters, scenes, props }；Asset { id, name, category, prompt, anchor(外貌要点), identity(造型区分，同 identity 的资产互不传参考图), importance, image, refImage, refAssetIds, imagePrompt… }
+- Page { id, panels[] }；Panel { characters[](id 列表), scene(场景名), props[](id 列表), bubbles[{kind, text}], imagePrompt }
+- Settings 默认值（勿改）：maxPanels=3, imageSize="2K", imageRatio="3:4", maxTokens=65536, taskConcurrent=2, dialogueStyle="有花纹", layoutStyle="适当斜切"；水印 wmPosition="right", wmFontSize=14, wmOpacity=0.8
+- Style（画风）{ id, name, prompt, description, negative, enabled, refImage, category("系统"/"用户") }；内置系统画风 14 条，默认画风「高质量漫画风格」(st_mxtv44972r370)
+
+## 三、解析链路（S2C：小说块 → 角色+场景+分镜一体）
+
+1. 小说切块：分块固定 2400 字、行 48、标题块 3600/72；**串行**逐块调用文本模型
+2. 提示词 buildS2CMessages：输入 {chunk, text} + knownRoles（前文已确立角色，保形象一致）+ knownEnvs + 画风 + 违禁词；maxLines = clamp(1..9, 默认 3)；输出 JSON {roles, environment, storyboard}
+3. 文本模型参数：temperature 0；maxTokens 取 max(服务商支持, settings.maxTokens)；解析类调用用 settings.imageModel 为空时的回退链（analyzeModel → chatModel）
+4. 多块归并：roles 首见合并（同名/别名归并到已有资产，合并 prompt/anchor，保留 image 引用）
+5. 解析完成后：分页（贪心装页，页内 ≤ maxPanels 格）；重提取提示词含 pageRangeNote
+6. 解析报告含质量自检 + 资产引用统计行（角色/场景引用页数降序 + 0 引用清单，插在「结论：」前）；删页/删区间后重算
+
+## 四、生图链路
+
+### 页生图提示词（autoPagePrompt，最关键）
+桌面端 B2am 逐字模板：`【图片风格】：[$1]【传参图片说明】：[$2]【绘图描述词】：[$3]【绘图大小】：[$4]`，加 4 条追加规则：
+- 【格数·与描述词一致（最高优先级）】格数严格按描述词，禁止增减
+- 【文字标注·全部画入（最高优先级）】旁白→方框、台词→气泡、心声→云朵/虚线内心气泡；写「无旁白/无台词/无拟声」的类别不得出现对应文字
+- 【画质要求（最高优先级）】高清锐利、文字可读
+- 【违禁词·划线（最高优先级）】台词中 ~~词~~ 保留原字画删除线，~~ 本身不得出现
+
+[$2] refParts 组装（顺序即传参图片顺序，序号必须一致）：
+1. **画风参考图占第 1 张**（若默认画风有 refImage），autoPagePrompt 注明「第1张=画风参考」
+2. 角色参考图（有图的角色，序号从 2 起）→ 场景参考图 → 重要道具图（本页引用 importance=major）
+3. 【在场角色·外貌要点（最高优先级）】anchor 逐个注入，重点核对配饰归属（禁止串到其他角色）
+4. 【多角色区分（最高优先级）】多人同框禁止互相串用
+5. 【无图资产·文字兜底（最高优先级）】无图角色/场景用 prompt/anchor 文字描述
+6. 描述词 desc 三级回退：page.description（FJC）→ panels.imagePrompt 拼接 → 气泡拼接（旁白：/心声：/台词：前缀）
+7. 本页气泡含 ~~ 标记时，desc 末尾附加【本页台词（含违禁词划线标记，逐字画进气泡）】+ 气泡行
+8. refParts 与 desc 送生图前过 sanitizeForImage 净化机构类敏感词（**气泡台词不净化**——划线要求逐字画入）
+9. [$4] = settings.imageRatio || "3:2"；无水印负向：negative 拼入
+
+### 参数与重试
+- 生图重试：S2C 解析 5 次/页图 6 次；尺寸按 imageSize 学习修正；失败退避 RATE_LIMIT_BACKOFF_MS = [30s,60s,120s,240s,300s]
+- **限流冷却闸门**：429 时记录 providerCooldownUntil（全局按 providerId），同服务商其他并发任务发请求前必须先等冷却截止（rateLimitGate）
+- 生图模型回退链：assetModel/pageModel/refModel/imageModel；资产图比例固定 3:2
+- 资产生图门槛（单个/批量都套用）：场景 ≥5 页引用、其他 ≥2 页（同页多格算 1 页）；不达门槛跳过（分镜页用文字兜底）
+- 生图 refs：资产形象参考（refAssetIds，同 identity 跳过）+ 画风 refImage 首位
+- 删旧图再生成：重新生成同一资产/页时先删旧图引用（含 _hd 原图）防孤儿
+
+## 五、分句/断句/书名/画风解析
+
+- 智能断句：提示词逐字对齐 web（铁律 + `{"splits":[...]}` JSON + 容错救回）；**校验用 isPunctuationOnlyEdit**（去标点/符号/空白后逐字相等 + 引号成对；Kotlin 无 RegexOption.UNICODE_CHARACTER_CLASS，用 Character.getType 判断）；maxTokens = max(provider, settings, 4096)
+- 分句引擎 splitToSentences 8 条规则：引号内多句拆分 / 长对白>32字逗号分格 / 【】独白整条成句 / 缺右引号换行出句 / 80 字兜底 / ……不碎片化 / 说话标签≤8字合并 / 纯符号句清理；引号对含 " ' 【】
+- 起书名：8 个四字名 JSON 输出，taken 集合排除当前项目名，单项目时提示「现名：xxx（不要与现名相同）」，temperature 0.7，1024 tokens
+- 画风解析：支持多选图（最多 6 张综合共同特征）；画风参考图生成用 buildStyleRefPrompt 完整版（火柴人检测 isStickFigureStyle + 火柴肢覆盖句 + mixedStyleRule + 画法内容分离·服装性别多样化 + 纯色背景）
+
+## 六、队列与并发
+
+- GenQueue：paused / cancelRequested / gate()（每项任务启动前过闸）；批量循环每次迭代 gate()，取消抛「已取消排队」
+- 批量资产生图/重提取：按 settings.taskConcurrent 并发（Semaphore），每资产独立任务；并发 UI 范围 1-6
+
+## 七、画风库管理（对齐 web migrate）
+
+- 系统画风**只读**：UI 隐藏编辑/上传/换/删；每次启动 mergeBuiltin 强制刷新系统画风 name/prompt/description/negative（保留用户 enabled/refImage）
+- 缺失系统画风前插、用户画风尾部追加；清理已下线系统画风（category=系统 且不在内置清单）
+- 默认画风失效（被删/停用）时写回第一个启用项（mergeBuiltin + 删除 + 停用三处）
+- 列表稳定排序：仅 enabled 排前，保持内置原序
+- currentStyle = enabled.find(styleId) || 第一个启用，默认「高质量漫画风格」；negative 非空时拼负面约束
+
+## 八、导出（当前实现）
+
+- SAF 目录选择（OpenDocumentTree，takePersistableUriPermission，settings.exportDirUri 记忆）
+- 所选目录下自动建「项目名」子文件夹；**所有图片加水印后以 PNG 落盘**，文件名默认「项目名 001」（三位页码）
+- 水印：深色圆角底 RGB(10,14,28)、白字 92% 不透明、600 字重、按 1080px 宽度缩放 px = max(12, fontSize × w/1080 × 1.6)；位置 left/center/right（默认右下）
+- 可选：导出范围（镜头序号 from~to / 全部）、自定义水印名称、字号 10-36、不透明度 0-100%；同名先删再建（防 " (1)" 后缀）
+- 注意：SAF 无法设置文件修改时间，web 端「修改时间按页码递增」语义在 Android 不可实现
+
+## 九、其他已对齐行为
+
+- 违禁词：解析/描述词层 sanitizeForImage 替换净化；台词层用 ~~划线~~ 机制（不替换）
+- 图片 GC：清理未引用图片（collectRefs 全库引用集合 + 当前项目图精准保留）；「清空项目解析数据」只精准删当前项目资产图/参考图/页图/格图（含 _hd），**绝不能**用全库引用集合 deleteAll（会误删其他项目图）
+- 旧图迁移：解析迁移同 id/同名迁移 image/refImage/refAssetIds/identity
+- 批量操作结果明细（batchLog）实时记录成功/失败
+- AiClient 已实现：endpointCandidates 多端点尝试、连接级重试、chatMaxTokens 自动学习收缩、尺寸格式学习
+
+## 十、确认不迁移的 web 死代码（勿"补齐"）
+
+splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSplitMessages、reconcilePromptEdges/EDGE_FINAL_RULE、consolidateAssetRounds/consolidateAuditRounds（多轮归并）、llmAssignPages（单批 LLM 分页）、buildDesktopCharacterSheetPrompt/buildDesktopScenePrompt（桌面端角色板/场景模板，无调用点；仅 buildDesktopShotImagePrompt 活跃）
+
+## 十一、构建与发布
+
+- GitHub Actions（build-apk.yml）：push main 自动构建 → 自动发布 Release `v0.1.<100+run_number>`（tag 由 workflow 创建）
+- 版本自更新：APK 启动时查 latest Release 对比 versionCode，下载覆盖安装（固定签名 keystore）
+- dex 校验新逻辑：用**字符串字面量**（注释不进字节码）；产物体积变化 + run SHA 佐证
+
+## 十二、改动流程建议
+
+1. 改前先核对本文件对应章节的现有约定；提示词改动必须逐字对照原模板
+2. 新增 Settings 字段必须带默认值；新 UI 文案与 web 语义一致
+3. commit + push main → CI 自动发版 → 下载 Release APK 验证（GitHub 下载不能带 Authorization 头访问 SAS URL；artifact zip 302 到 Azure Blob，分段 Range 下载）
