@@ -9,6 +9,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -31,6 +33,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -165,7 +168,7 @@ fun MainScreen() {
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             TabRow(selectedTabIndex = tab) {
-                listOf("小说", "资产", "分镜", "画风", "模型", "设置").forEachIndexed { i, label ->
+                listOf("小说", "资产", "分镜", "画风", "违禁词", "模型", "设置").forEachIndexed { i, label ->
                     Tab(selected = tab == i, onClick = { tab = i }, text = { Text(label, fontSize = 12.sp) })
                 }
             }
@@ -212,17 +215,22 @@ fun MainScreen() {
                     onProgress = { progress = it },
                     runTask = runTask,
                 )
-                4 -> ModelsTab(
+                4 -> BannedWordsTab(
+                    onRefresh = { refresh() },
+                    onNotify = { notify(it) },
+                )
+                5 -> ModelsTab(
                     onRefresh = { refresh() },
                     onNotify = { notify(it) },
                     onProgress = { progress = it },
                     runTask = runTask,
                 )
-                5 -> SettingsTab(
+                6 -> SettingsTab(
                     context = context,
                     onRefresh = { refresh() },
                     onNotify = { notify(it) },
                     onCheckUpdate = { checkUpdate(silent = false) },
+                    onOpenBanned = { tab = 4 },
                 )
             }
         }
@@ -1950,6 +1958,88 @@ private suspend fun generatePageLog(
     }
 }
 
+// ---------------- 违禁词页（对齐 web NAV「违禁词」与 BannedWordsPage） ----------------
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun BannedWordsTab(
+    onRefresh: () -> Unit,
+    onNotify: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val words = Store.data.bannedWords
+    var input by remember { mutableStateOf("") }
+
+    fun save(next: List<String>) {
+        scope.launch {
+            Store.update { it.bannedWords = next.toMutableList() }
+            onRefresh()
+        }
+    }
+    fun add() {
+        val w = input.trim()
+        if (w.isEmpty()) return
+        if (w in words) { onNotify("该违禁词已存在"); return }
+        save(words + w)
+        input = ""
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+        Text("违禁词", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Text(
+            "解析小说生成对白气泡时，命中违禁词的内容会被 AI「划掉」保留原词（删除线效果）；资产描述与图片提示词中不出现这些词。对已解析的项目重新解析即可生效。",
+            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        Spacer(Modifier.height(10.dp))
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = input, onValueChange = { input = it },
+                        placeholder = { Text("输入违禁词后回车") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { add() }),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(onClick = { add() }) { Text("添加") }
+                }
+                if (words.isEmpty()) {
+                    Text("暂无违禁词", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        words.forEach { w ->
+                            InputChip(
+                                selected = false,
+                                onClick = {},
+                                label = { Text(w, fontSize = 12.sp) },
+                                trailingIcon = {
+                                    Text(
+                                        "×", fontSize = 14.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.clickable { save(words.filter { it != w }) }
+                                            .padding(horizontal = 4.dp),
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+                Text(
+                    bannedAnnotated("示例效果：~~违禁词~~（保留原词、显示删除线）。图片提示词会自动剥除划线标记。"),
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Text("当前共 ${words.size} 个违禁词", fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
 // ---------------- 设置页 ----------------
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1958,6 +2048,7 @@ private fun SettingsTab(
     onRefresh: () -> Unit,
     onNotify: (String) -> Unit,
     onCheckUpdate: () -> Unit,
+    onOpenBanned: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val settings = Store.data.settings
@@ -1971,7 +2062,6 @@ private fun SettingsTab(
             } catch (e: Exception) { onNotify("导入失败：${e.message?.take(100)}") }
         }
     }
-    var showBanned by remember { mutableStateOf(false) }
     var showPrompts by remember { mutableStateOf(false) }
     // 对齐 web ModelSelect：任一用途持久化的模型若已停用，仍补进选项避免选中值凭空消失
     fun options(kind: String, vararg currents: String): List<String> {
@@ -2095,7 +2185,7 @@ private fun SettingsTab(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("违禁词（${Store.data.bannedWords.size} 个）", fontSize = 13.sp)
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = { showBanned = true }) { Text("编辑") }
+                TextButton(onClick = onOpenBanned) { Text("前往管理") }
             }
         }
         item {
@@ -2146,16 +2236,6 @@ private fun SettingsTab(
             Text("启动时会自动检查；更新会保留本地项目、图片与密钥，首次覆盖安装需允许「安装未知应用」权限。",
                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-    }
-    if (showBanned) {
-        BannedWordsDialog(
-            words = Store.data.bannedWords,
-            onSave = { words ->
-                scope.launch { Store.update { it.bannedWords = words.toMutableList() }; onRefresh() }
-            },
-            onNotify = onNotify,
-            onClose = { showBanned = false },
-        )
     }
     if (showPrompts) {
         PromptLibraryDialog(context, onClose = { showPrompts = false })

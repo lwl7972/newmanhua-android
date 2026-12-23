@@ -261,3 +261,8 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **根因**：第二十五轮在 `AssetsTab` 的 `LazyColumn` 子项内，给「形象提示词」`Text` 加了 `Modifier.fillMaxWidth().verticalScroll(rememberScrollState())` 且未设高度上限。`LazyColumn` 测量子项时传入 `maxHeight = Infinity`，`verticalScroll` 检测到无限高约束会直接抛 `IllegalStateException: Vertically scrollable component was measured with an infinity maximum height constraints`，导致只要有资产含形象提示词，一点「资产」页签即闪退
 - **修复**：移除该 `verticalScroll`，保留 `maxLines = if (showAnchor) 12 else 2` + `TextOverflow.Ellipsis` 与「展开/收起」交互（对齐 web 资产卡片展示逻辑）
 - **全局复查**：逐一核对全工程 `verticalScroll` / `horizontalScroll` 用法，其余均位于 `AlertDialog` 内或显式 `heightIn(max = ...)` 有限高容器中，无同类崩溃风险
+
+### 二十九、违禁词模块提升为一级页签（对齐 web NAV「违禁词」与 BannedWordsPage）
+
+- **问题**：此前违禁词仅以「违禁词（N 个）+ 编辑」小行藏在「设置」页底部并弹窗管理，而 web 侧边栏 NAV 中「违禁词」是独立一级页签，用户在主界面不易发现
+- **调整**：`MainScreen` 顶部 TabRow 扩为「小说/资产/分镜/画风/违禁词/模型/设置」，新增 `BannedWordsTab` 独立页面（对齐 web `BannedWordsPage`）：标题「违禁词」、说明文案、「输入违禁词后回车」+「添加」按钮、逐词 chip 列表（× 删除、重复提示「该违禁词已存在」）、`bannedAnnotated` 删除线示例效果与当前词数；设置页原违禁词行保留数量展示，按钮改为「前往管理」跳转该页签
