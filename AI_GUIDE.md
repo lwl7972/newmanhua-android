@@ -141,3 +141,15 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **项目级分镜描述词样式**：`Project` 补 `dialogueStyle`/`layoutStyle` 与 `createdAt`（对齐 web NovelProject）；移除 `Settings`/`ProjectData` 上多余的样式字段与全局样式控件；`Parser.analyzeNovel` 与 `ExtraTasks.regenerateDescs` 的 FJC 消费改读项目级字段；新建/生成设置弹窗改为 web 的枚举选项（有花纹/无花纹、适当斜切/完全正切）并给出修改确认提示
 - **项目列表功能补齐**：`suggestNames(projectId)` 支持对任意项目起名；项目列表新增「搜索项目…」「添加漫画故事」弹窗（标题≤10字、对白样式/版式排版、项目名唯一性校验）与每项「更多操作」（AI 起名含复制/用作项目名/再生成一批、重命名含唯一性校验、删除确认），项目卡片显示更新日期与 web 一致
 - 有意保留的 Android 端差异仅剩：导出（SAF 水印 PNG 导出）、后台保活（等价 web 服务端常驻队列）与自更新（APK 分发能力）
+
+## 十七、深度逐模块排查（对照 gitee master c497635）
+
+- **智能断句**：`splitSentences` 改用 `analyzeModel`（缺省回退 `chatModel`），temperature 走默认 0.7、`locateLongSentences` 与替换区间逐字对齐；UI 改为「断句预览（未保存）」弹窗，点「应用到编辑器」才落盘，不自动保存
+- **提示词 JSON 抢救**：`Prompts.extractJson` 补齐 web 的逐格抢救（`salvagePanels` / `salvageOnePanel` / `balancedObjects` / `looseStr` / `looseNum`），截断或格式异常时逐 Panel 尽量恢复
+- **手改提示词弹窗**：`PageDetailDialog` 默认填入 `Prompts.autoPagePrompt` 组装的完整提示词（手改词优先），与自动词相同则保存时清空 override 恢复自动生成；后台重生成更新自动词时弹窗内容自动跟随
+- **分镜内容展示**：分镜卡片与详情页展示每格气泡文本（无气泡回退 `imagePrompt`），`~~词~~` 用 `bannedAnnotated` 渲染为删除线并保留原词（对齐 web `renderBannedText`）
+- **生图合规净化**：`Prompts.sanitizeForImage` 由简化词表改为逐条逐字对齐 web 的 15 条替换（含 4 条整句/正则替换与「渗出…血丝」），执行顺序一致
+- **画风库细节**：一次最多解析 6 张参考图；停用/删除默认画风时回退第一个启用项；参考图生成改用 `refModel` 并删除旧图
+- **解析小说确认弹窗**：补 web 同文案的确认弹窗，修复弹窗须置于 `LazyColumn` 外（避免 `@Composable` 调用上下文错误）
+- 逐项复核确认已对齐（无需改动）：`chat`／`generateImage` 的请求与 `max_tokens` 自适应、`resolveModel` 回退链、各 `chat` 调用 temperature、`maxRefs` 截断、删页后报告引用数重算、`clearPageImages`、队列暂停/恢复/取消排队、批量增强、`autoPagePrompt` 与 13 条系统画风文本逐字一致、`reconcilePromptEdges`/`EDGE_*` 为 web 零调用死代码
+- 有意保留的配置差异：`default-store.json` 的 Android 默认画风（`st_mxtv44972r370`）及部分系统画风 `enabled` 预设为 Android 端自定义初始值，与 web 新装的「韩系平涂（默认）」+ 全启用不同；运行时仍可通过「导入 store.json」与 web 配置完全同步

@@ -110,6 +110,125 @@ object Prompts {
         return s
     }
 
+    /** 从 text 的 from 位置起逐个产出平衡的 {...} 对象原文（字符串感知，对齐 web balancedObjects） */
+    private fun balancedObjects(text: String, from: Int = 0): List<String> {
+        val out = mutableListOf<String>()
+        var depth = 0
+        var start = -1
+        var inStr = false
+        var esc = false
+        for (i in from until text.length) {
+            val ch = text[i]
+            if (inStr) {
+                if (esc) { esc = false; continue }
+                if (ch == '\\') { esc = true; continue }
+                if (ch == '"') inStr = false
+                continue
+            }
+            when (ch) {
+                '"' -> inStr = true
+                '{' -> { if (depth == 0) start = i; depth++ }
+                '}' -> {
+                    depth--
+                    if (depth == 0 && start >= 0) { out += text.substring(start, i + 1); start = -1 }
+                    if (depth < 0) break
+                }
+            }
+        }
+        return out
+    }
+
+    /** 宽松提取字符串字段值：键名后的第一个引号到裸闭引号/换行（容忍值内损坏） */
+    private fun looseStr(src: String, key: String): String {
+        val m = Regex("\"$key\"\\s*:\\s*\"").find(src) ?: return ""
+        var i = m.range.last + 1
+        val sb = StringBuilder()
+        while (i < src.length) {
+            val ch = src[i]
+            if (ch == '\\') { sb.append(src.getOrNull(i + 1) ?: ""); i += 2; continue }
+            if (ch == '"' || ch == '\n') break
+            sb.append(ch); i++
+        }
+        return sb.toString()
+    }
+
+    private fun looseNum(src: String, key: String): Int? =
+        Regex("\"$key\"\\s*:\\s*(\\d+)").find(src)?.groupValues?.getOrNull(1)?.toIntOrNull()
+
+    private fun looseStrArray(src: String, key: String): List<String> {
+        val m = Regex("\"$key\"\\s*:\\s*\\[").find(src) ?: return emptyList()
+        val arr = src.substring(m.range.last + 1)
+        val out = mutableListOf<String>()
+        val cur = StringBuilder()
+        var inStr = false
+        var esc = false
+        for (ch in arr) {
+            if (inStr) {
+                if (esc) { esc = false; cur.append(ch); continue }
+                if (ch == '\\') { esc = true; continue }
+                if (ch == '"') { inStr = false; if (cur.isNotEmpty()) out += cur.toString(); cur.clear(); continue }
+                cur.append(ch); continue
+            }
+            if (ch == '"') inStr = true
+            else if (ch == ']') break
+        }
+        return out
+    }
+
+    /** 单个 panel 原文无法整体解析时：宽松提取标量字段 + 逐个抢救 bubbles（对齐 web salvageOnePanel） */
+    private fun salvageOnePanel(cand: String): JsonObject {
+        val bubbles = mutableListOf<JsonObject>()
+        val bm = Regex("\"bubbles\"\\s*:\\s*\\[").find(cand)
+        if (bm != null) {
+            for (bc in balancedObjects(cand, bm.range.last + 1)) {
+                var b = tryParse(bc)
+                if (b == null) b = tryParse(sanitizeJsonBody(bc))
+                if (b == null) {
+                    val kind = looseStr(bc, "kind")
+                    b = JsonObject(mapOf(
+                        "character" to JsonPrimitive(looseStr(bc, "character")),
+                        "kind" to JsonPrimitive(if (kind in listOf("speech", "thought", "narration")) kind else "narration"),
+                        "text" to JsonPrimitive(looseStr(bc, "text")),
+                        "position" to JsonPrimitive(looseStr(bc, "position").ifEmpty { "left-top" }),
+                    ))
+                }
+                if (b["text"] != null || b["character"] != null || b["kind"] != null) bubbles += b
+            }
+        }
+        val fields = mutableMapOf<String, JsonElement>()
+        looseNum(cand, "s")?.let { fields["s"] = JsonPrimitive(it) }
+        fields += mapOf(
+            "shot" to JsonPrimitive(looseStr(cand, "shot").ifEmpty { "中景" }),
+            "scene" to JsonPrimitive(looseStr(cand, "scene")),
+            "scene_prompt" to JsonPrimitive(looseStr(cand, "scene_prompt")),
+            "characters" to JsonArray(looseStrArray(cand, "characters").map { JsonPrimitive(it) }),
+            "props" to JsonArray(looseStrArray(cand, "props").map { JsonPrimitive(it) }),
+            "image_prompt" to JsonPrimitive(looseStr(cand, "image_prompt")),
+            "bubbles" to JsonArray(bubbles),
+        )
+        return JsonObject(fields)
+    }
+
+    /** 整体 JSON 语法损坏时的最后抢救：按 "panels": [ 的括号配对逐格提取（对齐 web salvagePanels） */
+    private fun salvagePanels(body: String): JsonObject? {
+        fun txt(p: JsonObject, k: String): String = (p[k] as? JsonPrimitive)?.content.orEmpty()
+        val panels = mutableListOf<JsonObject>()
+        val re = Regex("\"panels\"\\s*:\\s*\\[")
+        for (m in re.findAll(body)) {
+            for (cand in balancedObjects(body, m.range.last + 1)) {
+                var p = tryParse(cand)
+                if (p == null) p = tryParse(sanitizeJsonBody(cand))
+                if (p == null) repairTruncatedJson(sanitizeJsonBody(cand))?.let { p = tryParse(it) }
+                if (p == null) p = salvageOnePanel(sanitizeJsonBody(cand))
+                if (p != null && (p["s"] != null || txt(p, "shot").isNotBlank() || txt(p, "scene").isNotBlank() ||
+                            txt(p, "image_prompt").isNotBlank() || p["bubbles"] is JsonArray)
+                ) panels += p
+            }
+        }
+        if (panels.isEmpty()) return null
+        return JsonObject(mapOf("pages" to JsonArray(listOf(JsonObject(mapOf("panels" to JsonArray(panels)))))))
+    }
+
     fun extractJson(raw: String): JsonObject {
         var text = raw.trim()
         text = Regex("```(?:json)?", RegexOption.IGNORE_CASE).replace(text, "").trim()
@@ -122,6 +241,7 @@ object Prompts {
         tryParse(body)?.let { return it }
         tryParse(sanitizeJsonBody(body))?.let { return it }
         repairTruncatedJson(sanitizeJsonBody(body))?.let { tryParse(it) }?.let { return it }
+        salvagePanels(sanitizeJsonBody(body))?.let { return it }
         throw IllegalStateException("AI 返回的 JSON 解析失败（起始片段: ${body.take(200).replace(Regex("\\s+"), " ")}…）")
     }
 
@@ -141,25 +261,26 @@ object Prompts {
     fun stripTrailingPunctuation(text: String): String =
         TAIL_PUNCT.replace(text, "").ifEmpty { text }
 
-    /** 平台合规净化（逐字对齐 web sanitizeForImage） */
+    /** 平台合规净化（逐条逐字对齐 web sanitizeForImage，含整句正则替换与执行顺序） */
     fun sanitizeForImage(text: String): String {
         var s = text
-        for ((from, to) in listOf(
-            "派出所" to "便民服务中心",
-            "公安局" to "公共事务中心", "公安" to "公共事务中心",
-            "民警" to "工作人员", "警察" to "工作人员", "交警" to "工作人员",
-            "刑警" to "工作人员", "警官" to "工作人员",
-            "警局" to "办公大楼", "警署" to "办公大楼", "警队" to "办公大楼",
-            "警车" to "公务用车", "警徽" to "徽章", "国徽" to "徽章",
-            "警用" to "工装", "警服" to "制服",
-            "审讯室" to "谈话室", "拘留" to "留置", "羁押" to "留置",
-            "自残" to "情绪失控", "自伤" to "情绪失控", "割腕" to "情绪失控",
-            "自刎" to "情绪失控", "轻生" to "情绪失控",
-            "刺破" to "紧紧攥住", "掐破" to "紧紧攥住", "划破掌心" to "紧紧攥住",
-            "划破手腕" to "紧紧攥住", "划破皮肤" to "紧紧攥住",
-            "血珠" to "紧绷", "鲜血" to "紧绷", "血迹" to "紧绷", "血腥" to "紧绷",
-            "流血" to "紧绷", "伤口" to "紧绷", "出血" to "紧绷",
-        )) s = s.replace(from, to)
+        s = s.replace(Regex("派出所"), "便民服务中心")
+        s = s.replace(Regex("公安局|公安"), "公共事务中心")
+        s = s.replace(Regex("民警|警察|交警|刑警|警官"), "工作人员")
+        s = s.replace(Regex("警局|警署|警队"), "办公大楼")
+        s = s.replace(Regex("警车"), "公务用车")
+        s = s.replace(Regex("警徽|国徽"), "徽章")
+        s = s.replace(Regex("警用"), "工装")
+        s = s.replace(Regex("警服"), "制服")
+        s = s.replace(Regex("审讯室"), "谈话室")
+        s = s.replace(Regex("拘留|羁押"), "留置")
+        // 自残/血腥：整句/词组替换成情绪动作暗示，保持剧情张力但不出现自伤动作、血珠、伤口等画面
+        s = s.replace(Regex("指甲(深深)?刺破掌心[^，。；]*，?掌心渗出[^，。；]*(血珠|鲜血)?"), "指节攥得发白，情绪压抑到极点")
+        s = s.replace(Regex("表现(因|由于)?[^，。；]*生理性自残动作[^，。；]*，?"), "")
+        s = s.replace(Regex("自残|自伤|割腕|自刎|轻生"), "情绪失控")
+        s = s.replace(Regex("刺破|掐破|划破(掌心|手腕|皮肤)"), "紧紧攥住")
+        s = s.replace(Regex("渗出[^，。；]*(血珠|鲜血|血丝)"), "微微发颤")
+        s = s.replace(Regex("血珠|鲜血|血迹|血腥|流血|伤口|出血"), "紧绷")
         return s
     }
 

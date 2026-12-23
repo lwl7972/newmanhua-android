@@ -82,11 +82,16 @@ fun StylesTab(
                     runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
                 }
                 if (bytesList.isEmpty()) throw IllegalStateException("读取图片失败")
-                onProgress(if (bytesList.size > 1) "综合解析 ${bytesList.size} 张参考图画风" else "解析参考图画风")
-                val (name, prompt) = analyzeStyleFromImages(bytesList, onProgress)
-                editing = Style(id = "st_${System.currentTimeMillis()}", name = name, category = "自定义", prompt = prompt)
-                showEdit = true
-                onNotify("已解析画风：$name${if (bytesList.size > 1) "（综合 ${bytesList.size} 张参考图）" else ""}，可修改后保存")
+                // 对齐 web /styles/analyze-style：一次最多解析 6 张图片
+                if (bytesList.size > 6) {
+                    onNotify("一次最多解析 6 张图片")
+                } else {
+                    onProgress(if (bytesList.size > 1) "综合解析 ${bytesList.size} 张参考图画风" else "解析参考图画风")
+                    val (name, prompt) = analyzeStyleFromImages(bytesList, onProgress)
+                    editing = Style(id = "st_${System.currentTimeMillis()}", name = name, category = "自定义", prompt = prompt)
+                    showEdit = true
+                    onNotify("已解析画风：$name${if (bytesList.size > 1) "（综合 ${bytesList.size} 张参考图）" else ""}，可修改后保存")
+                }
             } catch (e: Exception) {
                 onNotify("画风解析失败：${e.message?.take(120)}")
             }
@@ -149,9 +154,10 @@ fun StylesTab(
                                         Store.update { d ->
                                             val st = d.styles.find { it.id == s.id } ?: return@update
                                             st.enabled = !st.enabled
-                                            // 对齐 web PUT /styles/:id：停用默认画风时回退到第一个启用的画风
+                                            // 对齐 web PUT /styles/:id：停用默认画风时回退到第一个启用的画风，并清理项目级 styleId
                                             if (!st.enabled && d.settings.styleId == st.id)
                                                 d.settings.styleId = d.styles.find { it.enabled }?.id ?: ""
+                                            if (!st.enabled) for (p in d.projects) if (p.styleId == st.id) p.styleId = ""
                                         }
                                         onRefresh()
                                     }
@@ -226,9 +232,10 @@ fun StylesTab(
                     scope.launch {
                         Store.update { d ->
                             d.styles.removeAll { it.id == s.id }
-                            // 对齐 web DELETE /styles/:id：默认画风被删时回退到第一个启用的画风
+                            // 对齐 web DELETE /styles/:id：默认画风被删时回退到第一个启用的画风，并清理项目级 styleId
                             if (d.settings.styleId == s.id)
                                 d.settings.styleId = d.styles.find { it.enabled }?.id ?: d.styles.firstOrNull()?.id ?: ""
+                            for (p in d.projects) if (p.styleId == s.id) p.styleId = ""
                         }
                         confirmDelete = null; onRefresh(); onNotify("已删除")
                     }

@@ -79,6 +79,8 @@ data class Project(
     var name: String = "未命名漫画",
     var novelText: String = "",
     var data: ProjectData? = null,
+    /** 项目级画风覆盖（对齐 web NovelProject.styleId，空 = 跟随全局） */
+    var styleId: String = "",
     /** 项目级分镜描述词样式（对齐 web NovelProject.dialogueStyle/layoutStyle） */
     var dialogueStyle: String = "有花纹",
     var layoutStyle: String = "适当斜切",

@@ -95,7 +95,8 @@ suspend fun splitSentences(text: String, maxChars: Int = 24, onProgress: (String
             formatted to msg
         } else {
             val settings = Store.data.settings
-            val (provider, model) = resolveModel(settings.chatModel, "chat")
+            // 对齐 web：前端传 models.analyze（分析模型），缺省回退 chatModel
+            val (provider, model) = resolveModel(settings.analyzeModel.ifBlank { settings.chatModel }, "chat")
             // 对齐 web：断句输出比输入长（加了标点），给足 max_tokens
             val maxTok = maxOf(provider.maxTokens ?: 0, settings.maxTokens, 4096)
             val replacements = mutableListOf<Triple<Int, Int, String>>()
@@ -126,7 +127,8 @@ splits 必须与输入等长、i 一一对应，text 为断句后的整句文本
 禁止输出数组作为最外层、禁止 markdown 代码块、禁止任何解释文字或前后缀——回复的第一个字符必须是 { ，最后一个字符必须是 }。"""
                 val raw = try {
                     retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
-                        chat(provider, model, listOf(msg("system", sys), msg("user", usr)), maxTok, temperature = 0.0)
+                        // 对齐 web：断句 chat 未传 temperature，走默认值 0.7
+                        chat(provider, model, listOf(msg("system", sys), msg("user", usr)), maxTok)
                     }
                 } catch (e: Exception) { skippedBatches++; continue }
                 // 解析容错：优先标准 {"splits":[...]}；模型偶发输出顶层数组或截断，尽力救回
@@ -139,7 +141,7 @@ splits 必须与输入等长、i 一一对应，text 为断句后的整句文本
                 if (arr == null) { skippedBatches++; continue }
                 for (j in batch.indices) {
                     val item = arr.getOrNull(j) as? JsonObject ?: continue
-                    val candidate = textOf(item["text"]).ifEmpty { batch[j].third }
+                    val candidate = textOf(item["text"]).trim().ifEmpty { batch[j].third }
                     // 校验：只加标点、文字逐字不变、引号成对；无变化的保持原文
                     if (candidate == batch[j].third) continue
                     if (!isPunctuationOnlyEdit(batch[j].third, candidate)) continue
@@ -152,9 +154,10 @@ splits 必须与输入等长、i 一一对应，text 为断句后的整句文本
             }
             val formatted = formatOneSentencePerLine(out)
             val extra = if (formatted != out) 1 else 0
-            val changed = replacements.size + stripped.second + extra
+            val prefix = "${if (stripped.second > 0) "清理无用序号 ${stripped.second} 处；" else ""}" +
+                "${if (extra > 0) "已格式化为每句一行；" else ""}"
             val skipNote = if (skippedBatches > 0) "，$skippedBatches 批因模型输出异常已跳过（对应句子保持原文）" else ""
-            formatted to "分析 ${long.size} 个长句，优化 $changed 处（仅调整标点，文字未改动）$skipNote"
+            formatted to "${prefix}分析 ${long.size} 个长句，优化 ${replacements.size} 处（仅调整标点，文字未改动）$skipNote"
         }
     }
 
@@ -218,6 +221,12 @@ private fun locateLongSentences(text: String, maxChars: Int): List<Triple<Int, I
     var start = 0
     var quote = ""
     val quotes = mapOf('「' to '」', '『' to '』', '“' to '”', '"' to '"', '\'' to '\'', '【' to '】')
+    fun flush(raw: String, from: Int) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return
+        val lead = raw.indexOf(trimmed)
+        if (trimmed.length > maxChars) out += Triple(from + lead, from + lead + trimmed.length, trimmed)
+    }
     for (i in text.indices) {
         val ch = text[i]
         if (quote.isNotEmpty()) {
@@ -225,16 +234,14 @@ private fun locateLongSentences(text: String, maxChars: Int): List<Triple<Int, I
             continue
         }
         if (quotes.containsKey(ch)) { quote = quotes[ch].toString(); continue }
-        if (ch == '\n') { start = i + 1; continue }
+        if (ch == '\n') { flush(text.substring(start, i), start); start = i + 1; continue }
         val isEllipsis = ch == '…' && i + 1 < text.length && text[i + 1] == '…'
         if (SENTENCE_END.containsMatchIn(ch.toString()) && !isEllipsis) {
-            val seg = text.substring(start, i + 1).trim()
-            if (seg.length > maxChars) out += Triple(start, i + 1, seg)
+            flush(text.substring(start, i + 1), start)
             start = i + 1
         }
     }
-    val tail = text.substring(start).trim()
-    if (tail.length > maxChars) out += Triple(start, text.length, tail)
+    flush(text.substring(start), start)
     return out
 }
 
@@ -458,16 +465,20 @@ suspend fun generateStyleRef(styleId: String, onProgress: (String) -> Unit): Str
     if (style.prompt.isBlank()) throw IllegalStateException("该画风还没有描述提示词，请先编辑")
     val settings = Store.data.settings
     val (provider, model) = resolveModel(settings.refModel.ifBlank { settings.imageModel }, "image")
+    // 对齐 web /styles/:id/generate-ref：生成前同步删旧图并清空引用（失败不恢复）
+    Store.update { d ->
+        d.styles.find { it.id == styleId }?.let { s ->
+            s.refImage?.let { ImageRepo.delete(it) }
+            s.refImage = null
+        }
+    }
     onProgress("生成画风参考图「${style.name}」")
     val prompt = Prompts.buildStyleRefPrompt(style.name, style.prompt)
     val ref = retryRateLimit(6, onProgress, providerId = provider.id) {
         generateImage(provider, model, prompt, settings.imageSize, "3:4", emptyList(), "styles", "style_${style.id}_${style.name}")
     }
     Store.update { d ->
-        d.styles.find { it.id == styleId }?.let { s ->
-            s.refImage?.let { ImageRepo.delete(it) }
-            s.refImage = ref
-        }
+        d.styles.find { it.id == styleId }?.let { s -> s.refImage = ref }
     }
     ref
 }

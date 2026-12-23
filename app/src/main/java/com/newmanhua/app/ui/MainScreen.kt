@@ -26,8 +26,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -37,6 +41,7 @@ import com.newmanhua.app.ai.Enhancer
 import com.newmanhua.app.ai.generateAssetImage
 import com.newmanhua.app.ai.generatePagesBatch
 import com.newmanhua.app.ai.GenQueue
+import com.newmanhua.app.ai.Prompts
 import com.newmanhua.app.ai.reextractAsset
 import com.newmanhua.app.ai.regenerateDescs
 import com.newmanhua.app.ai.splitSentences
@@ -53,6 +58,25 @@ import kotlin.math.max
 import kotlin.math.min
 
 private data class LogRow(val time: Long, val target: String, val ok: Boolean, val message: String)
+
+/** 对齐 web BoardRow 的 content：每格气泡文字（空格连接），无气泡则用 imagePrompt；格间换行 */
+private fun pageContent(page: Page): String =
+    page.panels.joinToString("\n") { pn ->
+        pn.bubbles.joinToString(" ") { it.text }.ifEmpty { pn.imagePrompt }
+    }
+
+/** 对齐 web renderBannedText：~~词~~ 渲染为删除线并保留原词，其余原样 */
+private fun bannedAnnotated(text: String): AnnotatedString = buildAnnotatedString {
+    var pos = 0
+    for (m in Regex("~~[^~]+~~").findAll(text)) {
+        append(text.substring(pos, m.range.first))
+        withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
+            append(m.value.substring(2, m.value.length - 2))
+        }
+        pos = m.range.last + 1
+    }
+    append(text.substring(pos))
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -384,10 +408,13 @@ private fun NovelTab(
     var renameText by remember { mutableStateOf("") }
     var deleteFor by remember { mutableStateOf<Project?>(null) }
     var showAdd by remember { mutableStateOf(false) }
+    var previewText by remember { mutableStateOf<String?>(null) }
+    var previewMsg by remember { mutableStateOf("") }
     var newName by remember { mutableStateOf("") }
     var newDs by remember { mutableStateOf("有花纹") }
     var newLs by remember { mutableStateOf("适当斜切") }
     var showProjSetting by remember { mutableStateOf(false) }
+    var confirmAnalyze by remember { mutableStateOf(false) }
     var confirmClearData by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     val filteredProjects = Store.data.projects.filter {
@@ -446,12 +473,8 @@ private fun NovelTab(
                     if (novel.isBlank()) { onNotify("请先导入或粘贴小说正文"); return@OutlinedButton }
                     runTask("智能断句") { _ ->
                         val (text, msg) = splitSentences(novel, 24, onProgress)
-                        novel = text
-                        Store.update { d ->
-                            val cur = d.activeProject() ?: return@update
-                            cur.novelText = text
-                        }
-                        onRefresh(); onNotify(msg)
+                        // 对齐 web：先展示断句预览，不自动落盘；用户点「应用到编辑器」才写入
+                        previewText = text; previewMsg = msg
                     }
                 }, modifier = Modifier.weight(1f)) { Text("智能断句") }
                 OutlinedButton(onClick = {
@@ -471,22 +494,7 @@ private fun NovelTab(
         }
         item {
             Button(
-                onClick = {
-                    runTask("解析小说") { p ->
-                        scope.launch {
-                            var cur = Store.activeProject()
-                            if (cur == null) cur = Store.newProject(name, novel)
-                            else if (cur.novelText != novel || cur.name != name) {
-                                Store.update { d ->
-                                    val c = d.activeProject() ?: return@update
-                                    c.name = name; c.novelText = novel
-                                }
-                            }
-                            val report = analyzeNovel(cur.id) { onProgress(it) }
-                            onNotify("解析完成：${report.take(60)}")
-                        }.join()
-                    }
-                },
+                onClick = { confirmAnalyze = true },
                 modifier = Modifier.fillMaxWidth(),
                 enabled = novel.isNotBlank(),
             ) { Text("解析小说（S2C + FJC）") }
@@ -716,6 +724,56 @@ private fun NovelTab(
                 }) { Text("确定") }
             },
             dismissButton = { TextButton(onClick = { showAdd = false }) { Text("取消") } },
+        )
+    }
+    if (confirmAnalyze) {
+        AlertDialog(
+            onDismissRequest = { confirmAnalyze = false },
+            title = { Text("解析生成分镜") },
+            text = { Text("重新解析会先移除之前的分镜、资产与已生成图片（小说文本保留），确定继续？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmAnalyze = false
+                    runTask("解析小说") { p ->
+                        scope.launch {
+                            var cur = Store.activeProject()
+                            if (cur == null) cur = Store.newProject(name, novel)
+                            else if (cur.novelText != novel || cur.name != name) {
+                                Store.update { d ->
+                                    val c = d.activeProject() ?: return@update
+                                    c.name = name; c.novelText = novel
+                                }
+                            }
+                            val report = analyzeNovel(cur.id) { onProgress(it) }
+                            onNotify("解析完成：${report.take(60)}")
+                        }.join()
+                    }
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { confirmAnalyze = false }) { Text("取消") } },
+        )
+    }
+    previewText?.let { text ->
+        AlertDialog(
+            onDismissRequest = { previewText = null },
+            title = { Text("断句预览（未保存）") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(previewMsg, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text, fontSize = 11.sp,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    novel = text
+                    previewText = null
+                    onNotify("已应用到编辑器，点「保存」落盘")
+                }) { Text("应用到编辑器") }
+            },
+            dismissButton = { TextButton(onClick = { previewText = null }) { Text("关闭") } },
         )
     }
     if (confirmClearData) {
@@ -1200,7 +1258,7 @@ private fun StoryboardTab(
                             Column(Modifier.weight(1f)) {
                                 Text("第 $no 页  ${page.panels.size} 格", fontWeight = FontWeight.Medium)
                                 Text(
-                                    page.description?.take(50) ?: "（无描述词）",
+                                    bannedAnnotated(pageContent(page).ifEmpty { "—" }),
                                     fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -1477,12 +1535,13 @@ private fun StoryboardTab(
     detailPageId?.let { pid ->
         val no = pages.indexOfFirst { it.id == pid } + 1
         val page = pages.find { it.id == pid }
-        if (page != null) PageDetailDialog(
+        if (page != null && data != null) PageDetailDialog(
             no = no, page = page,
+            autoPrompt = Prompts.autoPagePrompt(page, data, Store.currentStyleText(), Store.data.settings),
             onSaveOverride = { text ->
                 scope.launch {
                     Store.update { d -> d.activeProject()?.data?.pages?.find { it.id == pid }?.promptOverride = text.ifBlank { null } }
-                    onRefresh(); onNotify("手改描述词已保存")
+                    onRefresh(); onNotify("手改提示词已保存")
                 }
             },
             onEnhance = {
@@ -1511,28 +1570,39 @@ private fun StoryboardTab(
 private fun PageDetailDialog(
     no: Int,
     page: Page,
+    autoPrompt: String,
     onSaveOverride: (String) -> Unit,
     onEnhance: () -> Unit,
     onClearImage: () -> Unit,
     onCompare: () -> Unit,
     onClose: () -> Unit,
 ) {
-    var override by remember { mutableStateOf(page.promptOverride.orEmpty()) }
+    // 对齐 web /pages/:pageId/prompt：默认填入服务端组装的完整提示词，手改词优先；
+    // 后台重生成更新 autoPrompt 时自动跟随（对齐 web BoardRow useEffect）
+    var override by remember(autoPrompt, page.promptOverride) {
+        mutableStateOf(page.promptOverride?.takeIf { it.isNotBlank() } ?: autoPrompt)
+    }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("第 $no 页详情（${page.panels.size} 格）") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("自动描述词", fontWeight = FontWeight.Medium, fontSize = 12.sp)
-                Text(page.description.orEmpty(), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Text("分镜内容", fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                Text(
+                    bannedAnnotated(pageContent(page).ifEmpty { "—" }),
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 120.dp).verticalScroll(rememberScrollState()),
+                )
+                Text("自动提示词", fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                Text(autoPrompt, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.heightIn(max = 140.dp).verticalScroll(rememberScrollState()))
                 OutlinedTextField(
                     value = override, onValueChange = { override = it },
-                    label = { Text("手改提示词（留空则自动生成）") },
+                    label = { Text("手改提示词（留空或与自动词相同则自动生成）") },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 180.dp),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { onSaveOverride(override) }) { Text("保存手改") }
+                    TextButton(onClick = { onSaveOverride(if (override.trim() == autoPrompt.trim()) "" else override.trim()) }) { Text("保存手改") }
                     if (!page.image.isNullOrBlank()) {
                         TextButton(onClick = onCompare) { Text("查看/对比") }
                         TextButton(onClick = onEnhance) { Text(if (Enhancer.isEnhanced(page.image)) "已增强" else "超清增强") }
