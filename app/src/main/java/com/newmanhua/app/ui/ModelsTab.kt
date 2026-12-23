@@ -94,13 +94,15 @@ fun ModelsTab(
                                 runTask("拉取模型列表") { _ ->
                                     onProgress("拉取 ${p.name} 模型列表")
                                     val (img, chat) = fetchModels(p)
+                                    // 对齐 web POST /providers/:id/fetch-models：覆盖服务商模型列表（非追加），
+                                    // 已停用的 modelEnabled 标记保持不变；删除下线的旧模型，使设置列表与服务端一致
                                     Store.update { d ->
                                         d.providers.find { it.id == p.id }?.let { cur ->
-                                            for (m in img) if (m !in cur.imageModels) cur.imageModels.add(m)
-                                            for (m in chat) if (m !in cur.chatModels) cur.chatModels.add(m)
+                                            cur.imageModels.clear(); cur.imageModels.addAll(img)
+                                            cur.chatModels.clear(); cur.chatModels.addAll(chat)
                                         }
                                     }
-                                    onRefresh(); onNotify("已拉取：文本 ${chat.size} 个、图像 ${img.size} 个")
+                                    onRefresh(); onNotify("已拉取并覆盖该服务商的模型列表")
                                 }
                             }) { Text("拉取模型") }
                             TextButton(onClick = { expanded = if (isOpen) null else p.id }) {
@@ -122,10 +124,9 @@ fun ModelsTab(
                                 }
                             }
                         }
-                        if (p.id.startsWith("pv_")) {
-                            TextButton(onClick = { confirmDelete = p }, colors = ButtonDefaults.textButtonColors(
-                                contentColor = MaterialTheme.colorScheme.error)) { Text("删除服务商") }
-                        }
+                        // 对齐 web DELETE /providers/:id：任意服务商均可删除（内置配置可随时「恢复内置配置」）
+                        TextButton(onClick = { confirmDelete = p }, colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error)) { Text("删除服务商") }
                     }
                 }
             }
@@ -151,11 +152,15 @@ fun ModelsTab(
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
             title = { Text("删除服务商") },
-            text = { Text("确定删除「${p.name}」？") },
+            text = { Text("删除服务商「${p.name}」？使用其模型的设置会失效。") },
             confirmButton = {
                 TextButton(onClick = {
                     scope.launch {
-                        Store.update { d -> d.providers.removeAll { it.id == p.id } }
+                        Store.update { d ->
+                            d.providers.removeAll { it.id == p.id }
+                            // 对齐 web DELETE /providers/:id：默认服务商被删时回退到第一个
+                            if (d.settings.providerId == p.id) d.settings.providerId = d.providers.firstOrNull()?.id ?: ""
+                        }
                         confirmDelete = null; onRefresh(); onNotify("已删除")
                     }
                 }) { Text("确定") }
@@ -174,6 +179,7 @@ private fun ProviderEditDialog(draft: Provider, onSave: (Provider) -> Unit, onCl
     var homepage by remember { mutableStateOf(draft.homepage.orEmpty()) }
     var chunk by remember { mutableStateOf(draft.parseChunkChars?.toString().orEmpty()) }
     var conc by remember { mutableStateOf(draft.parseConcurrency?.toString().orEmpty()) }
+    var maxTokens by remember { mutableStateOf(draft.maxTokens?.toString().orEmpty()) }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("编辑服务商") },
@@ -187,15 +193,18 @@ private fun ProviderEditDialog(draft: Provider, onSave: (Provider) -> Unit, onCl
                     OutlinedTextField(value = chunk, onValueChange = { chunk = it }, label = { Text("解析块字数") }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(value = conc, onValueChange = { conc = it }, label = { Text("解析并发") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
+                OutlinedTextField(value = maxTokens, onValueChange = { maxTokens = it }, label = { Text("maxTokens（可选，≥256）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
         },
         confirmButton = {
             TextButton(onClick = {
                 if (name.isBlank() || baseUrl.isBlank()) return@TextButton
                 onSave(draft.copy(
-                    name = name.trim(), baseUrl = baseUrl.trim(), apiKey = apiKey.trim(),
+                    name = name.trim(), baseUrl = baseUrl.trim().trimEnd('/'), apiKey = apiKey.trim(),
                     homepage = homepage.trim().ifEmpty { null },
-                    parseChunkChars = chunk.toIntOrNull(), parseConcurrency = conc.toIntOrNull(),
+                    parseChunkChars = chunk.toIntOrNull()?.takeIf { it >= 200 }?.coerceAtMost(2000),
+                    parseConcurrency = conc.toIntOrNull()?.takeIf { it >= 1 }?.coerceAtMost(10),
+                    maxTokens = maxTokens.toIntOrNull()?.takeIf { it >= 256 },
                 ))
             }) { Text("保存") }
         },

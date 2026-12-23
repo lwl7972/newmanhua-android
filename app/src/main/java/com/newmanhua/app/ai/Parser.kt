@@ -359,12 +359,13 @@ suspend fun generateAssetImage(assetId: String, onProgress: (String) -> Unit): S
     val (provider, imageModel) = resolveModel(settings.assetModel.ifBlank { settings.imageModel }, "image")
     val caps = provider.modelCaps[imageModel]
     val sheet = caps?.assetStyle?.let { it == "sheet" } ?: (provider.id != "agnes")
-    val maxRefs = caps?.maxRefs ?: 4
+    val maxRefs = maxOf(0, caps?.maxRefs ?: 4)
     val refs = mutableListOf<String>()
     // 对齐 web：资产生图只传形象参考图与 refAssetIds，不传画风参考图（画风仅由提示词文字约束）
+    // 形象参考图不受 maxRefs 配额限制，maxRefs 仅控制后续 refAssetIds 的追加数量
     asset.refImage?.let { ImageRepo.dataUri(it) }?.let { refs.add(it) }
     // 形象参考资产（对齐 web refAssetIds）：把这些资产的当前图一并作为参考传入
-    if (refs.size < maxRefs && !asset.refAssetIds.isNullOrEmpty()) {
+    if (!asset.refAssetIds.isNullOrEmpty()) {
         val all = d.activeProject()?.data?.let { dd -> dd.characters + dd.scenes + dd.props } ?: emptyList()
         for (rid in asset.refAssetIds!!) {
             if (refs.size >= maxRefs) break
@@ -382,7 +383,7 @@ suspend fun generateAssetImage(assetId: String, onProgress: (String) -> Unit): S
     val image = retryRateLimit(6, onProgress, providerId = provider.id) {
         generateImage(
             provider, imageModel, prompt, settings.imageSize, "3:2",
-            refs.take(maxRefs), "assets", "${asset.type}_${asset.name}_${asset.id}",
+            refs, "assets", "${asset.type}_${asset.name}_${asset.id}",
         )
     }
     Store.update { st ->

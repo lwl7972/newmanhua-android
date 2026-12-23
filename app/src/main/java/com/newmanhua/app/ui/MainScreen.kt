@@ -1802,10 +1802,12 @@ private fun SettingsTab(
             var style by remember { mutableStateOf(settings.style) }
             OutlinedTextField(
                 value = style, onValueChange = { style = it },
-                label = { Text("统一画风（画风库设为默认时自动同步）") }, modifier = Modifier.fillMaxWidth().heightIn(min = 90.dp),
+                label = { Text("统一画风（兜底文本；画风库设为默认时以默认画风为准）") },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 90.dp),
             )
             TextButton(onClick = {
-                scope.launch { Store.update { it.settings.style = style; it.settings.styleId = "" }; onRefresh(); onNotify("画风已保存") }
+                // 对齐 web PUT /settings：只写 style 自由文本，不清空 styleId 默认画风绑定
+                scope.launch { Store.update { it.settings.style = style }; onRefresh(); onNotify("画风已保存") }
             }) { Text("保存画风") }
         }
         item {

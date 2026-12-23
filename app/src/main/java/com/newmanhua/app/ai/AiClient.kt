@@ -208,6 +208,13 @@ suspend fun chat(
 }
 
 // ---------- 尺寸表（逐字对齐 web ai.ts） ----------
+/** Agnes 官方档位尺寸表（仅用于诊断展示；实际请求传 size 档位 + ratio，不传精确像素） */
+private val TIER_PX = mapOf(
+    "1K" to mapOf("1:1" to "1024x1024", "3:4" to "864x1152", "4:3" to "1152x864", "16:9" to "1312x736", "9:16" to "736x1312", "2:3" to "832x1248", "3:2" to "1248x832", "21:9" to "1568x672"),
+    "2K" to mapOf("1:1" to "2048x2048", "3:4" to "1728x2304", "4:3" to "2304x1728", "16:9" to "2624x1472", "9:16" to "1472x2624", "2:3" to "1664x2496", "3:2" to "2496x1664", "21:9" to "3136x1344"),
+    "3K" to mapOf("1:1" to "3072x3072", "3:4" to "2592x3456", "4:3" to "3456x2592", "16:9" to "3936x2208", "9:16" to "2208x3936", "2:3" to "2496x3744", "3:2" to "3744x2496", "21:9" to "4704x2016"),
+    "4K" to mapOf("1:1" to "4096x4096", "3:4" to "3456x4608", "4:3" to "4608x3456", "16:9" to "5248x2944", "9:16" to "2944x5248", "2:3" to "3328x4992", "3:2" to "4992x3328", "21:9" to "6272x2688"),
+)
 private val PIXEL_SIZE_TABLE = mapOf(
     "1K" to mapOf("1:1" to "1024x1024", "3:4" to "864x1152", "4:3" to "1152x864", "16:9" to "1280x720", "9:16" to "720x1280", "2:3" to "832x1248", "3:2" to "1248x832", "21:9" to "1344x576"),
     "2K" to mapOf("1:1" to "2048x2048", "3:4" to "1728x2304", "4:3" to "2304x1728", "16:9" to "2048x1152", "9:16" to "1152x2048", "2:3" to "1664x2496", "3:2" to "2496x1664", "21:9" to "3024x1296"),
@@ -274,10 +281,18 @@ private suspend fun apiPostEdits(
         sp["size"]?.let { builder.addFormDataPart("size", it) }
         sp["ratio"]?.let { builder.addFormDataPart("ratio", it) }
         for (r in refs) {
+            // 对齐 web dataUriToBlob：按 data URI 自身声明的 MIME 构造 multipart 片段
             val comma = r.indexOf(',')
+            val meta = if (comma > 0 && r.startsWith("data:")) r.substring(5, comma) else "image/png"
+            val mime = meta.substringBefore(';').ifEmpty { "image/png" }
+            val ext = when (mime) {
+                "image/jpeg" -> "jpg"
+                "image/webp" -> "webp"
+                else -> "png"
+            }
             val raw = if (comma >= 0 && r.startsWith("data:")) r.substring(comma + 1) else r
             val bytes = Base64.getDecoder().decode(raw)
-            builder.addFormDataPart("image[]", "ref.jpg", bytes.toRequestBody("image/jpeg".toMediaType()))
+            builder.addFormDataPart("image[]", "ref.$ext", bytes.toRequestBody(mime.toMediaType()))
         }
         builder.build()
     }
@@ -357,10 +372,15 @@ suspend fun generateImage(
         RegexOption.IGNORE_CASE,
     ).containsMatchIn(msg)
 
-    fun sizeReject(channel: String, msg: String): IllegalStateException = IllegalStateException(
-        "[$model] $channel 尺寸参数被拒绝：档位 ${size.uppercase()} / 比例 ${ratio.ifEmpty { "1:1" }} → $sp。" +
-            "请检查该模型的 imageSizeFormat 标注（tier=档位+比例 / px=精确像素）是否与服务商实际支持一致；原始错误：${msg.take(180)}",
-    )
+    fun sizeReject(channel: String, msg: String): IllegalStateException {
+        val tier = size.uppercase()
+        val r = ratio.ifEmpty { "1:1" }
+        val expect = if (style == "tier") TIER_PX[tier]?.get(r)?.let { "（文档预期 $it）" }.orEmpty() else ""
+        return IllegalStateException(
+            "[$model] $channel 尺寸参数被拒绝：档位 $tier / 比例 $r → $sp$expect。" +
+                "请检查该模型的 imageSizeFormat 标注（tier=档位+比例 / px=精确像素）是否与服务商实际支持一致；原始错误：${msg.take(180)}",
+        )
+    }
 
     if (hasRefs && caps.refMode == "edits") {
         return try {

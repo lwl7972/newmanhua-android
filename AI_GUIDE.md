@@ -185,3 +185,15 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **数据迁移**：`Store.mergeBuiltin` 增补项目级失效 `styleId` 清理（对齐 web `migrate`），避免导入或升级后残留已停用/删除画风的绑定
 - 复核已一致：`missing` 提示不阻断生图、参考图顺序与 `maxRefs` 截断、`sizeStyleFor` 规则（`gpt-image`/`tt-image` 默认即 pixel）、`extractImage` 对 `b64_json`/`url`/`image_url` 的兼容、队列暂停/恢复/取消排队入口
 - 有意保留差异仍仅：导出（SAF 水印 PNG 导出，无水印设置弹窗与 ZIP/文件夹导出）、后台保活与自更新；超清增强为本地 Lanczos3+USM 的 Android 等价实现（JPEG `_hd` 输出，web 为 sharp Lanczos3+USM PNG `_hd`）
+
+### 二十一、服务商/AI 客户端/画风状态边界复查（对照 gitee master c497635）
+
+- **服务商模型列表覆盖语义**：`ModelsTab` 拉取模型由「追加合并」改为**覆盖** `chatModels` / `imageModels`（对齐 web `POST /providers/:id/fetch-models` 的 `p.imageModels = imageModels; p.chatModels = chatModels`），保留 `modelEnabled` 停用标记，成功提示改「已拉取并覆盖该服务商的模型列表」；删除服务商时若 `settings.providerId` 指向被删项，回退到第一个服务商（对齐 web `DELETE /providers/:id`），并放开内置服务商删除入口（可随时「恢复内置配置」）；服务商编辑弹窗补 `maxTokens` 字段与 `baseUrl` 去尾斜杠、`parseChunkChars` 200~2000 / `parseConcurrency` 1~10 夹取（对齐 web `POST/PUT /providers`）
+- **images/edits 参考图 MIME**：`AiClient.apiPostEdits` 由固定 `ref.jpg` + `image/jpeg` 改为按 data URI 自身声明的 MIME 构造 multipart 片段（`ref.png`/`ref.jpg`/`ref.webp`，对齐 web `dataUriToBlob`），避免 PNG/WebP 参考图上传时 MIME 声明错误
+- **尺寸被拒诊断**：`AiClient.sizeReject` 补 `TIER_PX` 档位尺寸表，tier 模式下附「（文档预期 WxH）」（对齐 web `sizeRejectError`）
+- **资产生图参考图上限**：`Parser.generateAssetImage` 去掉 `refs.take(maxRefs)`，与 web `queueAssetImage` 一致——`asset.refImage` 不占 `maxRefs` 配额，`maxRefs` 仅约束后续 `refAssetIds` 的追加数量
+- **画风参考图任务状态**：`StylesTab` 补「生成中…」缩略图占位、按钮禁用与「上次生成失败：…」错误展示（对齐 web `StylesPage` 的 `styleRefTask` / `isRefGenerating`）
+- **设置页画风兜底文本**：`SettingsTab`「保存画风」只写 `settings.style`，不再清空 `settings.styleId` 默认画风绑定（对齐 web `PUT /settings` 不联动改 `styleId`），提示语同步说明以默认画风为准
+- 复核确认为 web 前端零调用死代码、不迁移：`POST /generated/clear`（仅后端定义，App.tsx 无任何调用）；`POST /projects/export-folder`（导出范围差异，保留 SAF 水印 PNG 导出）
+- 复核已一致：`splitSentences` 全套（含 `stripSentenceSerials`/`formatOneSentencePerLine`/`isPunctuationOnlyEdit`/`locateLongSentences`）、`fixFjcDescOrder`、`applyBanned`、`stripTrailingPunctuation`、`collectRefs`、`newProject` 项目级样式默认、`mergeBuiltin` 系统画风只读与失效 styleId 清理、`chat` 的 `chatMaxTokens`/`reasoningMinTokens` 自适应、`resolveModel`、`testProvider`/`fetchModels` 分类正则、`sizeStyleFor`/`PIXEL_SIZE_TABLE`、`extractImage` 兼容结构
+- 有意保留差异仍仅：不拦截 `minor`（按用户明确口径，web 端仍有 minor 拦截而 apk 统一按引用页数）、导出（SAF 水印 PNG 导出）、后台保活与自更新；超清增强为本地 Lanczos3+USM 的 Android 等价实现

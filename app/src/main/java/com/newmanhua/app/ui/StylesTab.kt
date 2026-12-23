@@ -45,6 +45,9 @@ fun StylesTab(
     var confirmDelete by remember { mutableStateOf<Style?>(null) }
     var viewer by remember { mutableStateOf<Pair<String, String?>?>(null) }
     var uploadRefFor by remember { mutableStateOf<Style?>(null) }
+    // 对齐 web StylesPage 的 styleRefTask：参考图生成中/失败状态展示
+    var refBusy by remember { mutableStateOf<String?>(null) }
+    var refError by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     fun startNew() {
         editing = Style(id = "st_${System.currentTimeMillis()}", name = "新画风", category = "自定义", prompt = "")
@@ -116,7 +119,13 @@ fun StylesTab(
                 Card(Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         val file = s.refImage?.let { ImageRepo.abs(it) }
-                        if (file != null) {
+                        if (refBusy == s.id) {
+                            Box(
+                                Modifier.size(56.dp).clip(RoundedCornerShape(6.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                contentAlignment = Alignment.Center,
+                            ) { Text("生成中…", fontSize = 10.sp) }
+                        } else if (file != null) {
                             AsyncImage(
                                 model = file, contentDescription = s.name, contentScale = ContentScale.Crop,
                                 modifier = Modifier.size(56.dp).clip(RoundedCornerShape(6.dp))
@@ -139,6 +148,10 @@ fun StylesTab(
                             Text("${s.category} · ${s.description.ifEmpty { s.prompt.take(40) }}",
                                 fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (refError?.first == s.id) {
+                                Text("上次生成失败：${refError!!.second}", fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.error, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 TextButton(onClick = {
                                     scope.launch {
@@ -190,10 +203,19 @@ fun StylesTab(
                             }
                             TextButton(onClick = {
                                 runTask("生成画风参考图") { p ->
-                                    generateStyleRef(s.id, onProgress)
-                                    onRefresh(); onNotify("参考图已生成")
+                                    refBusy = s.id
+                                    refError = null
+                                    try {
+                                        generateStyleRef(s.id, onProgress)
+                                        onRefresh(); onNotify("参考图已生成")
+                                    } catch (e: Exception) {
+                                        refError = s.id to (e.message?.take(120) ?: "未知错误")
+                                        throw e
+                                    } finally {
+                                        refBusy = null
+                                    }
                                 }
-                            }) { Text("生成参考图") }
+                            }, enabled = refBusy != s.id) { Text(if (refBusy == s.id) "生成中…" else "生成参考图") }
                             if (s.category != "系统") {
                                 TextButton(onClick = { confirmDelete = s }, colors = ButtonDefaults.textButtonColors(
                                     contentColor = MaterialTheme.colorScheme.error)) { Text("删除") }
