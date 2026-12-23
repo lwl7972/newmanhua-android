@@ -80,7 +80,7 @@ suspend fun regenerateDescs(projectId: String, clearOverride: Boolean, onProgres
                 p.updatedAt = System.currentTimeMillis()
             }
         }
-        "已重新生成 ${shots.size} 条分镜描述词${if (clearOverride) "，并清空手改描述词" else "（手改描述词保留）"}"
+        "已重新生成 ${shots.size} 条分镜描述词${if (clearOverride) "，并清空手改描述词（生图直接用新词）" else "（手改描述词保留）"}"
     }
 
 /** 小说智能断句：清理无用序号 + 长句 AI 断句 + 每句一行，逐字保真 */

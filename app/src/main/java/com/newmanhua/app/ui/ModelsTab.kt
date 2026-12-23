@@ -1,6 +1,8 @@
 package com.newmanhua.app.ui
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -56,7 +58,7 @@ fun ModelsTab(
             Spacer(Modifier.weight(1f))
             OutlinedButton(onClick = { pickConfig.launch(arrayOf("application/json", "text/plain")) }) { Text("导入") }
         }
-        Text("密钥与模型配置已内置，开箱即用；可测试连通性、拉取模型列表、启停模型或新增服务商。",
+        Text("密钥与模型配置已内置，开箱即用；每个服务商可分别填写生文模型与生图模型；拉取模型后勾选启用的模型才会出现在模型下拉框。",
             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -83,6 +85,14 @@ fun ModelsTab(
                         Text("密钥：${if (p.apiKey.isNotBlank()) "已配置（${p.apiKey.take(6)}…）" else "未配置"} · 文本 ${p.chatModels.size} / 图像 ${p.imageModels.size}",
                             fontSize = 11.sp, color = if (p.apiKey.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
                         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            // 对齐 web ModelsPage：填写官网地址后在服务商卡片显示「打开官网」，跳转服务商官网获取 Key/查看模型价格
+                            if (!p.homepage.isNullOrBlank()) {
+                                TextButton(onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(p.homepage)))
+                                    }.onFailure { onNotify("无法打开官网：${it.message?.take(80)}") }
+                                }) { Text("打开官网") }
+                            }
                             TextButton(onClick = { editing = p.copy(); showEdit = true }) { Text("编辑") }
                             TextButton(onClick = {
                                 runTask("测试服务商连通性") { _ ->
@@ -190,7 +200,9 @@ private fun ProviderEditDialog(draft: Provider, onSave: (Provider) -> Unit, onCl
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("Base URL（OpenAI 兼容）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("API Key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = homepage, onValueChange = { homepage = it }, label = { Text("官网（可选）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = homepage, onValueChange = { homepage = it }, label = { Text("官网地址（可选）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Text("用于跳转服务商官网获取 API Key、查看模型与价格；填了会在服务商卡片显示「打开官网」",
+                    fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = chunk, onValueChange = { chunk = it }, label = { Text("解析块字数") }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(value = conc, onValueChange = { conc = it }, label = { Text("解析并发") }, singleLine = true, modifier = Modifier.weight(1f))

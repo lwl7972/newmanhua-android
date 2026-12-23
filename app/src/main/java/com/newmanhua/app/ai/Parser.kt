@@ -341,19 +341,19 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
 
 /** 资产图生成：重新生成前同步删除旧图并清空引用 */
 suspend fun generateAssetImage(assetId: String, onProgress: (String) -> Unit): String = withContext(Dispatchers.IO) {
+    // 对齐 web queueAssetImage：入队即删旧图并置 generating；失败时落 error 状态供卡片展示
+    Store.update { st ->
+        val a = st.activeProject()?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
+            ?: return@update
+        a.image?.let { ImageRepo.delete(it) }
+        a.image = null; a.status = "generating"; a.error = null
+    }
+    try {
+    // 任务开始执行时读取最新配置与资产（与 web 任务内 getStore() 一致，排队期间改模型/参考图立即生效）
     val d = Store.data
     val asset = d.activeProject()?.data?.let { dd ->
         (dd.characters + dd.scenes + dd.props).find { it.id == assetId }
     } ?: throw IllegalStateException("资产不存在")
-    // 对齐 web queueAssetImage：入队即删旧图并置 generating；失败时落 error 状态供卡片展示
-    Store.update { st ->
-        val a = st.activeProject()?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
-        if (a != null) {
-            a.image?.let { ImageRepo.delete(it) }
-            a.image = null; a.status = "generating"; a.error = null
-        }
-    }
-    try {
     val settings = d.settings
     val styleText = Store.currentStyleText()
     val (provider, imageModel) = resolveModel(settings.assetModel.ifBlank { settings.imageModel }, "image")
@@ -402,10 +402,6 @@ suspend fun generateAssetImage(assetId: String, onProgress: (String) -> Unit): S
 
 /** 分镜页生图：先删旧图再生成，参考图顺序与提示词序号映射严格一致 */
 suspend fun generatePageImage(pageId: String, onProgress: (String) -> Unit): String = withContext(Dispatchers.IO) {
-    val d = Store.data
-    val data = d.activeProject()?.data ?: throw IllegalStateException("尚未解析小说")
-    val pageIdx = data.pages.indexOfFirst { it.id == pageId }
-    if (pageIdx < 0) throw IllegalStateException("页不存在")
     // 对齐 web /pages/:pageId/image：入队前持久化 generating，失败时落 error 状态供卡片展示
     Store.update { st ->
         st.activeProject()?.data?.pages?.find { it.id == pageId }?.let {
@@ -413,6 +409,11 @@ suspend fun generatePageImage(pageId: String, onProgress: (String) -> Unit): Str
         }
     }
     try {
+    // 任务开始执行时读取最新分镜与配置（与 web 任务内 getStore() 一致，排队期间改模型/提示词立即生效）
+    val d = Store.data
+    val data = d.activeProject()?.data ?: throw IllegalStateException("尚未解析小说")
+    val pageIdx = data.pages.indexOfFirst { it.id == pageId }
+    if (pageIdx < 0) throw IllegalStateException("页不存在")
     val settings = d.settings
     val (provider, imageModel) = resolveModel(settings.pageModel.ifBlank { settings.imageModel }, "image")
     val maxRefs = provider.modelCaps[imageModel]?.maxRefs ?: 4

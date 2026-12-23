@@ -100,6 +100,7 @@ object Store {
                 for ((k, v) in bp.endpoints) cp.endpoints.putIfAbsent(k, v)
                 for ((k, v) in bp.modelEnabled) cp.modelEnabled.putIfAbsent(k, v)
                 if (cp.homepage.isNullOrBlank()) cp.homepage = bp.homepage
+                if (cp.maxTokens == null) cp.maxTokens = bp.maxTokens
                 if (cp.parseChunkChars == null) cp.parseChunkChars = bp.parseChunkChars
                 if (cp.parseConcurrency == null) cp.parseConcurrency = bp.parseConcurrency
             }

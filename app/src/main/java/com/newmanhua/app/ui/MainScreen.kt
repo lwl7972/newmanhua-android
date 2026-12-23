@@ -59,6 +59,9 @@ import kotlin.math.min
 
 private data class LogRow(val time: Long, val target: String, val ok: Boolean, val message: String)
 
+/** 对齐 web 设置水印对话框的字号档位 */
+private val WM_FONT_SIZES = listOf(10, 12, 14, 16, 18, 20, 24, 28, 36)
+
 /** 对齐 web BoardRow 的 content：每格气泡文字（空格连接），无气泡则用 imagePrompt；格间换行 */
 private fun pageContent(page: Page): String =
     page.panels.joinToString("\n") { pn ->
@@ -401,6 +404,7 @@ private fun NovelTab(
     }
     var search by remember { mutableStateOf("") }
     var nameOptions by remember { mutableStateOf<List<String>>(emptyList()) }
+    var copiedName by remember { mutableStateOf("") }
     var namingFor by remember { mutableStateOf<Project?>(null) }
     var naming by remember { mutableStateOf(false) }
     var menuFor by remember { mutableStateOf<Project?>(null) }
@@ -587,8 +591,12 @@ private fun NovelTab(
                                     Text(n, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                                     TextButton(onClick = {
                                         clipboard.setText(AnnotatedString(n))
-                                        onNotify("已复制：$n")
-                                    }) { Text("复制") }
+                                        copiedName = n
+                                        scope.launch {
+                                            kotlinx.coroutines.delay(1600)
+                                            if (copiedName == n) copiedName = ""
+                                        }
+                                    }) { Text(if (copiedName == n) "已复制 ✓" else "复制") }
                                     TextButton(onClick = {
                                         scope.launch {
                                             Store.update { d -> d.projects.find { it.id == target.id }?.let { it.name = n; it.updatedAt = System.currentTimeMillis() } }
@@ -826,12 +834,20 @@ private fun NovelTab(
                             Text(label, fontSize = 12.sp)
                         }
                     }
-                    Text("对白样式与版式排版为项目级设置，修改后需重新生成分镜描述词并重新生图才生效。确认修改？",
+                    val changed = buildList {
+                        if (ds != (cur?.dialogueStyle?.ifBlank { "有花纹" } ?: "有花纹")) add("对白样式")
+                        if (ls != (cur?.layoutStyle?.ifBlank { "适当斜切" } ?: "适当斜切")) add("版式排版")
+                    }
+                    Text(
+                        if (changed.isEmpty()) "对白样式与版式排版为项目级设置（创建项目时也可选），修改后需重新生成分镜描述词并重新生图才生效。"
+                        else "修改${changed.joinToString("与")}后，已生成的分镜描述词与图片不会自动更新；需重新生成分镜描述词并重新生图才会生效。确认修改？",
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                val changed = ds != (cur?.dialogueStyle?.ifBlank { "有花纹" } ?: "有花纹") ||
+                    ls != (cur?.layoutStyle?.ifBlank { "适当斜切" } ?: "适当斜切")
+                TextButton(enabled = changed, onClick = {
                     scope.launch {
                         Store.update { d ->
                             val c = d.activeProject() ?: return@update
@@ -1325,7 +1341,11 @@ private fun StoryboardTab(
                 },
                 enabled = pages.isNotEmpty(),
             ) { Text("批量生图${if (selectedPages.isNotEmpty()) "（已选 ${selectedPages.size} 行）" else "（全部未完成）"}") }
-            OutlinedButton(onClick = { confirmEnhance = true }, enabled = doneCount > enhancedCount) { Text("批量增强") }
+            // 对齐 web batchEnhance：按钮在有分镜页时即可点击，无可增强页时提示「全部分镜页已是增强版，无需处理」
+            OutlinedButton(onClick = {
+                if (doneCount <= enhancedCount) onNotify("全部分镜页已是增强版，无需处理")
+                else confirmEnhance = true
+            }, enabled = pages.isNotEmpty()) { Text("批量超清增强") }
             OutlinedButton(onClick = { confirmExport = true }, enabled = doneCount > 0) { Text("导出到文件夹") }
         }
         QueueControlBar(onNotify)
@@ -1334,8 +1354,9 @@ private fun StoryboardTab(
             TextButton(onClick = { showDeleteRange = true }, enabled = pages.isNotEmpty()) { Text("删页区间") }
             TextButton(onClick = {
                 askConfirm("清空全部已生成的整页图？分镜数据会保留（对齐 web /pages/clear-images）。") {
-                    runTask("清空全部页图") {
-                        Store.clearPageImages(pages.map { it.id }.toSet())
+                    runTask("清空图片") {
+                        // 对齐 web /pages/clear-images：只清空已生成图片页，不动未生成页的状态与错误信息
+                        Store.clearPageImages(pages.filter { !it.image.isNullOrBlank() }.map { it.id }.toSet())
                         onRefresh(); onNotify("已清空全部页图（分镜数据保留）")
                     }
                 }
@@ -1426,7 +1447,7 @@ private fun StoryboardTab(
                                             onRefresh()
                                         }
                                     },
-                                ) { Text(if (isGenerating) "生成中…" else if (page.image.isNullOrBlank()) "生成" else "重生成") }
+                                ) { Text(if (isGenerating) "生成中…" else if (page.image.isNullOrBlank()) "智能生图" else "重新生图") }
                                 TextButton(
                                     enabled = !isGenerating,
                                     onClick = {
@@ -1549,12 +1570,14 @@ private fun StoryboardTab(
                         label = { Text("水印名称") }, placeholder = { Text("留空显示「$projName 001」") },
                         singleLine = true, modifier = Modifier.fillMaxWidth(),
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    // 对齐 web 设置水印字号下拉档位：[10, 12, 14, 16, 18, 20, 24, 28, 36]
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("水印字号", fontSize = 13.sp)
-                        Spacer(Modifier.weight(1f))
-                        IconButton(onClick = { wmFontLocal = max(10, wmFontLocal - 1) }, modifier = Modifier.size(28.dp)) { Text("−") }
-                        Text("${wmFontLocal}pt", fontSize = 13.sp)
-                        IconButton(onClick = { wmFontLocal = min(36, wmFontLocal + 1) }, modifier = Modifier.size(28.dp)) { Text("＋") }
+                        Box(Modifier.weight(1f)) {
+                            ModelSelect("", "${wmFontLocal}pt", WM_FONT_SIZES.map { "${it}pt" }, compact = true) { s ->
+                                wmFontLocal = s.removeSuffix("pt").toIntOrNull() ?: 14
+                            }
+                        }
                     }
                     Text("背景不透明度 $wmOpacPct%", fontSize = 13.sp)
                     Slider(value = wmOpacPct.toFloat(), valueRange = 0f..100f, steps = 19, onValueChange = { wmOpacPct = it.toInt() })
@@ -1645,16 +1668,19 @@ private fun StoryboardTab(
                 }) { Text("清空手改并重生成") }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    confirmRegenDesc = false
-                    val pid = Store.data.activeProjectId
-                    runTask("重生成描述词") { _ ->
-                        logs.clear()
-                        val msg = regenerateDescs(pid, clearOverride = false, onProgress)
-                        logs.add(0, LogRow(System.currentTimeMillis(), "重生成描述词", true, msg))
-                        onRefresh(); onNotify(msg)
-                    }
-                }) { Text("保留手改版") }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = {
+                        confirmRegenDesc = false
+                        val pid = Store.data.activeProjectId
+                        runTask("重生成描述词") { _ ->
+                            logs.clear()
+                            val msg = regenerateDescs(pid, clearOverride = false, onProgress)
+                            logs.add(0, LogRow(System.currentTimeMillis(), "重生成描述词", true, msg))
+                            onRefresh(); onNotify(msg)
+                        }
+                    }) { Text("保留手改版") }
+                    TextButton(onClick = { confirmRegenDesc = false }) { Text("取消") }
+                }
             },
         )
     }

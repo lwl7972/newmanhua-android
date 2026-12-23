@@ -235,3 +235,13 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **按页码区间删除默认值**：`StoryboardTab` 删除弹窗默认起始 `101`、结束留空即末页（对齐 web `delFrom='101'` / `delTo=''` 防误删），校验与提示语逐字对齐「请输入有效的页码范围」「起始页大于结束页，未删除」「起始页大于当前最大页，未删除」
 - **复核确认已一致**：`ProjectsPage`（搜索、AI 起名双按钮、10 字标题限额、新建默认对白/版式）、`StoryPage`（保存文本、智能断句预览、解析中禁用重复提交）、`SettingsCard`（画面比例 5 项、每页最多格数 `[1,2,3,4,5,6,9]`、项目级对白/版式修改确认）、`BoardRow`（勾选页批量生图、预设资产列、违禁词删除线、手改提示词、执行日志、20 页/页导航外）、`AssetEditor`（`sameIdentity` 跳过、限流退避、引用页数门槛）、`analyzeNovel`（S2C 分块与后校验、FJC 批 20 上文 5、报告耗时分布）、`queueAssetImage`（形象参考图不占 `maxRefs`、`assetStyle` 版式判定、参考图说明文案）、`enhance.ts`（Lanczos3 + USM、原图保留对比）
 - **有意保留差异仍仅**：不拦截 `minor`（按用户首条明确口径「web 和 apk 改成一样都不拦截」，仅按引用页数场景≥5/其他≥2）、导出（SAF 水印 PNG）、后台保活与自更新、分镜列表移动端全量 LazyColumn 滚动（web 为 20 页/页分页）
+
+### 二十六、服务商官网/系统画风参考图与交互文案边界复查（对照 gitee master c497635）
+
+- **服务商「打开官网」入口**：`ModelsTab` 对齐 web `ModelsPage`——服务商 `homepage` 非空时在卡片显示「打开官网」按钮（`ACTION_VIEW`），编辑弹窗补「官网地址（可选）」及用途说明「用于跳转服务商官网获取 API Key、查看模型与价格；填了会在服务商卡片显示『打开官网』」，顶部说明补「拉取模型后勾选启用的模型才会出现在模型下拉框」
+- **系统画风参考图与删除资源释放**：`StylesTab` 对齐 web `StylesPage` 与 `/styles/:id/ref-image/upload`——上传/换参考图对所有画风开放（含系统画风；名称/提示词/删除仍只读），清空参考图改为确认弹窗「清空该画风的参考图？」（系统画风按 web `PUT /styles/:id` 403 文案提示「系统画风不可修改（仅可切换启用状态）」），删除画风确认改为「删除画风「X」？已生成参考图会一并移除。」并同步 `ImageRepo.delete` 释放参考图文件（对齐 web `DELETE /styles/:id` 的 `releaseImage`）；顶部说明补「内置 N 个系统画风、启用的排在前面」与多图解析建议景别
+- **分镜工作台边界**：`StoryboardTab`「清空页图」只提交已有图页 id（对齐 web `/pages/clear-images` 仅清 `p.image` 页，不重置未生成页的错误状态）；生成按钮文案对齐 web `BoardRow` 的「智能生图」/「重新生图」；「批量超清增强」按钮在有分镜页时即可点击、无可增强页时提示「全部分镜页已是增强版，无需处理」（对齐 web `batchEnhance`）；水印字号改为 web 档位下拉 `[10,12,14,16,18,20,24,28,36]`；「重生成描述词」弹窗补真正的「取消」与「保留手改版」双操作
+- **项目级生成设置与 AI 起名反馈**：`NovelTab` 生成设置弹窗按实际改动项动态生成 web `changeDescStyle` 确认文案「修改对白样式/版式排版后，已生成的分镜描述词与图片不会自动更新；需重新生成分镜描述词并重新生图才会生效。确认修改？」，无改动时确定按钮禁用；AI 起名复制按钮短暂显示「已复制 ✓」（对齐 web 1.6s 反馈）
+- **任务内实时配置与迁移**：`Parser.generateAssetImage` / `generatePageImage` 改为任务执行时再读 `Store.data`（对齐 web 任务内 `getStore()`，排队期间改模型/提示词/参考图立即生效）；`Store.mergeBuiltin` 补 `Provider.maxTokens` 缺省继承；`ExtraTasks.regenerateDescs` 报告补「（生图直接用新词）」
+- **复核确认已一致**：`ModelsPage` 8 个用途模型与 hint、服务商编辑手填模型与模型启用勾选；`StylesPage` 解析确认弹窗、生成中/失败状态、参考图模型下拉；`AssetsPage` 分类标签与隐藏道具页、引用降序、形象提示词复制/展开；`ProjectsPage` 搜索/10 字限额/AI 起名/项目名唯一性；`routes.ts` 的 `assetImageGuard`（场景≥5/其他≥2）、`queueAssetImage`、`startReextractTask`、`runStyleAnalyze`、`/tasks` 控制与 `resetCancelledEntity`、`ai.ts` 尺寸规则与 generations/edits 降级
+- **有意保留差异仍仅**：不拦截 `minor`（按用户首条明确口径「web 和 apk 改成一样都不拦截」，仅按引用页数场景≥5/其他≥2）、导出（SAF 水印 PNG）、后台保活与自更新、分镜列表移动端全量 LazyColumn 滚动（web 为 20 页/页分页）

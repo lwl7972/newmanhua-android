@@ -46,6 +46,7 @@ fun StylesTab(
     var editing by remember { mutableStateOf<Style?>(null) }
     var showEdit by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<Style?>(null) }
+    var confirmClearRef by remember { mutableStateOf<Style?>(null) }
     var viewer by remember { mutableStateOf<Pair<String, String?>?>(null) }
     var uploadRefFor by remember { mutableStateOf<Style?>(null) }
     // 对齐 web StylesPage 的 styleRefTask：参考图生成中/失败状态展示
@@ -116,7 +117,7 @@ fun StylesTab(
             }
             Button(onClick = { startNew() }) { Text("新建") }
         }
-        Text("默认画风决定解析与生图的统一风格；「设为默认」后无需手改统一画风。系统画风只读，不可修改或删除，但可启用/停用或「设为默认」。",
+        Text("管理全部画风资源，启用的排在前面。内置 ${styles.count { it.category == "系统" }} 个系统画风，可启用/停用，但不可修改或删除。支持上传图片（最多 6 张，建议包含全身/中远景和近景特写等不同景别的截图）解析画风；参考图生成可在「模型设置」分别指定模型。",
             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp, bottom = 4.dp))
         // 对齐 web StylesPage「生图模型（留空 = 使用模型设置中的默认生图模型）」
@@ -204,23 +205,13 @@ fun StylesTab(
                             }
                         }
                         Column {
-                            // 系统画风只读（对齐 web：仅可切换启用，参考图不可上传/删除）
-                            if (s.category != "系统") {
-                                TextButton(onClick = { uploadRefFor = s; pickRefImage.launch(arrayOf("image/*")) }) {
-                                    Text(if (s.refImage == null) "上传参考图" else "换参考图")
-                                }
-                                if (s.refImage != null) {
-                                    TextButton(onClick = {
-                                        scope.launch {
-                                            Store.update { d ->
-                                                val st = d.styles.find { it.id == s.id } ?: return@update
-                                                st.refImage?.let { ImageRepo.delete(it) }
-                                                st.refImage = null
-                                            }
-                                            onRefresh(); onNotify("已清除参考图：${s.name}")
-                                        }
-                                    }) { Text("删参考图") }
-                                }
+                            // 对齐 web StylesPage：上传/换参考图对所有画风开放（含系统画风，/styles/:id/ref-image/upload 无系统限制）；
+                            // 清空参考图走确认弹窗（web PUT /styles/:id 对系统画风只读）
+                            TextButton(onClick = { uploadRefFor = s; pickRefImage.launch(arrayOf("image/*")) }) {
+                                Text(if (s.refImage == null) "上传参考图" else "换参考图")
+                            }
+                            if (s.refImage != null) {
+                                TextButton(onClick = { confirmClearRef = s }) { Text("清空参考图") }
                             }
                             TextButton(onClick = {
                                 runTask("生成画风参考图") { p ->
@@ -272,17 +263,44 @@ fun StylesTab(
             onClose = { showEdit = false },
         )
     }
+    confirmClearRef?.let { s ->
+        AlertDialog(
+            onDismissRequest = { confirmClearRef = null },
+            title = { Text("清空参考图") },
+            text = { Text("清空该画风的参考图？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClearRef = null
+                    if (s.category == "系统") {
+                        onNotify("系统画风不可修改（仅可切换启用状态）")
+                        return@TextButton
+                    }
+                    scope.launch {
+                        Store.update { d ->
+                            val st = d.styles.find { it.id == s.id } ?: return@update
+                            st.refImage?.let { ImageRepo.delete(it) }
+                            st.refImage = null
+                        }
+                        onRefresh(); onNotify("已清空参考图：${s.name}")
+                    }
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { confirmClearRef = null }) { Text("取消") } },
+        )
+    }
     confirmDelete?.let { s ->
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
             title = { Text("删除画风") },
-            text = { Text("确定删除「${s.name}」？") },
+            text = { Text("删除画风「${s.name}」？已生成参考图会一并移除。") },
             confirmButton = {
                 TextButton(onClick = {
                     scope.launch {
                         Store.update { d ->
+                            // 对齐 web DELETE /styles/:id：删除时同步释放参考图文件，默认画风被删时回退，并清理项目级 styleId
+                            val st = d.styles.find { it.id == s.id }
+                            st?.refImage?.let { ImageRepo.delete(it) }
                             d.styles.removeAll { it.id == s.id }
-                            // 对齐 web DELETE /styles/:id：默认画风被删时回退到第一个启用的画风，并清理项目级 styleId
                             if (d.settings.styleId == s.id)
                                 d.settings.styleId = d.styles.find { it.enabled }?.id ?: d.styles.firstOrNull()?.id ?: ""
                             for (p in d.projects) if (p.styleId == s.id) p.styleId = ""
