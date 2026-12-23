@@ -152,6 +152,8 @@ data class Settings(
     var wmAll: Boolean = true,
     var wmFrom: Int = 1,
     var wmTo: Int = 7,
+    /** 上次导出选择的文件夹（SAF tree uri），下次导出默认使用 */
+    var exportDirUri: String = "",
 ) {
     companion object {
         const val DEFAULT_STYLE =

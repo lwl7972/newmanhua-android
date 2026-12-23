@@ -1,6 +1,5 @@
 package com.newmanhua.app.export
 
-import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -10,26 +9,22 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
-import android.media.MediaScannerConnection
-import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
+import android.net.Uri
+import android.provider.DocumentsContract
 import com.newmanhua.app.data.ImageRepo
 import com.newmanhua.app.model.Page
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.File
 
-/** 导出到手机相册：水印与文件名默认「项目名 001」，支持自定义名称/位置/字号/不透明度/导出范围，
- *  对齐 web「设置水印」导出（jianying.ts exportImagesZip：PNG 输出、文件时间按页码递增每页 +1 秒）。 */
+/** 导出到指定文件夹（SAF 目录选择）：在所选目录下按「项目名」建子文件夹，所有图片加水印后
+ *  以 PNG 落盘，文件名默认「项目名 001」；支持自定义名称/位置/字号/不透明度/导出范围，
+ *  对齐 web「设置水印」导出（jianying.ts exportImagesZip：PNG 输出）。 */
 object AlbumExporter {
 
     private const val WM_BG_RGB = "0A0E1C"
-    private const val ALBUM_DIR = "Pictures/漫画故事"
 
     /** 导出水印选项（对齐 web WatermarkOptions） */
     data class WmOptions(
-        val watermark: Boolean = true,   // false = 无水印直出（对齐 web 导出到电脑文件夹语义）
         val name: String = "",           // 留空则「项目名 001」
         val position: String = "right",  // left / center / right
         val fontSize: Int = 14,
@@ -80,9 +75,70 @@ object AlbumExporter {
         canvas.drawText(text, x + boxW / 2f, cy, textPaint)
     }
 
-    /** 导出已生成页到相册（按范围过滤），返回 (成功数, 总数) */
-    suspend fun exportToAlbum(
+    private data class Child(val docId: String, val name: String, val mime: String)
+
+    private fun listChildren(context: Context, parentDocUri: Uri): List<Child> {
+        val out = mutableListOf<Child>()
+        val kidsUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+            parentDocUri, DocumentsContract.getDocumentId(parentDocUri),
+        )
+        context.contentResolver.query(
+            kidsUri,
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+            ),
+            null, null, null,
+        )?.use { c ->
+            while (c.moveToNext()) {
+                out.add(Child(c.getString(0), c.getString(1) ?: "", c.getString(2) ?: ""))
+            }
+        }
+        return out
+    }
+
+    private fun docUri(treeUri: Uri, docId: String): Uri =
+        DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+
+    private fun rootDocUri(treeUri: Uri): Uri =
+        docUri(treeUri, DocumentsContract.getTreeDocumentId(treeUri))
+
+    /** 在所选目录下找/建「项目名」子文件夹，返回其文档 uri */
+    private fun ensureSubDir(context: Context, treeUri: Uri, dirName: String): Uri {
+        val root = rootDocUri(treeUri)
+        val existing = listChildren(context, root).firstOrNull {
+            it.mime == DocumentsContract.Document.MIME_TYPE_DIR && it.name == dirName
+        }
+        if (existing != null) return docUri(treeUri, existing.docId)
+        return DocumentsContract.createDocument(
+            context.contentResolver, root, DocumentsContract.Document.MIME_TYPE_DIR, dirName,
+        ) ?: throw IllegalStateException("无法创建导出文件夹「$dirName」")
+    }
+
+    /** 在子文件夹内覆盖写入文件：同名先删再建，避免系统追加 " (1)" 后缀 */
+    private fun writeDocument(context: Context, treeUri: Uri, dirUri: Uri, fileName: String, bytes: ByteArray, mime: String) {
+        val existing = listChildren(context, dirUri).firstOrNull { it.name == fileName }
+        if (existing != null) {
+            try {
+                DocumentsContract.deleteDocument(context.contentResolver, docUri(treeUri, existing.docId))
+            } catch (_: Exception) { /* 删除失败时 createDocument 会生成带后缀的新文件 */ }
+        }
+        val created = DocumentsContract.createDocument(context.contentResolver, dirUri, mime, fileName)
+            ?: throw IllegalStateException("无法写入文件「$fileName」")
+        try {
+            context.contentResolver.openOutputStream(created)?.use { it.write(bytes) }
+                ?: throw IllegalStateException("无法打开输出流「$fileName」")
+        } catch (e: Exception) {
+            runCatching { DocumentsContract.deleteDocument(context.contentResolver, created) }
+            throw e
+        }
+    }
+
+    /** 导出已生成页到所选文件夹（全部加水印 PNG），返回 (成功数, 总数) */
+    suspend fun exportToFolder(
         context: Context,
+        treeUri: Uri,
         projectName: String,
         pages: List<Page>,
         o: WmOptions,
@@ -93,87 +149,28 @@ object AlbumExporter {
             .filter { (no, _) -> no >= maxOf(1, o.from) && no <= o.to }
             .sortedBy { (no, _) -> no }
         if (entries.isEmpty()) throw IllegalStateException("导出范围内还没有已生成的分镜图可导出")
-        val baseTime = System.currentTimeMillis() - entries.size * 1000L
+        val dirUri = ensureSubDir(context, treeUri, projectName)
         var done = 0
-        for ((idx, entry) in entries.withIndex()) {
-            val (no, page) = entry
+        for ((no, page) in entries) {
             val raw = ImageRepo.readBytes(page.image) ?: throw IllegalStateException("第 $no 页图片文件缺失")
             val wmText = o.name.trim().ifEmpty { "$projectName ${String.format("%03d", no)}" }
-            val bytes: ByteArray
-            val fileName: String
-            if (o.watermark) {
-                // 对齐 web ZIP 导出：加水印后输出 PNG
-                val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size)
-                    ?: throw IllegalStateException("第 $no 页图片解码失败")
-                val out = try {
-                    val target = if (bmp.isMutable) bmp else bmp.copy(Bitmap.Config.ARGB_8888, true)
-                    try {
-                        drawWmText(Canvas(target), target.width, target.height, wmText, o)
-                        java.io.ByteArrayOutputStream().also { bos ->
-                            if (!target.compress(Bitmap.CompressFormat.PNG, 100, bos)) throw IllegalStateException("导出编码失败")
-                        }.toByteArray()
-                    } finally {
-                        if (target !== bmp) target.recycle()
-                    }
-                } finally { bmp.recycle() }
-                bytes = out
-                fileName = "$wmText.png"
-            } else {
-                // 无水印：原图直接落盘（对齐 web 导出到电脑文件夹「真实落盘、不带水印」），保留原格式扩展名
-                val ext = page.image?.substringBefore('?')?.substringAfterLast('.', "")?.lowercase() ?: ""
-                val cleanExt = if (ext in setOf("png", "jpg", "jpeg", "webp", "gif")) ext else "png"
-                bytes = raw
-                fileName = "$wmText.$cleanExt"
-            }
-            val time = baseTime + idx * 1000L
-            insertToAlbum(context, fileName, bytes, time)
+            val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size)
+                ?: throw IllegalStateException("第 $no 页图片解码失败")
+            val out = try {
+                val target = if (bmp.isMutable) bmp else bmp.copy(Bitmap.Config.ARGB_8888, true)
+                try {
+                    drawWmText(Canvas(target), target.width, target.height, wmText, o)
+                    java.io.ByteArrayOutputStream().also { bos ->
+                        if (!target.compress(Bitmap.CompressFormat.PNG, 100, bos)) throw IllegalStateException("导出编码失败")
+                    }.toByteArray()
+                } finally {
+                    if (target !== bmp) target.recycle()
+                }
+            } finally { bmp.recycle() }
+            writeDocument(context, treeUri, dirUri, "$wmText.png", out, "image/png")
             done++
             onProgress(done, entries.size)
         }
         done to entries.size
-    }
-
-    private fun insertToAlbum(context: Context, fileName: String, bytes: ByteArray, timeMs: Long) {
-        val resolver = context.contentResolver
-        val mime = when {
-            fileName.endsWith(".png", true) -> "image/png"
-            fileName.endsWith(".webp", true) -> "image/webp"
-            fileName.endsWith(".gif", true) -> "image/gif"
-            else -> "image/jpeg"
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                put(MediaStore.Images.Media.MIME_TYPE, mime)
-                put(MediaStore.Images.Media.RELATIVE_PATH, ALBUM_DIR)
-                put(MediaStore.Images.Media.DATE_ADDED, timeMs / 1000)
-                put(MediaStore.Images.Media.DATE_MODIFIED, timeMs / 1000)
-                put(MediaStore.Images.Media.IS_PENDING, 1)
-            }
-            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                ?: throw IllegalStateException("写入相册失败（无法创建媒体记录）")
-            try {
-                resolver.openOutputStream(uri)?.use { it.write(bytes) }
-                    ?: throw IllegalStateException("写入相册失败（无法打开输出流）")
-            } catch (e: Exception) {
-                resolver.delete(uri, null, null)
-                throw e
-            }
-            values.clear()
-            putPending(values, 0)
-            resolver.update(uri, values, null, null)
-        } else {
-            @Suppress("DEPRECATION")
-            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "漫画故事")
-            if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("无法创建相册目录")
-            val file = File(dir, fileName)
-            file.writeBytes(bytes)
-            file.setLastModified(timeMs)
-            MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf(mime), null)
-        }
-    }
-
-    private fun putPending(values: ContentValues, v: Int) {
-        values.put(MediaStore.Images.Media.IS_PENDING, v)
     }
 }

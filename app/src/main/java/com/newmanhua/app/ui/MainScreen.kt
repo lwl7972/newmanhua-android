@@ -1,6 +1,7 @@
 package com.newmanhua.app.ui
 
 import android.content.Context
+import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -907,7 +908,7 @@ private fun StoryboardTab(
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Button(onClick = { confirmBatch = true }, enabled = pages.isNotEmpty()) { Text("批量生图") }
             OutlinedButton(onClick = { confirmEnhance = true }, enabled = doneCount > enhancedCount) { Text("批量增强") }
-            OutlinedButton(onClick = { confirmExport = true }, enabled = doneCount > 0) { Text("导出到相册") }
+            OutlinedButton(onClick = { confirmExport = true }, enabled = doneCount > 0) { Text("导出到文件夹") }
         }
         QueueControlBar(onNotify)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1021,9 +1022,9 @@ private fun StoryboardTab(
         )
     }
     if (confirmExport) {
-        // 对齐 web「设置水印」对话框（WmState + WatermarkOptions）：范围/位置/名称/字号/不透明度
+        // 对齐 web「设置水印」对话框（WmState + WatermarkOptions）：范围/位置/名称/字号/不透明度。
+        // 所有图片加水印 PNG，导出到用户选择的文件夹下的「项目名」子文件夹（按项目名导出）。
         val projName = Store.activeProject()?.name ?: "漫画故事"
-        var wmWatermark by remember { mutableStateOf(true) }
         var wmAllLocal by remember { mutableStateOf(Store.data.settings.wmAll) }
         var wmFromLocal by remember { mutableStateOf(Store.data.settings.wmFrom.toString()) }
         var wmToLocal by remember { mutableStateOf(Store.data.settings.wmTo.toString()) }
@@ -1031,14 +1032,35 @@ private fun StoryboardTab(
         var wmPosLocal by remember { mutableStateOf(Store.data.settings.wmPosition) }
         var wmFontLocal by remember { mutableStateOf(Store.data.settings.wmFontSize) }
         var wmOpacPct by remember { mutableStateOf((Store.data.settings.wmOpacity * 100).toInt()) }
+        var savedDir by remember { mutableStateOf(Store.data.settings.exportDirUri) }
+        val pickDir = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri != null) {
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                    )
+                }
+                savedDir = uri.toString()
+                scope.launch { Store.update { it.settings.exportDirUri = uri.toString() } }
+            }
+        }
+        val dirLabel = if (savedDir.isBlank()) "" else run {
+            val tid = runCatching { DocumentsContract.getTreeDocumentId(android.net.Uri.parse(savedDir)) }.getOrNull()
+            tid?.substringAfter(':')?.ifEmpty { null } ?: "已选择的文件夹"
+        }
         AlertDialog(
             onDismissRequest = { confirmExport = false },
             title = { Text("设置水印") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = wmWatermark, onCheckedChange = { wmWatermark = it })
-                        Text("加水印（关闭则导出原图，对齐 web「导出到电脑文件夹」）", fontSize = 12.sp)
+                    Text("导出到指定文件夹（按项目名）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text("所选文件夹下自动创建「$projName」子文件夹；全部图片加水印后以 PNG 保存，文件名默认「$projName 001」。",
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(if (dirLabel.isEmpty()) "未选择导出文件夹" else "目标：$dirLabel",
+                            fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        TextButton(onClick = { pickDir.launch(null) }) { Text("选择文件夹") }
                     }
                     Text("导出范围（镜头序号）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1084,13 +1106,13 @@ private fun StoryboardTab(
             },
             confirmButton = {
                 TextButton(onClick = {
+                    if (savedDir.isBlank()) { onNotify("请先选择导出文件夹"); return@TextButton }
                     confirmExport = false
                     val fromL = max(1, wmFromLocal.toIntOrNull() ?: 1)
                     val toL = max(1, wmToLocal.toIntOrNull() ?: 1)
-                    val saveFrom = if (wmAllLocal) max(1, fromL) else fromL
-                    val saveTo = if (wmAllLocal) maxOf(fromL, toL) else maxOf(fromL, toL)
+                    val saveFrom = max(1, fromL)
+                    val saveTo = maxOf(fromL, toL)
                     val opts = AlbumExporter.WmOptions(
-                        watermark = wmWatermark,
                         name = wmNameLocal.trim(),
                         position = wmPosLocal,
                         fontSize = wmFontLocal,
@@ -1098,7 +1120,8 @@ private fun StoryboardTab(
                         from = if (wmAllLocal) 1 else fromL,
                         to = if (wmAllLocal) Int.MAX_VALUE else maxOf(fromL, toL),
                     )
-                    runTask("导出到相册") { p ->
+                    val treeUri = android.net.Uri.parse(savedDir)
+                    runTask("导出到文件夹") { p ->
                         logs.clear()
                         Store.update { s ->
                             s.settings.wmName = opts.name
@@ -1111,14 +1134,14 @@ private fun StoryboardTab(
                         }
                         val proj = Store.activeProject()
                         if (proj != null) {
-                            val (ok, total) = AlbumExporter.exportToAlbum(
-                                context, proj.name, proj.data?.pages.orEmpty(), opts,
+                            val (ok, total) = AlbumExporter.exportToFolder(
+                                context, treeUri, proj.name, proj.data?.pages.orEmpty(), opts,
                             ) { d, t -> onProgress("导出 $d/$t") }
-                            logs.add(0, LogRow(System.currentTimeMillis(), "导出到相册", true, "成功 $ok/$total${if (opts.watermark) "（水印）" else "（无水印）"}"))
-                            onNotify("已导出 $ok 张到手机相册")
+                            logs.add(0, LogRow(System.currentTimeMillis(), "导出到文件夹", true, "成功 $ok/$total（水印 PNG，项目名子文件夹）"))
+                            onNotify("已导出 $ok 张到「${proj.name}」文件夹")
                         }
                     }
-                }) { Text("导出到相册") }
+                }) { Text("导出到文件夹") }
             },
             dismissButton = { TextButton(onClick = { confirmExport = false }) { Text("返回") } },
         )
@@ -1437,7 +1460,7 @@ private fun SettingsTab(
         }
         item {
             Text("导出水印", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            Text("水印名称/位置/导出范围在「导出到相册」时设置；此处为字号与不透明度默认值。水印为深色圆角底、文字居中，加水印时输出 PNG（对齐 web ZIP 导出）。",
+            Text("水印名称/位置/导出范围在「导出到文件夹」时设置；此处为字号与不透明度默认值。导出时在所选文件夹下按项目名建子文件夹，全部图片加水印后以 PNG 保存。",
                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("字号", fontSize = 13.sp)
