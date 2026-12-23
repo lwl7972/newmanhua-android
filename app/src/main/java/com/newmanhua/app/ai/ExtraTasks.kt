@@ -155,13 +155,25 @@ splits 必须与输入等长、i 一一对应，text 为断句后的整句文本
         }
     }
 
+/** 字符是否为标点/符号/空白（等价 JS \s\p{P}\p{S}，用 Unicode 类别判断，兼容中文标点） */
+private fun isPunctSymSpace(c: Char): Boolean {
+    if (c.isWhitespace()) return true
+    return when (Character.getType(c)) {
+        Character.DASH_PUNCTUATION.toInt(), Character.START_PUNCTUATION.toInt(), Character.END_PUNCTUATION.toInt(),
+        Character.CONNECTOR_PUNCTUATION.toInt(), Character.OTHER_PUNCTUATION.toInt(),
+        Character.INITIAL_QUOTE_PUNCTUATION.toInt(), Character.FINAL_QUOTE_PUNCTUATION.toInt(),
+        Character.OTHER_SYMBOL.toInt(), Character.MATH_SYMBOL.toInt(), Character.CURRENCY_SYMBOL.toInt(),
+        Character.MODIFIER_SYMBOL.toInt() -> true
+        else -> false
+    }
+}
+
 /** 逐字保真校验（对齐 web isPunctuationOnlyEdit）：去掉所有标点/符号/空白后文本必须与原文完全一致，
  *  只允许增删替换标点符号；引号必须成对；空串视为失败。 */
 private fun isPunctuationOnlyEdit(before: String, after: String): Boolean {
-    val plain = Regex("[\\s\\p{P}\\p{S}]", RegexOption.UNICODE_CHARACTER_CLASS)
     val stripQuote = Regex("[「」『』“”\"'（）()《》<>【】\\[\\]]")
-    val a = plain.replace(stripQuote.replace(before, ""), "")
-    val b = plain.replace(stripQuote.replace(after, ""), "")
+    val a = stripQuote.replace(before, "").filter { !isPunctSymSpace(it) }
+    val b = stripQuote.replace(after, "").filter { !isPunctSymSpace(it) }
     if (b.isEmpty() || a != b) return false
     for ((open, close) in listOf("「" to "」", "『" to "』", "“" to "”")) {
         val oc = after.split(open).size - 1
@@ -326,10 +338,9 @@ private fun splitToSentences(text: String): List<String> {
         ) merged[merged.size - 1] = prev + s else merged += s
     }
     // 后处理2：无实际文字的纯符号句（单独一个 」 或 …）倒序并入相邻句：优先前一句，句首并入后一句
-    val hasContent = Regex("[\\p{L}\\p{N}]", RegexOption.UNICODE_CHARACTER_CLASS)
     val compact = merged.toMutableList()
     for (i in compact.indices.reversed()) {
-        if (hasContent.containsMatchIn(compact[i])) continue
+        if (compact[i].any { Character.isLetterOrDigit(it) }) continue
         if (i > 0) compact[i - 1] += compact[i]
         else if (compact.size > 1) compact[1] = compact[i] + compact[1]
         compact.removeAt(i)
