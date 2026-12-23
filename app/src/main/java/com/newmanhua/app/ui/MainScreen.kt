@@ -867,13 +867,19 @@ private fun AssetsTab(
     // 对齐 web AssetsPage sortedAssets：按引用页数降序排列
     val assets = (data?.characters.orEmpty() + data?.scenes.orEmpty() + data?.props.orEmpty())
         .sortedByDescending { assetRefs(it) }
-    val done = assets.count { !it.image.isNullOrBlank() }
+    // 对齐 web AssetsPage：角色/场景/道具分标签展示，无道具时隐藏「道具」标签
+    var assetType by remember { mutableStateOf("character") }
+    val typeTabs = listOf("character", "scene", "prop").filter { it != "prop" || (data?.props?.isNotEmpty() == true) }
+    LaunchedEffect(typeTabs) { if (assetType !in typeTabs) assetType = "character" }
+    val shownAssets = assets.filter { it.type == assetType }
+    val done = shownAssets.count { !it.image.isNullOrBlank() }
     var confirmBatch by remember { mutableStateOf(false) }
     var confirmReext by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Asset?>(null) }
     var viewer by remember { mutableStateOf<Pair<String, String?>?>(null) }
     var pendingUpload by remember { mutableStateOf<Pair<String, String>?>(null) }
     val batchLog = remember { mutableStateListOf<String>() }
+    val clipboard = LocalClipboardManager.current
 
     // 出图门槛（web 与 apk 统一口径：不拦截 minor，只按引用页数）：场景 ≥5 页、其他资产 ≥2 页；
     // 未达门槛不出资产图，分镜图由文字描述兜底。返回 null 表示可生成，否则为拒绝原因。
@@ -916,10 +922,26 @@ private fun AssetsTab(
 
     Column(Modifier.fillMaxSize().padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("资产（$done/${assets.size}）", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Text("资产（$done/${shownAssets.size}）", fontWeight = FontWeight.Bold, fontSize = 15.sp)
             Spacer(Modifier.weight(1f))
             OutlinedButton(onClick = { confirmReext = true }, enabled = assets.isNotEmpty()) { Text("批量重提取") }
             Button(onClick = { confirmBatch = true }, enabled = assets.isNotEmpty()) { Text("批量生成资产图") }
+        }
+        // 对齐 web AssetsPage 分类标签（无道具时隐藏道具页）
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
+            typeTabs.forEach { t ->
+                val label = when (t) {
+                    "character" -> "角色"
+                    "scene" -> "场景"
+                    else -> "道具"
+                }
+                val cnt = assets.count { it.type == t }
+                FilterChip(
+                    selected = assetType == t,
+                    onClick = { assetType = t },
+                    label = { Text("$label $cnt", fontSize = 12.sp) },
+                )
+            }
         }
         // 对齐 web 资产设定页「本模块生图模型」：选择即自动保存到 settings.assetModel
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -938,8 +960,10 @@ private fun AssetsTab(
         Text("角色 / 场景 / 道具的设定提示词与设定图，生成整页漫画时作为一致性参考。按引用页数降序排列。",
             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp))
-        if (assets.isEmpty()) {
-            Text("暂无资产。先到「小说」页解析小说自动提取。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (shownAssets.isEmpty()) {
+            val typeName = if (assetType == "character") "角色" else if (assetType == "scene") "场景" else "道具"
+            Text("暂无$typeName" + if (assets.isEmpty()) "资产。先到「小说」页解析小说自动提取。" else "资产。",
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
             return@Column
         }
         if (batchLog.isNotEmpty()) {
@@ -948,11 +972,15 @@ private fun AssetsTab(
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-            items(assets, key = { it.id }) { a ->
+            items(shownAssets, key = { it.id }) { a ->
                 // 对齐 web AssetEditor：生成中隐藏旧图、禁用生图与增强按钮
                 val isGenerating = a.status == "generating"
+                val refs = assetRefs(a)
+                val guard = assetGuard(a)
+                var showAnchor by remember { mutableStateOf(false) }
+                var copied by remember { mutableStateOf(false) }
                 Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(10.dp)) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             val file = if (isGenerating) null else a.image?.let { ImageRepo.abs(it) }
                             if (file != null) {
@@ -971,22 +999,45 @@ private fun AssetsTab(
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text("${a.name}（${if (a.type == "character") "角色" else if (a.type == "scene") "场景" else "道具"}）", fontWeight = FontWeight.Medium)
-                                Text("${if (a.importance == "major") "主要" else "次要"} · 引用 ${assetRefs(a)} 页", fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(a.anchor.take(60), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                Text("${if (a.importance == "major") "主要" else "次要"} · 引用 $refs 页", fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             TextButton(
-                                enabled = !isGenerating,
+                                enabled = !isGenerating && guard == null,
                                 onClick = {
-                                    val guard = assetGuard(a)
-                                    if (guard != null) { onNotify("「${a.name}」不生成资产图：$guard"); return@TextButton }
                                     runTask("生成资产 ${a.name}") { p ->
                                         generateAssetImage(a.id) { onProgress(it) }
                                         onRefresh(); onNotify("资产「${a.name}」完成")
                                     }
                                 }
-                            ) { Text(if (isGenerating) "生成中…" else if (a.image.isNullOrBlank()) "生成" else "重生成") }
+                            ) { Text(if (isGenerating) "生成中…" else if (a.image.isNullOrBlank()) "生成图片" else "重生成") }
+                        }
+                        val brief = a.brief.orEmpty()
+                        if (brief.isNotBlank()) Text(brief, fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        val anchor = a.anchor.orEmpty()
+                        if (anchor.isNotBlank()) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("形象提示词", fontWeight = FontWeight.Medium, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                TextButton(onClick = {
+                                    clipboard.setText(AnnotatedString(anchor))
+                                    copied = true
+                                    onNotify("已复制形象提示词")
+                                }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                    Text(if (copied) "已复制 ✓" else "复制", fontSize = 11.sp)
+                                }
+                                TextButton(onClick = { showAnchor = !showAnchor }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                    Text(if (showAnchor) "收起" else "展开", fontSize = 11.sp)
+                                }
+                            }
+                            Text(
+                                anchor,
+                                fontSize = 11.sp,
+                                maxLines = if (showAnchor) 12 else 2,
+                                overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                            )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
                             TextButton(onClick = { editing = a.copy() }) { Text("编辑设定") }
@@ -1010,9 +1061,13 @@ private fun AssetsTab(
                                         Enhancer.enhanceAsset(a.id, onProgress)
                                         onRefresh(); onNotify("已增强，点图可左右对比")
                                     }
-                                }) { Text(if (Enhancer.isEnhanced(a.image)) "已增强" else "增强") }
+                                }) { Text("超清增强") }
                             }
                         }
+                        if (guard != null) Text(
+                            "引用 $refs 页，未达出图门槛（${if (a.type == "scene") "场景需 ≥5 页" else "需 ≥2 页"}），跳过生图",
+                            fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
@@ -1604,8 +1659,9 @@ private fun StoryboardTab(
         )
     }
     if (showDeleteRange) {
-        var from by remember { mutableStateOf("1") }
-        var to by remember { mutableStateOf(pages.size.toString()) }
+        // 对齐 web StoryboardPage 默认区间：起始 101、结束留空即末页（防误删全部）
+        var from by remember { mutableStateOf("101") }
+        var to by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showDeleteRange = false },
             title = { Text("按页码区间删除") },
@@ -1613,23 +1669,28 @@ private fun StoryboardTab(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("删除范围内的页及其图片（含增强前原图），后续页码自动重排，总页数 ${pages.size}。")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = from, onValueChange = { from = it }, label = { Text("起始页") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = to, onValueChange = { to = it }, label = { Text("结束页") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = from, onValueChange = { from = it }, label = { Text("起始页") }, placeholder = { Text("101") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = to, onValueChange = { to = it }, label = { Text("结束页") }, placeholder = { Text("末页(${pages.size})") }, singleLine = true, modifier = Modifier.weight(1f))
                     }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val a = from.toIntOrNull()
-                    val b = to.toIntOrNull()
-                    if (a == null || b == null || a < 1 || b > pages.size || a > b) {
-                        onNotify("页码范围无效（1-${pages.size}）"); return@TextButton
+                    val total = pages.size
+                    val a = from.toIntOrNull() ?: 101
+                    val b = if (to.isBlank()) total else to.toIntOrNull()
+                    if (b == null || a < 1 || b < 1) {
+                        onNotify("请输入有效的页码范围"); return@TextButton
                     }
+                    if (a > b) {
+                        onNotify("起始页大于结束页，未删除"); return@TextButton
+                    }
+                    val last = minOf(b, total)
                     showDeleteRange = false
-                    askConfirm("确定删除第 $a 到 $b 页（共 ${b - a + 1} 页）及其图片？删除后不可恢复。") {
+                    askConfirm("确定删除第 $a ~ $last 页（共 ${last - a + 1} 页）及其图片？删除后不可恢复。") {
                         runTask("删除页区间") {
-                            val n = Store.deletePages(a, b)
-                            onRefresh(); onNotify("已删除 $n 页及图片")
+                            val n = Store.deletePages(a, last)
+                            onRefresh(); onNotify(if (n > 0) "已删除 $n 页及图片" else "起始页大于当前最大页，未删除")
                         }
                     }
                 }) { Text("确定") }
@@ -1711,9 +1772,8 @@ private fun PageDetailDialog(
                     if (!page.image.isNullOrBlank()) {
                         val isGenerating = page.status == "generating"
                         TextButton(enabled = !isGenerating, onClick = onCompare) { Text("查看/对比") }
-                        TextButton(enabled = !isGenerating && !Enhancer.isEnhanced(page.image), onClick = onEnhance) {
-                            Text(if (Enhancer.isEnhanced(page.image)) "已增强" else "超清增强")
-                        }
+                        // 对齐 web BoardRow：已增强版仍可再次增强（再放大一倍），点图可左右对比
+                        TextButton(enabled = !isGenerating, onClick = onEnhance) { Text("超清增强") }
                         TextButton(enabled = !isGenerating, onClick = onClearImage, colors = ButtonDefaults.textButtonColors(
                             contentColor = MaterialTheme.colorScheme.error)) { Text("清空图片") }
                     }

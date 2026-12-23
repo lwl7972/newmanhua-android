@@ -108,9 +108,8 @@ object Enhancer {
         else -> (v + 0.5f).toInt()
     }
 
-    /** 增强图片引用，返回新的 _hd 引用；已是增强版则直接返回原引用 */
+    /** 增强图片引用，返回新的 _hd 引用（对齐 web enhanceImageRef：允许对已增强版再次增强） */
     suspend fun enhanceRef(ref: String, scale: Int = 2): String = withContext(Dispatchers.IO) {
-        if (isEnhanced(ref)) return@withContext ref
         val file = ImageRepo.abs(ref) ?: throw IllegalStateException("图片文件不存在：$ref")
         val src = android.graphics.BitmapFactory.decodeFile(file.absolutePath)
             ?: throw IllegalStateException("图片解码失败：$ref")

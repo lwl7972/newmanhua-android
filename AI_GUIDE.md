@@ -226,3 +226,12 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **文案对齐**：报告卡片补「角色/场景引用页数为解析时快照；删除分镜后会自动重算。」；分镜空态补「暂无分镜。先到『小说』页解析小说。」
 - **复核确认为 web 前端零调用死代码、不迁移**：`POST /tasks/:id/cancel`（前端仅调用 `cancelQueuedTasks`）；导出中心与 `/projects/export-folder` 属导出差异，保留 SAF 水印 PNG 导出
 - **有意保留差异仍仅**：不拦截 `minor`（按用户首条明确口径「web 和 apk 改成一样都不拦截」，仅按引用页数场景≥5/其他≥2）、导出（SAF 水印 PNG）、后台保活与自更新；超清增强为本地 Lanczos3+USM 的 Android 等价实现
+
+### 二十五、资产页分栏与参数默认值边界复查（对照 gitee master c497635）
+
+- **资产页按类型分标签**：`AssetsTab` 对齐 web `AssetsPage`，改为「角色 N / 场景 N / 道具 N」分类标签（无道具时隐藏「道具」标签），列表按当前标签过滤并保持引用页数降序；批量生成/批量重提取仍针对全部资产（对齐 web `/assets/generate-all` 后端处理全类型）
+- **资产卡片形象提示词交互**：补「形象提示词」标题、复制按钮（复制后显示「已复制 ✓」）与展开/收起（默认 2 行省略，对齐 web `AssetEditor.copyAnchor` / `showAnchor`），补 `brief` 简介行与未达门槛提示「引用 N 页，未达出图门槛（场景需 ≥5 页 / 需 ≥2 页），跳过生图」；单资产「生成图片」按钮按引用门槛直接禁用（对齐 web `disabled={isGenerating || useCount < (scene ? 5 : 2)}`），空态按当前类型提示「暂无角色/场景/道具资产」
+- **超清增强允许二次增强**：`Enhancer.enhanceRef` 移除 `isEnhanced` 早退，资产卡与页详情的「超清增强」按钮不再对已增强版禁用（对齐 web `/pages/:pageId/enhance`、`/assets/:assetId/enhance` 无 `_hd` 拦截与 tooltip「已是增强版，再次增强会再放大一倍」）；Android 侧仍保留 2400 万像素内存保护，`ImageRepo.originalOf` 对 `_hd_hd` 的回退与 web `originalAbsOf` 一致
+- **按页码区间删除默认值**：`StoryboardTab` 删除弹窗默认起始 `101`、结束留空即末页（对齐 web `delFrom='101'` / `delTo=''` 防误删），校验与提示语逐字对齐「请输入有效的页码范围」「起始页大于结束页，未删除」「起始页大于当前最大页，未删除」
+- **复核确认已一致**：`ProjectsPage`（搜索、AI 起名双按钮、10 字标题限额、新建默认对白/版式）、`StoryPage`（保存文本、智能断句预览、解析中禁用重复提交）、`SettingsCard`（画面比例 5 项、每页最多格数 `[1,2,3,4,5,6,9]`、项目级对白/版式修改确认）、`BoardRow`（勾选页批量生图、预设资产列、违禁词删除线、手改提示词、执行日志、20 页/页导航外）、`AssetEditor`（`sameIdentity` 跳过、限流退避、引用页数门槛）、`analyzeNovel`（S2C 分块与后校验、FJC 批 20 上文 5、报告耗时分布）、`queueAssetImage`（形象参考图不占 `maxRefs`、`assetStyle` 版式判定、参考图说明文案）、`enhance.ts`（Lanczos3 + USM、原图保留对比）
+- **有意保留差异仍仅**：不拦截 `minor`（按用户首条明确口径「web 和 apk 改成一样都不拦截」，仅按引用页数场景≥5/其他≥2）、导出（SAF 水印 PNG）、后台保活与自更新、分镜列表移动端全量 LazyColumn 滚动（web 为 20 页/页分页）
