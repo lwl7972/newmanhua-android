@@ -69,8 +69,6 @@ data class ProjectData(
     var scenes: MutableList<Asset> = mutableListOf(),
     var props: MutableList<Asset> = mutableListOf(),
     var pages: MutableList<Page> = mutableListOf(),
-    var dialogueStyle: String = "有花纹",
-    var layoutStyle: String = "适当斜切",
     var parsedAt: Long = 0,
     var report: String? = null,
 )
@@ -81,6 +79,10 @@ data class Project(
     var name: String = "未命名漫画",
     var novelText: String = "",
     var data: ProjectData? = null,
+    /** 项目级分镜描述词样式（对齐 web NovelProject.dialogueStyle/layoutStyle） */
+    var dialogueStyle: String = "有花纹",
+    var layoutStyle: String = "适当斜切",
+    var createdAt: Long = 0,
     var updatedAt: Long = 0,
 )
 
@@ -146,8 +148,6 @@ data class Settings(
     var imageRatio: String = "3:4",
     var maxTokens: Int = 65536,
     var taskConcurrent: Int = 2,
-    var dialogueStyle: String = "有花纹",
-    var layoutStyle: String = "适当斜切",
     /** 导出水印位置：left/center/right，默认右下角（对齐 web WatermarkOptions.position） */
     var wmPosition: String = "right",
     var wmFontSize: Int = 14,

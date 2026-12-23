@@ -173,11 +173,15 @@ object Store {
     fun activeProject(): Project? = data.activeProject()
 
     fun newProject(name: String, novelText: String): Project {
+        val now = System.currentTimeMillis()
         val p = Project(
-            id = "pj_${System.currentTimeMillis()}_${(Math.random() * 1e5).toInt()}",
+            id = "pj_${now}_${(Math.random() * 1e5).toInt()}",
             name = name.ifBlank { "未命名漫画" },
             novelText = novelText,
-            updatedAt = System.currentTimeMillis(),
+            dialogueStyle = "有花纹",
+            layoutStyle = "适当斜切",
+            createdAt = now,
+            updatedAt = now,
         )
         data.projects.add(0, p)
         data.activeProjectId = p.id

@@ -45,7 +45,10 @@ suspend fun regenerateDescs(projectId: String, clearOverride: Boolean, onProgres
             val ctxStart = maxOf(0, b - FJC_CONTEXT)
             val context = (ctxStart until b).map { (it + 1) to descs[it] }.filter { it.second.isNotBlank() }
             val msgs = Prompts.buildFjcMessages(
-                batch, context, data.dialogueStyle, data.layoutStyle, styleText,
+                batch, context,
+                project.dialogueStyle.ifBlank { "有花纹" },
+                project.layoutStyle.ifBlank { "适当斜切" },
+                styleText,
             )
             val got = retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
                 onProgress("重生成描述词 ${b + 1}-$end/${shots.size}")
@@ -350,11 +353,13 @@ private fun splitToSentences(text: String): List<String> {
 
 /** 建议 8 个四字书名（对齐 web /projects/suggest-names）：排除当前项目后的已有名进禁止列表；
  *  只有一个项目时改为「现名：xxx（不要与现名相同）」提示 */
-suspend fun suggestNames(): List<String> = withContext(Dispatchers.IO) {
+/** 为指定项目起 8 个四字书名（对齐 web /projects/suggest-names，支持传 projectId） */
+suspend fun suggestNames(projectId: String? = null): List<String> = withContext(Dispatchers.IO) {
     val d = Store.data
-    val project = d.activeProject() ?: throw IllegalStateException("没有活动项目")
+    val project = (projectId?.let { id -> d.projects.find { it.id == id } } ?: d.activeProject())
+        ?: throw IllegalStateException("项目不存在")
     val (provider, model) = resolveModel(d.settings.chatModel, "chat")
-    // 已占用的项目名（排除当前项目），AI 返回后代码兜底过滤，保证不撞名
+    // 已占用的项目名（排除目标项目），AI 返回后代码兜底过滤，保证不撞名
     val taken = d.projects.filter { it.id != project.id }.map { it.name }.toMutableSet()
     taken.add(project.name)
     val takenNote = if (taken.size > 1) "禁止与以下已有名字重复：${taken.joinToString("、")}。"

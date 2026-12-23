@@ -125,8 +125,8 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - 修复与调整 3 处：
   1. 分镜工具栏新增「清空页图」（对齐 web `/pages/clear-images`：清空全部已生成页图、保留分镜数据；与单页清图、区间删页区分）
   2. 设置页新增「提示词库」弹窗（对齐 web `PromptsPage` 的 4 条 DESKTOP_PROMPTS 模板，支持复制；仅供展示复用，不影响自动组装）
-  3. `assetGuard` 按用户要求改为**只按引用页数门槛、不按 `importance` 区分主次**：场景≥5页、其他≥2页才生成资产图，引用页数过少一律不生成（次要资产只要引用达标也可生成）。对齐 web 前端按钮禁用条件；web 后端 `assetImageGuard` 另有 `minor` 拦截，属有意差异
-- 有意保留的 Android 端差异：资产生图门槛不按 importance 拦截、SAF 水印 PNG 导出、后台保活与自更新；web 项目级 `styleId` / `createdAt` 与 `era/transmigration/eerie` 在当前 web 前端无入口，不迁移
+  3. `assetGuard` 按用户要求改为**只按引用页数门槛、不按 `importance` 区分主次**：场景≥5页、其他≥2页才生成资产图，引用页数过少一律不生成（次要资产只要引用达标也可生成）；与 web 口径统一为都不拦截 minor
+- 有意保留的 Android 端差异：SAF 水印 PNG 导出、后台保活与自更新；web 的 `era/transmigration/eerie` 在当前 web 前端无入口，不迁移
 
 ## 十五、移除画风参考图带入生图链路（对齐 web）
 
@@ -134,3 +134,10 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - `Parser.generatePageImage`：参考图顺序 角色→场景→重要道具，序号从第 1 张起，上限 `modelCaps.maxRefs`；`refIds` 不再含 `"__style__"`
 - `Prompts.autoPagePrompt`：移除 `hasStyleRef` 参数与「第1张=画风参考」说明句，`refNo` 从 1 起；`Store.currentStyleRefUri()` 已无调用点并删除
 - 画风仍由 `settings.style` / `currentStyle().prompt` / `negative` 经提示词文字注入，与 web 一致
+
+## 十六、除导出外与 web 完全一致（对照 gitee master c497635）
+
+- **资产生图门槛口径统一**：web 与 apk 均不拦截 `minor`，只按引用页数（场景≥5页、其他≥2页）判断，引用过少不生图；`assetGuard` 与批量弹窗文案同步
+- **项目级分镜描述词样式**：`Project` 补 `dialogueStyle`/`layoutStyle` 与 `createdAt`（对齐 web NovelProject）；移除 `Settings`/`ProjectData` 上多余的样式字段与全局样式控件；`Parser.analyzeNovel` 与 `ExtraTasks.regenerateDescs` 的 FJC 消费改读项目级字段；新建/生成设置弹窗改为 web 的枚举选项（有花纹/无花纹、适当斜切/完全正切）并给出修改确认提示
+- **项目列表功能补齐**：`suggestNames(projectId)` 支持对任意项目起名；项目列表新增「搜索项目…」「添加漫画故事」弹窗（标题≤10字、对白样式/版式排版、项目名唯一性校验）与每项「更多操作」（AI 起名含复制/用作项目名/再生成一批、重命名含唯一性校验、删除确认），项目卡片显示更新日期与 web 一致
+- 有意保留的 Android 端差异仅剩：导出（SAF 水印 PNG 导出）、后台保活（等价 web 服务端常驻队列）与自更新（APK 分发能力）

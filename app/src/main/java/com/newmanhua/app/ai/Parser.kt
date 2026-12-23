@@ -208,11 +208,11 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         }
         val ctxStart = maxOf(0, b - FJC_CONTEXT)
         val context = (ctxStart until b).map { i -> (i + 1) to descs[i] }.filter { it.second.isNotBlank() }
-        // 对齐 web：对话风格/版式用项目级配置，项目未设置时回退全局设置
+        // 对齐 web：对话风格/版式用项目级配置（cur.dialogueStyle / cur.layoutStyle）
         val msgs = Prompts.buildFjcMessages(
             batch, context,
-            project.data?.dialogueStyle?.takeIf { it.isNotBlank() } ?: settings.dialogueStyle,
-            project.data?.layoutStyle?.takeIf { it.isNotBlank() } ?: settings.layoutStyle,
+            project.dialogueStyle.ifBlank { "有花纹" },
+            project.layoutStyle.ifBlank { "适当斜切" },
             styleText,
         )
         val got = retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
@@ -312,8 +312,6 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
             scenes = scenes,
             props = mutableListOf(),
             pages = pages,
-            dialogueStyle = settings.dialogueStyle,
-            layoutStyle = settings.layoutStyle,
             parsedAt = System.currentTimeMillis(),
             report = report,
         )

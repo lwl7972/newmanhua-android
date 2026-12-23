@@ -23,7 +23,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -373,9 +375,32 @@ private fun NovelTab(
         name = project?.name ?: "未命名漫画"
         novel = project?.novelText ?: ""
     }
+    var search by remember { mutableStateOf("") }
     var nameOptions by remember { mutableStateOf<List<String>>(emptyList()) }
+    var namingFor by remember { mutableStateOf<Project?>(null) }
+    var naming by remember { mutableStateOf(false) }
+    var menuFor by remember { mutableStateOf<Project?>(null) }
+    var renameFor by remember { mutableStateOf<Project?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var deleteFor by remember { mutableStateOf<Project?>(null) }
+    var showAdd by remember { mutableStateOf(false) }
+    var newName by remember { mutableStateOf("") }
+    var newDs by remember { mutableStateOf("有花纹") }
+    var newLs by remember { mutableStateOf("适当斜切") }
     var showProjSetting by remember { mutableStateOf(false) }
     var confirmClearData by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    val filteredProjects = Store.data.projects.filter {
+        search.isBlank() || it.name.contains(search.trim(), ignoreCase = true)
+    }
+    fun startNaming(p: Project) {
+        namingFor = p; nameOptions = emptyList(); naming = true
+        runTask("AI 起名") { _ ->
+            nameOptions = suggestNames(p.id)
+            naming = false
+            onNotify("已生成 ${nameOptions.size} 个四字书名")
+        }
+    }
     val pickTxt = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -430,12 +455,10 @@ private fun NovelTab(
                     }
                 }, modifier = Modifier.weight(1f)) { Text("智能断句") }
                 OutlinedButton(onClick = {
-                    runTask("建议书名") { _ ->
-                        nameOptions = suggestNames()
-                        onNotify("已生成 ${nameOptions.size} 个书名，点选应用")
-                    }
-                }, modifier = Modifier.weight(1f)) { Text("建议书名") }
-                OutlinedButton(onClick = { showProjSetting = true }, modifier = Modifier.weight(1f)) { Text("项目设置") }
+                    val p = Store.activeProject()
+                    if (p != null) startNaming(p) else onNotify("请先创建或选择项目")
+                }, modifier = Modifier.weight(1f)) { Text("AI 起名") }
+                OutlinedButton(onClick = { showProjSetting = true }, modifier = Modifier.weight(1f)) { Text("生成设置") }
             }
         }
         item {
@@ -489,7 +512,20 @@ private fun NovelTab(
             }
         }
         item { Spacer(Modifier.height(8.dp)); Text("项目列表", fontWeight = FontWeight.Bold) }
-        items(Store.data.projects, key = { it.id }) { p ->
+        item {
+            OutlinedButton(
+                onClick = { showAdd = true; newName = ""; newDs = "有花纹"; newLs = "适当斜切" },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("＋ 添加漫画故事") }
+        }
+        item {
+            OutlinedTextField(
+                value = search, onValueChange = { search = it },
+                placeholder = { Text("搜索项目…") },
+                singleLine = true, modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        items(filteredProjects, key = { it.id }) { p ->
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
                     .border(1.dp, if (p.id == Store.data.activeProjectId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
@@ -504,39 +540,182 @@ private fun NovelTab(
                 Column(Modifier.weight(1f)) {
                     Text(p.name, fontWeight = FontWeight.Medium)
                     Text(
-                        "${p.novelText.length} 字 · ${p.data?.pages?.size ?: 0} 页",
+                        java.text.SimpleDateFormat("yyyy/MM/dd", java.util.Locale.CHINA).format(java.util.Date(p.updatedAt)),
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                IconButton(onClick = {
-                    scope.launch { Store.deleteProject(p.id); onRefresh(); onNotify("已删除项目及图片") }
-                }) { Icon(Icons.Default.Delete, contentDescription = "删除项目") }
+                IconButton(onClick = { menuFor = p }) { Icon(Icons.Default.MoreVert, contentDescription = "更多操作") }
             }
+        }
+        if (filteredProjects.isEmpty() && search.isNotBlank()) {
+            item { Text("没有匹配「${search.trim()}」的项目。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
 
-    if (nameOptions.isNotEmpty()) {
+    if (namingFor != null) {
+        val target = namingFor!!
         AlertDialog(
-            onDismissRequest = { nameOptions = emptyList() },
-            title = { Text("建议书名（四字）") },
+            onDismissRequest = { if (!naming) namingFor = null },
+            title = { Text("AI 起名 · ${target.name}") },
             text = {
-                LazyColumn {
-                    items(nameOptions) { n ->
-                        ListItem(
-                            headlineContent = { Text(n) },
-                            modifier = Modifier.clickable {
-                                name = n
-                                scope.launch {
-                                    Store.update { d -> d.activeProject()?.name = n }
-                                    onRefresh(); onNotify("已应用书名：$n")
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (naming) {
+                        Text("AI 正在构思四字书名…", fontSize = 12.sp)
+                    } else {
+                        LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                            items(nameOptions) { n ->
+                                Row(
+                                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(n, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                                    TextButton(onClick = {
+                                        clipboard.setText(AnnotatedString(n))
+                                        onNotify("已复制：$n")
+                                    }) { Text("复制") }
+                                    TextButton(onClick = {
+                                        scope.launch {
+                                            Store.update { d -> d.projects.find { it.id == target.id }?.let { it.name = n; it.updatedAt = System.currentTimeMillis() } }
+                                            if (target.id == Store.data.activeProjectId) name = n
+                                            namingFor = null; onRefresh(); onNotify("已改名为「$n」")
+                                        }
+                                    }) { Text("用作项目名") }
                                 }
-                                nameOptions = emptyList()
-                            },
-                        )
+                            }
+                            if (nameOptions.isEmpty()) {
+                                item { Text("没有生成有效名称，请重试。", fontSize = 12.sp) }
+                            }
+                        }
                     }
+                    Text(
+                        "AI 生成四字书名：不要求与内容相关，简单易记、刻意避开高频词以降低重名率；不与已有项目重名。点「用作项目名」立即改名。",
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             },
-            confirmButton = { TextButton(onClick = { nameOptions = emptyList() }) { Text("关闭") } },
+            confirmButton = {
+                if (!naming) TextButton(onClick = { startNaming(target) }) { Text("再生成一批") }
+            },
+            dismissButton = {
+                TextButton(enabled = !naming, onClick = { namingFor = null }) { Text(if (naming) "取消" else "关闭") }
+            },
+        )
+    }
+    menuFor?.let { p ->
+        AlertDialog(
+            onDismissRequest = { menuFor = null },
+            title = { Text(p.name) },
+            text = {
+                Column(Modifier.fillMaxWidth()) {
+                    ListItem(
+                        headlineContent = { Text("AI 起名") },
+                        modifier = Modifier.clickable { menuFor = null; startNaming(p) },
+                    )
+                    ListItem(
+                        headlineContent = { Text("重命名") },
+                        modifier = Modifier.clickable { menuFor = null; renameFor = p; renameText = p.name },
+                    )
+                    ListItem(
+                        headlineContent = { Text("删除", color = MaterialTheme.colorScheme.error) },
+                        modifier = Modifier.clickable { menuFor = null; deleteFor = p },
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { menuFor = null }) { Text("关闭") } },
+        )
+    }
+    renameFor?.let { p ->
+        AlertDialog(
+            onDismissRequest = { renameFor = null },
+            title = { Text("重命名项目") },
+            text = {
+                OutlinedTextField(
+                    value = renameText, onValueChange = { renameText = it },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = renameText.isNotBlank(), onClick = {
+                    val renamed = renameText.trim()
+                    if (Store.data.projects.any { it.id != p.id && it.name == renamed }) {
+                        onNotify("已存在同名项目，项目名必须唯一")
+                        return@TextButton
+                    }
+                    renameFor = null
+                    scope.launch {
+                        Store.update { d ->
+                            d.projects.find { it.id == p.id }?.let { it.name = renamed; it.updatedAt = System.currentTimeMillis() }
+                        }
+                        if (p.id == Store.data.activeProjectId) name = renamed
+                        onRefresh(); onNotify("已改名为「$renamed」")
+                    }
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { renameFor = null }) { Text("取消") } },
+        )
+    }
+    deleteFor?.let { p ->
+        AlertDialog(
+            onDismissRequest = { deleteFor = null },
+            title = { Text("删除故事") },
+            text = { Text("删除故事「${p.name}」及其全部生成图？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteFor = null
+                    scope.launch { Store.deleteProject(p.id); onRefresh(); onNotify("已删除项目及图片") }
+                }) { Text("确定", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { deleteFor = null }) { Text("取消") } },
+        )
+    }
+    if (showAdd) {
+        AlertDialog(
+            onDismissRequest = { showAdd = false },
+            title = { Text("添加漫画故事") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newName, onValueChange = { newName = it.take(10) },
+                        label = { Text("故事标题") }, placeholder = { Text("请输入故事标题") },
+                        singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text("${newName.length}/10", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("对白样式", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    listOf("有花纹" to "有花纹（旁白框带花纹边框）", "无花纹" to "无花纹（旁白框简洁方框）").forEach { (v, label) ->
+                        Row(Modifier.fillMaxWidth().clickable { newDs = v }, verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = newDs == v, onClick = { newDs = v })
+                            Text(label, fontSize = 12.sp)
+                        }
+                    }
+                    Text("版式排版", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    listOf("适当斜切" to "适当斜切（画格错落有致）", "完全正切" to "完全正切（画格整齐网格）").forEach { (v, label) ->
+                        Row(Modifier.fillMaxWidth().clickable { newLs = v }, verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = newLs == v, onClick = { newLs = v })
+                            Text(label, fontSize = 12.sp)
+                        }
+                    }
+                    Text("对白样式与版式排版决定分镜描述词的旁白框与画格排布，可在项目「生成设置」中修改；修改后需重新生成分镜描述词并重新生图才生效。",
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = newName.isNotBlank(), onClick = {
+                    val title = newName.trim().ifBlank { "未命名漫画故事" }
+                    if (Store.data.projects.any { it.name == title }) {
+                        onNotify("已存在同名项目，项目名必须唯一")
+                        return@TextButton
+                    }
+                    scope.launch {
+                        val p = Store.newProject(title, "")
+                        Store.update { d ->
+                            d.projects.find { it.id == p.id }?.let { it.dialogueStyle = newDs; it.layoutStyle = newLs }
+                        }
+                        showAdd = false; name = title; novel = ""
+                        onRefresh(); onNotify("已创建并进入「$title」")
+                    }
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { showAdd = false }) { Text("取消") } },
         )
     }
     if (confirmClearData) {
@@ -559,34 +738,43 @@ private fun NovelTab(
         )
     }
     if (showProjSetting) {
-        val pd = project?.data
-        var ds by remember { mutableStateOf(pd?.dialogueStyle ?: Store.data.settings.dialogueStyle) }
-        var ls by remember { mutableStateOf(pd?.layoutStyle ?: Store.data.settings.layoutStyle) }
+        val cur = project
+        var ds by remember(cur?.id) { mutableStateOf(cur?.dialogueStyle?.ifBlank { "有花纹" } ?: "有花纹") }
+        var ls by remember(cur?.id) { mutableStateOf(cur?.layoutStyle?.ifBlank { "适当斜切" } ?: "适当斜切") }
         AlertDialog(
             onDismissRequest = { showProjSetting = false },
-            title = { Text("项目分镜设置") },
+            title = { Text("生成设置") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = ds, onValueChange = { ds = it }, label = { Text("对白/气泡样式") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = ls, onValueChange = { ls = it }, label = { Text("版式排版") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Text("修改后需重新生成分镜描述词并重新生图才生效。", fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("对白样式（旁白框）", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    listOf("有花纹" to "有花纹（旁白框带花纹边框）", "无花纹" to "无花纹（旁白框简洁方框）").forEach { (v, label) ->
+                        Row(Modifier.fillMaxWidth().clickable { ds = v }, verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = ds == v, onClick = { ds = v })
+                            Text(label, fontSize = 12.sp)
+                        }
+                    }
+                    Text("版式排版（画格）", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    listOf("适当斜切" to "适当斜切（画格错落有致）", "完全正切" to "完全正切（画格整齐网格）").forEach { (v, label) ->
+                        Row(Modifier.fillMaxWidth().clickable { ls = v }, verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = ls == v, onClick = { ls = v })
+                            Text(label, fontSize = 12.sp)
+                        }
+                    }
+                    Text("对白样式与版式排版为项目级设置，修改后需重新生成分镜描述词并重新生图才生效。确认修改？",
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
                     scope.launch {
                         Store.update { d ->
-                            val cur = d.activeProject() ?: return@update
-                            if (cur.data == null) {
-                                d.settings.dialogueStyle = ds; d.settings.layoutStyle = ls
-                            } else {
-                                cur.data?.dialogueStyle = ds; cur.data?.layoutStyle = ls
-                            }
+                            val c = d.activeProject() ?: return@update
+                            c.dialogueStyle = ds; c.layoutStyle = ls
+                            c.updatedAt = System.currentTimeMillis()
                         }
-                        showProjSetting = false; onRefresh(); onNotify("项目设置已保存")
+                        showProjSetting = false; onRefresh(); onNotify("已保存项目生成设置")
                     }
-                }) { Text("保存") }
+                }) { Text("确定") }
             },
             dismissButton = { TextButton(onClick = { showProjSetting = false }) { Text("取消") } },
         )
@@ -614,9 +802,8 @@ private fun AssetsTab(
     var pendingUpload by remember { mutableStateOf<Pair<String, String>?>(null) }
     val batchLog = remember { mutableStateListOf<String>() }
 
-    // 出图门槛（对齐 web 前端按钮禁用条件）：只看引用页数、不按 importance 区分主次——
-    // 场景需被 ≥5 页引用、其他资产 ≥2 页；引用页数过少一律不生成资产图，分镜图用文字描述兜底。
-    // 返回 null 表示可生成，否则为拒绝原因。
+    // 出图门槛（web 与 apk 统一口径：不拦截 minor，只按引用页数）：场景 ≥5 页、其他资产 ≥2 页；
+    // 未达门槛不出资产图，分镜图由文字描述兜底。返回 null 表示可生成，否则为拒绝原因。
     fun assetGuard(a: Asset): String? {
         val refs = pages.count { pg -> pg.panels.any { pn ->
             if (a.type == "scene") pn.scene.trim() == a.name
@@ -1485,15 +1672,6 @@ private fun SettingsTab(
                     scope.launch { Store.update { it.settings.maxTokens = min(131072, it.settings.maxTokens + 4096) }; onRefresh() }
                 }) { Text("＋") }
             }
-        }
-        item {
-            var ds by remember { mutableStateOf(settings.dialogueStyle) }
-            var ls by remember { mutableStateOf(settings.layoutStyle) }
-            OutlinedTextField(value = ds, onValueChange = { ds = it }, label = { Text("对白/气泡样式") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = ls, onValueChange = { ls = it }, label = { Text("版式排版") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            TextButton(onClick = {
-                scope.launch { Store.update { it.settings.dialogueStyle = ds; it.settings.layoutStyle = ls }; onRefresh(); onNotify("分镜样式已保存") }
-            }) { Text("保存分镜样式") }
         }
         item {
             var style by remember { mutableStateOf(settings.style) }
