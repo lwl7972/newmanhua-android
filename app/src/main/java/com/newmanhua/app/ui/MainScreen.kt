@@ -1513,6 +1513,7 @@ private fun StoryboardTab(
         }
     }
     val doneCount = pages.count { !it.image.isNullOrBlank() }
+    val hasAnyImage = pages.any { pg -> !pg.image.isNullOrBlank() || pg.panels.any { !it.image.isNullOrBlank() } }
     val enhancedCount = pages.count { !it.image.isNullOrBlank() && Enhancer.isEnhanced(it.image) }
     var confirmBatch by remember { mutableStateOf(false) }
     var confirmExport by remember { mutableStateOf(false) }
@@ -1572,6 +1573,21 @@ private fun StoryboardTab(
                     modifier = Modifier.fillMaxWidth(),
                     enabled = pages.isNotEmpty(),
                 ) { Text("批量生图${if (selectedPages.isNotEmpty()) "（已选 ${selectedPages.size} 行）" else "（全部未完成）"}") }
+                // 一键删除全部分镜图（页图 + 格图 + 增强原图），分镜描述数据保留
+                OutlinedButton(
+                    onClick = {
+                        askConfirm("一键删除全部分镜图？将清除所有页图与格图（含增强图与原图），分镜描述数据保留，此操作不可恢复。") {
+                            runTask("删除全部分镜图") {
+                                val n = Store.clearAllPageImages(tabProjectId)
+                                coil.ImageLoader(context).memoryCache?.clear()
+                                onRefresh(); onNotify("已删除 $n 页的全部分镜图（含格图，分镜数据保留）")
+                            }
+                        }
+                    },
+                    enabled = hasAnyImage,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = AppColors.danger),
+                ) { Text("一键删除全部分镜图") }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     // 对齐 web batchEnhance：按钮在有分镜页时即可点击，无可增强页时提示「全部分镜页已是增强版，无需处理」
                     OutlinedButton(onClick = {
@@ -1587,15 +1603,6 @@ private fun StoryboardTab(
                         contentPadding = PaddingValues(horizontal = 6.dp)) { Text("重生成描述词", fontSize = 12.sp) }
                     TextButton(onClick = { showDeleteRange = true }, enabled = pages.isNotEmpty(),
                         contentPadding = PaddingValues(horizontal = 6.dp)) { Text("删页区间", fontSize = 12.sp) }
-                    TextButton(onClick = {
-                        askConfirm("清空全部已生成的整页图？分镜数据会保留（对齐 web /pages/clear-images）。") {
-                            runTask("清空图片") {
-                                // 对齐 web /pages/clear-images：只清空已生成图片页，不动未生成页的状态与错误信息
-                                Store.clearPageImages(pages.filter { !it.image.isNullOrBlank() }.map { it.id }.toSet())
-                                onRefresh(); onNotify("已清空全部页图（分镜数据保留）")
-                            }
-                        }
-                    }, enabled = doneCount > 0, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("清空页图", fontSize = 12.sp) }
                     Spacer(Modifier.weight(1f))
                     Text("并发", fontSize = 11.sp, color = AppColors.sub)
                     IconButton(onClick = {
@@ -1998,7 +2005,7 @@ private fun StoryboardTab(
             onClearImage = {
                 askConfirm("清空第 $no 页图片（保留分镜数据）？") {
                     runTask("清空第 $no 页图片") {
-                        Store.clearPageImages(setOf(pid))
+                        Store.clearPageImages(setOf(pid), tabProjectId)
                         onRefresh(); onNotify("已清空第 $no 页图片")
                     }
                 }

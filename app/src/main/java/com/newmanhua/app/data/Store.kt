@@ -349,11 +349,11 @@ object Store {
         return deleted
     }
 
-    /** 清空指定页图片（保留分镜数据），同步删除磁盘文件 */
-    suspend fun clearPageImages(ids: Set<String>): Int {
+    /** 清空指定页图片（保留分镜数据），同步删除磁盘文件；按 projectId 锁定防切项目串数据 */
+    suspend fun clearPageImages(ids: Set<String>, projectId: String? = null): Int {
         var cleared = 0
         update(immediate = true) { d ->
-            val pages = d.activeProject()?.data?.pages ?: return@update
+            val pages = d.project(projectId)?.data?.pages ?: return@update
             val victims = mutableListOf<String>()
             for (pg in pages) {
                 if (pg.id !in ids) continue
@@ -366,6 +366,31 @@ object Store {
                 cleared++
             }
             ImageRepo.deleteAll(ImageRepo.withOriginals(victims))
+        }
+        return cleared
+    }
+
+    /** 一键删除当前项目全部分镜图（页图 + 格图 + 所有增强代原图 + 残留孤儿图），分镜描述数据保留 */
+    suspend fun clearAllPageImages(projectId: String? = null): Int {
+        var cleared = 0
+        update(immediate = true) { d ->
+            val pages = d.project(projectId)?.data?.pages ?: return@update
+            val victims = mutableListOf<String>()
+            for (pg in pages) {
+                val pageImg = pg.image
+                val panelImgs = pg.panels.map { it.image }
+                if (pageImg.isNullOrBlank() && panelImgs.all { it.isNullOrBlank() }) continue
+                pageImg?.let { victims += it }
+                for (r in panelImgs) r?.let { victims += it }
+                pg.image = null
+                for (pn in pg.panels) pn.image = null
+                pg.status = "idle"
+                pg.error = null
+                cleared++
+            }
+            ImageRepo.deleteAll(ImageRepo.withOriginals(victims))
+            // 清掉此前生成/重生成残留的页图孤儿文件（不影响其他项目与画风参考图）
+            ImageRepo.gc(d.collectRefs())
         }
         return cleared
     }

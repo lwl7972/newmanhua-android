@@ -348,3 +348,9 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **Store.update 整体移入 IO**：内存修改、图片删除与 `ImageRepo.gc` 全目录扫描统一在 `Dispatchers.IO` 持 `mutex` 串行执行，删项目/清空解析/删页/清图/GC 不再阻塞主线程
 - **修复 PNG 增强断链**：`Enhancer.enhanceRef` 按原扩展名输出 `_hd.<ext>`，PNG 增强保留透明通道，保证 `ImageRepo.originalOf` 能还原真实原图（左右对比与删页/清图 GC 均不漏删）
 - **UI 重组与状态同步**：`TaskProgress`、`ToastExpire` 抽为独立子组件，高频进度回调只重组进度条不再重组整棵 Tab 树；`AssetEditDialog` 按 `key(a.id)` 重置弹窗字段，保存时按 `tabProjectId` 锁定项目（防切项目写错资产）
+
+### 四十三、分镜页一键删除全部分镜图
+
+- **一级入口**：分镜工作台「批量生图」下方新增醒目的「一键删除全部分镜图」按钮（仅存在页图或格图时可用），确认后删除并清空 Coil 内存缓存；移除原先藏在底部小按钮中的「清空页图」避免重复入口
+- **彻底覆盖**：新增 `Store.clearAllPageImages(projectId)`，遍历所有页同时收集 `pg.image` 与 `pn.image`，清空页图/格图与 `status`/`error` 后按 `ImageRepo.withOriginals` 展开全部增强代删除，并追加 `ImageRepo.gc` 清理残留孤儿图；分镜描述数据保留
+- **项目锁定**：`Store.clearPageImages` 增加 `projectId` 参数，单页清图按 `tabProjectId` 定位，防切项目串数据
