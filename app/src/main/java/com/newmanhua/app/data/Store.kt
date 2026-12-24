@@ -10,7 +10,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -75,7 +74,7 @@ object Store {
             version.intValue++
             // 启动时清理孤儿图片（例如上次生成中途进程被杀）
             ImageRepo.gc(data.collectRefs())
-            withContext(kotlinx.coroutines.Dispatchers.Main) { ready.value = true }
+            withContext(Dispatchers.Main) { ready.value = true }
         }
     }
 
@@ -243,20 +242,11 @@ object Store {
         persistTextLocked(AppJson.encodeToString(StoreData.serializer(), data))
     }
 
-    /** 进程退到后台/内存紧张时同步兜底落盘，避免防抖窗口内的数据丢失 */
+    /** 进程退到后台/内存紧张时触发 IO 立即写盘，不阻塞调用线程（onTrimMemory 多在主线程） */
     fun flushSync() {
         if (!dirty || !ready.value) return
-        runCatching {
-            runBlocking {
-                mutex.withLock {
-                    if (!dirty) return@withLock
-                    dirty = false
-                    withContext(Dispatchers.IO) {
-                        persistTextLocked(AppJson.encodeToString(StoreData.serializer(), data))
-                    }
-                }
-            }
-        }
+        persistJob?.cancel()
+        persistJob = ioScope.launch { flush() }
     }
 
     private fun persistTextLocked(text: String) {
@@ -269,6 +259,9 @@ object Store {
     }
 
     fun activeProject(): Project? = data.activeProject()
+
+    /** 按 ID 锁定目标项目（后台任务防切项目串数据） */
+    fun project(id: String?): Project? = data.project(id)
 
     suspend fun newProject(name: String, novelText: String): Project {
         val now = System.currentTimeMillis()

@@ -182,6 +182,10 @@ data class StoreData(
     fun activeProject(): Project? =
         projects.find { it.id == activeProjectId } ?: projects.firstOrNull()
 
+    /** 按 ID 锁定目标项目；id 为空时回退当前活动项目（后台任务用于防切项目串数据） */
+    fun project(id: String?): Project? =
+        if (id.isNullOrBlank()) activeProject() else projects.find { it.id == id }
+
     /** 收集当前全库所有图片引用（资产图/参考图/页图/格图/画风参考图，含所有增强代原图） */
     fun collectRefs(): Set<String> {
         val out = mutableSetOf<String>()

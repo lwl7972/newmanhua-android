@@ -41,9 +41,24 @@ object Updater {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun check(): UpdateInfo? = withContext(Dispatchers.IO) {
-        val info = fetchLatestRelease()
-        if (info.versionCode > BuildConfig.VERSION_CODE) info else null
+    private const val PREFS = "newmanhua_update"
+    private const val KEY_LAST_CHECK = "last_check_ms"
+    private const val THROTTLE_MS = 24L * 60 * 60 * 1000
+
+    /** 静默检查 24 小时节流（国内网络 GitHub API 易超时，避免每次冷启动都等待）；手动检查不受限 */
+    suspend fun check(context: Context, silent: Boolean = true): UpdateInfo? = withContext(Dispatchers.IO) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        if (silent && now - prefs.getLong(KEY_LAST_CHECK, 0L) < THROTTLE_MS) return@withContext null
+        try {
+            val info = fetchLatestRelease()
+            prefs.edit().putLong(KEY_LAST_CHECK, System.currentTimeMillis()).apply()
+            if (info.versionCode > BuildConfig.VERSION_CODE) info else null
+        } catch (e: Exception) {
+            // 失败按 6 小时后重试节流，避免频繁冷启动卡在连接超时
+            prefs.edit().putLong(KEY_LAST_CHECK, now - (THROTTLE_MS - 6L * 60 * 60 * 1000)).apply()
+            throw e
+        }
     }
 
     private fun fetchLatestRelease(): UpdateInfo {

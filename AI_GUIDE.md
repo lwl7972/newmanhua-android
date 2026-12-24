@@ -332,3 +332,11 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **队列计数原子化**：`GenQueue` 的 `queued/running/activeBatches/activeSlots` 增减与闸门判断全部纳入 `slotLock` 原子执行；`reset()` 与 `Parser.generatePagesBatch` 仅在队列空闲时清取消标记，避免误清仍在执行的批次
 - **图片保真与缓存**：`ImageRepo.normalize` 长边上限调至 2560、JPEG 质量 92；PNG 且含透明像素时保留 PNG 无损透明，`save` 按格式写 `.png`/`.jpg`，`dataUri` 按实际扩展名声明 MIME（edits multipart 不再 MIME 错配）；`App.onCreate` 配置全局 Coil ImageLoader（内存缓存 12%、磁盘缓存 96MB），避免长列表 OOM
 - **更新器与网络重试**：`Updater` 优先匹配 `newmanhua-v*.apk` 并容错解析 tag 末段数字；`AiClient.doFetch` 仅对发送前连接错误（DNS/建连失败）重试，超时/EOF/连接重置等可能已送达的 POST 不再重试，避免重复生成与重复计费
+
+### 四十一、增强回归修复、项目锁定与取消/节流优化
+
+- **修复超清增强放大回归**：上一轮 `ImageRepo.normalize` 上限提到 2560 后，`Enhancer.enhanceRef` 的「≤2400 万像素」限制使 2× 放大自动降为 1×（只锐化不放大）；上限调整为 3200 万（2560 源图 2× = 2621 万可正常放大）。`resampleLanczos3` 取消 `dw*sh` 整块 mid 数组，改按行 LRU 缓存（≤12 行）；`unsharpMask` 改原地逐行写回，峰值从两张 2400 万像素 Bitmap 降为一张
+- **后台任务按 projectId 锁定**：`StoreData.project(id)` / `Store.project(id)` 新增；`analyzeNovel` 写回改按传入 `projectId` 定位（原用 `activeProject()`，解析期间切项目会写错项目并删错图）；`generateAssetImage`、`generatePageImage`、`generatePagesBatch`、`Enhancer.enhancePage/enhanceAllPages`、`reextractAsset` 全部增加 `projectId` 参数，UI 任务启动时捕获 `tabProjectId` 并传入
+- **长篇解析支持中途取消**：`GenQueue.beginRunning/endRunning` 计入「执行中」与活跃批次，使队列条在解析期间显示可执行「取消排队」；`analyzeNovel` 在 S2C 每块、FJC 每批与入库前检查 `cancelRequested`，取消时抛「已取消解析」，`runTask` 对「已取消」文案友好提示
+- **更新检查 24h 节流**：`Updater.check(context, silent)` 静默检查 24 小时内不重复请求 GitHub API，失败按 6 小时后重试节流；手动检查不受限
+- **落盘与导出内存**：`Store.flushSync()` 改非阻塞触发 IO 立即写盘（不再 `runBlocking` 阻塞 onTrimMemory 所在主线程）；`AlbumExporter` 解码导出图加 `inMutable = true`，避免不可变解码后再 copy 第二份 Bitmap

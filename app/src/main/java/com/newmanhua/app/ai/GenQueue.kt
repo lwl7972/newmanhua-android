@@ -55,6 +55,18 @@ object GenQueue {
         resetIfIdleLocked()
     }
 
+    /** 长篇解析等不占并发槽但支持中途取消的任务：计入「执行中」与活跃批次，便于队列条显示取消按钮 */
+    fun beginRunning() = synchronized(slotLock) {
+        activeBatches++
+        running++
+    }
+
+    fun endRunning() = synchronized(slotLock) {
+        if (running > 0) running--
+        activeBatches = maxOf(0, activeBatches - 1)
+        resetIfIdleLocked()
+    }
+
     /** 新批量开始前仅在队列完全空闲时清取消标记，避免误清正在跑批次的取消请求 */
     fun reset() = synchronized(slotLock) {
         if (activeBatches == 0) cancelRequested = false

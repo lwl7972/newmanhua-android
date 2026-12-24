@@ -386,9 +386,13 @@ suspend fun suggestNames(projectId: String? = null): List<String> = withContext(
 }
 
 /** 资产重新提取：依据小说原文重设 anchor/brief/prompt（对齐 web /assets/:id/reextract） */
-suspend fun reextractAsset(assetId: String, onProgress: (String) -> Unit): String = withContext(Dispatchers.IO) {
+suspend fun reextractAsset(
+    assetId: String,
+    onProgress: (String) -> Unit,
+    targetProjectId: String? = null,
+): String = withContext(Dispatchers.IO) {
     val d = Store.data
-    val project = d.activeProject() ?: throw IllegalStateException("没有活动项目")
+    val project = d.project(targetProjectId) ?: throw IllegalStateException("项目不存在")
     val projectId = project.id
     val novel = project.novelText.trim()
     if (novel.isEmpty()) throw IllegalStateException("小说内容为空，无法重新提取")

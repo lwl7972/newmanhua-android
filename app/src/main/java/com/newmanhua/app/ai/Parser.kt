@@ -105,11 +105,18 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     // 分块参数与 web 一致：固定 2400 字 / 48 行软切、3600 字 / 72 行硬切（不用 provider 自定义值）
     val chunks = s2cChunkLines(novel.split(Regex("\r?\n")))
     onProgress("S2C 分块解析（共 ${chunks.size} 块）")
+    fun checkCancel() {
+        if (GenQueue.cancelRequested) throw IllegalStateException("已取消解析（未开始的分块/批次跳过）")
+    }
+    checkCancel()
+    GenQueue.beginRunning()
+    try {
     val roles = LinkedHashMap<String, Pair<String, String>>() // name -> occupation to information
     val envs = LinkedHashMap<String, String>()
     val shots = mutableListOf<Triple<String, List<String>, String>>() // text, role, cname
 
     for (ci in chunks.indices) {
+        checkCancel()
         val known = roles.map { (name, v) -> Prompts.S2CKnownRole(name, v.first, v.second) }
         val knownEnvs = envs.map { it.key to it.value }
         val msgs = Prompts.buildS2CMessages(
@@ -211,6 +218,7 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     val FJC_CONTEXT = 5
     val descs = Array(shots.size) { "" }
     for (b in shots.indices step FJC_BATCH) {
+        checkCancel()
         val end = minOf(b + FJC_BATCH, shots.size)
         val batch = (b until end).map { i ->
             Prompts.FjcShot(i + 1, shots[i].first, shots[i].second, shots[i].third)
@@ -318,8 +326,9 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         append("\n耗时分布（模型 ${provider.name}:$chatModel）：$dist，合计 ${"%.1f".format((System.currentTimeMillis() - t0) / 1000.0)} 秒")
     }
 
+    checkCancel()
     Store.update { st ->
-        val p = st.activeProject() ?: return@update
+        val p = st.project(projectId) ?: return@update
         val oldRefs = st.collectRefs()
         p.data = ProjectData(
             title = p.name,
@@ -336,13 +345,18 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     }
     onProgress("解析完成：$report")
     report
+    } finally { GenQueue.endRunning() }
 }
 
 /** 资产图生成：重新生成前同步删除旧图并清空引用 */
-suspend fun generateAssetImage(assetId: String, onProgress: (String) -> Unit): String = withContext(Dispatchers.IO) {
+suspend fun generateAssetImage(
+    assetId: String,
+    onProgress: (String) -> Unit,
+    projectId: String? = null,
+): String = withContext(Dispatchers.IO) {
     // 对齐 web queueAssetImage：入队即删旧图并置 generating；失败时落 error 状态供卡片展示
     Store.update { st ->
-        val a = st.activeProject()?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
+        val a = st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
             ?: return@update
         // 历史增强过的资产图一并删除原图与 _hd，避免重生成后残留孤儿
         a.image?.let { ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(it))) }
@@ -351,7 +365,7 @@ suspend fun generateAssetImage(assetId: String, onProgress: (String) -> Unit): S
     try {
     // 任务开始执行时读取最新配置与资产（与 web 任务内 getStore() 一致，排队期间改模型/参考图立即生效）
     val d = Store.data
-    val asset = d.activeProject()?.data?.let { dd ->
+    val asset = d.project(projectId)?.data?.let { dd ->
         (dd.characters + dd.scenes + dd.props).find { it.id == assetId }
     } ?: throw IllegalStateException("资产不存在")
     val settings = d.settings
@@ -366,7 +380,7 @@ suspend fun generateAssetImage(assetId: String, onProgress: (String) -> Unit): S
     asset.refImage?.let { ImageRepo.dataUri(it) }?.let { refs.add(it) }
     // 形象参考资产（对齐 web refAssetIds）：把这些资产的当前图一并作为参考传入
     if (!asset.refAssetIds.isNullOrEmpty()) {
-        val all = d.activeProject()?.data?.let { dd -> dd.characters + dd.scenes + dd.props } ?: emptyList()
+        val all = d.project(projectId)?.data?.let { dd -> dd.characters + dd.scenes + dd.props } ?: emptyList()
         for (rid in asset.refAssetIds!!) {
             if (refs.size >= maxRefs) break
             val ra = all.find { it.id == rid } ?: continue
@@ -387,13 +401,13 @@ suspend fun generateAssetImage(assetId: String, onProgress: (String) -> Unit): S
         )
     }
     Store.update { st ->
-        val a = st.activeProject()?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
+        val a = st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
         if (a != null) { a.image = image; a.status = "done"; a.error = null }
     }
     image
     } catch (e: Exception) {
         Store.update { st ->
-            val a = st.activeProject()?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
+            val a = st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
             if (a != null) { a.status = "error"; a.error = e.message?.take(300) ?: "资产生图失败" }
         }
         throw e
@@ -401,17 +415,21 @@ suspend fun generateAssetImage(assetId: String, onProgress: (String) -> Unit): S
 }
 
 /** 分镜页生图：先删旧图再生成，参考图顺序与提示词序号映射严格一致 */
-suspend fun generatePageImage(pageId: String, onProgress: (String) -> Unit): String = withContext(Dispatchers.IO) {
+suspend fun generatePageImage(
+    pageId: String,
+    onProgress: (String) -> Unit,
+    projectId: String? = null,
+): String = withContext(Dispatchers.IO) {
     // 对齐 web /pages/:pageId/image：入队前持久化 generating，失败时落 error 状态供卡片展示
     Store.update { st ->
-        st.activeProject()?.data?.pages?.find { it.id == pageId }?.let {
+        st.project(projectId)?.data?.pages?.find { it.id == pageId }?.let {
             it.status = "generating"; it.error = null
         }
     }
     try {
     // 任务开始执行时读取最新分镜与配置（与 web 任务内 getStore() 一致，排队期间改模型/提示词立即生效）
     val d = Store.data
-    val data = d.activeProject()?.data ?: throw IllegalStateException("尚未解析小说")
+    val data = d.project(projectId)?.data ?: throw IllegalStateException("尚未解析小说")
     val pageIdx = data.pages.indexOfFirst { it.id == pageId }
     if (pageIdx < 0) throw IllegalStateException("页不存在")
     val settings = d.settings
@@ -449,7 +467,7 @@ suspend fun generatePageImage(pageId: String, onProgress: (String) -> Unit): Str
 
     // 删除旧图 + 清空引用
     Store.update { st ->
-        val pg = st.activeProject()?.data?.pages?.find { it.id == pageId }
+        val pg = st.project(projectId)?.data?.pages?.find { it.id == pageId }
         if (pg != null) {
             pg.image?.let { ImageRepo.delete(it) }
             pg.image = null; pg.status = "generating"; pg.error = null
@@ -463,7 +481,7 @@ suspend fun generatePageImage(pageId: String, onProgress: (String) -> Unit): Str
         )
     }
     Store.update { st ->
-        val pg = st.activeProject()?.data?.pages?.find { it.id == pageId }
+        val pg = st.project(projectId)?.data?.pages?.find { it.id == pageId }
         if (pg != null) {
             pg.image = image; pg.status = "done"; pg.error = null
             pg.refIds = refIds.toMutableList()
@@ -472,7 +490,7 @@ suspend fun generatePageImage(pageId: String, onProgress: (String) -> Unit): Str
     image
     } catch (e: Exception) {
         Store.update { st ->
-            st.activeProject()?.data?.pages?.find { it.id == pageId }?.let {
+            st.project(projectId)?.data?.pages?.find { it.id == pageId }?.let {
                 it.status = "error"; it.error = e.message?.take(300) ?: "分镜生图失败"
             }
         }
@@ -486,6 +504,7 @@ suspend fun generatePagesBatch(
     pageIds: List<String>,
     onProgress: (String) -> Unit,
     onResult: (String, Boolean, String) -> Unit,
+    projectId: String? = null,
 ) = withContext(Dispatchers.IO) {
     GenQueue.beginBatch(pageIds.size)
     try {
@@ -496,12 +515,12 @@ suspend fun generatePagesBatch(
                     GenQueue.gate()
                     started = true
                     // 执行前再核对：排队期间若该页已有生成图则跳过，避免覆盖重生成
-                    val pageImage = Store.data.activeProject()?.data?.pages?.find { it.id == id }?.image
+                    val pageImage = Store.data.project(projectId)?.data?.pages?.find { it.id == id }?.image
                     if (!pageImage.isNullOrBlank()) {
                         onResult(id, true, "已有图片，跳过")
                         return@async
                     }
-                    generatePageImage(id, onProgress)
+                    generatePageImage(id, onProgress, projectId)
                     onResult(id, true, "成功")
                 } catch (e: Exception) {
                     val msg = e.message ?: "未知错误"

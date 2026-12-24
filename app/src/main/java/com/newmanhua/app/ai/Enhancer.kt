@@ -52,42 +52,47 @@ object Enhancer {
         return out
     }
 
-    /** Lanczos3 分离核缩放（整数放大倍数），两遍：横向 → 纵向 */
+    /** Lanczos3 分离核缩放（整数放大倍数），两遍：横向 → 纵向。
+     *  横向结果按行按需计算并 LRU 缓存（最多 12 行），避免一次性分配 dw*sh 的 mid 大数组。 */
     private fun resampleLanczos3(src: android.graphics.Bitmap, factor: Int): android.graphics.Bitmap {
         val sw = src.width; val sh = src.height
         val dw = sw * factor; val dh = sh * factor
         val hContribs = buildContribs(sw, dw)
         val vContribs = buildContribs(sh, dh)
-        // 横向：每行 sw 像素 → dw 像素，写入中间缓冲
-        val mid = IntArray(dw * sh)
-        val row = IntArray(sw)
-        for (y in 0 until sh) {
-            src.getPixels(row, 0, sw, 0, y, sw, 1)
-            val base = y * dw
+        val out = android.graphics.Bitmap.createBitmap(dw, dh, android.graphics.Bitmap.Config.ARGB_8888)
+        val line = IntArray(dw)
+        val srcRow = IntArray(sw)
+        val rowCache = object : LinkedHashMap<Int, IntArray>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, IntArray>?): Boolean = size > 12
+        }
+        fun horizontalRow(y: Int): IntArray {
+            rowCache[y]?.let { return it }
+            src.getPixels(srcRow, 0, sw, 0, y, sw, 1)
+            val rowOut = IntArray(dw)
             for (x in 0 until dw) {
                 val c = hContribs[x]
                 var a0 = 0f; var a1 = 0f; var a2 = 0f; var a3 = 0f
                 for (j in c.weights.indices) {
-                    val p = row[c.start + j]
+                    val p = srcRow[c.start + j]
                     val w = c.weights[j]
                     a0 += ((p ushr 16) and 0xff) * w
                     a1 += ((p ushr 8) and 0xff) * w
                     a2 += (p and 0xff) * w
                     a3 += ((p ushr 24) and 0xff) * w
                 }
-                mid[base + x] = (clamp255(a3).toInt() shl 24) or (clamp255(a0).toInt() shl 16) or
+                rowOut[x] = (clamp255(a3).toInt() shl 24) or (clamp255(a0).toInt() shl 16) or
                     (clamp255(a1).toInt() shl 8) or clamp255(a2).toInt()
             }
+            rowCache[y] = rowOut
+            return rowOut
         }
-        // 纵向：mid 每列 sh 像素 → dh 像素
-        val out = android.graphics.Bitmap.createBitmap(dw, dh, android.graphics.Bitmap.Config.ARGB_8888)
-        val line = IntArray(dw)
         for (y in 0 until dh) {
             val c = vContribs[y]
+            val rows = Array(c.weights.size) { horizontalRow(c.start + it) }
             for (x in 0 until dw) {
                 var a0 = 0f; var a1 = 0f; var a2 = 0f; var a3 = 0f
                 for (j in c.weights.indices) {
-                    val p = mid[(c.start + j) * dw + x]
+                    val p = rows[j][x]
                     val w = c.weights[j]
                     a0 += ((p ushr 16) and 0xff) * w
                     a1 += ((p ushr 8) and 0xff) * w
@@ -113,17 +118,14 @@ object Enhancer {
         val file = ImageRepo.abs(ref) ?: throw IllegalStateException("图片文件不存在：$ref")
         val src = android.graphics.BitmapFactory.decodeFile(file.absolutePath)
             ?: throw IllegalStateException("图片解码失败：$ref")
-        var result: android.graphics.Bitmap? = null
+        var factor = max(1, min(4, scale))
+        // 控制峰值内存：总像素不超过 3200 万（2560 源图 2× = 2621 万，可正常放大）
+        while (factor > 1 && src.width.toLong() * factor * src.height.toLong() * factor > 32_000_000L) factor--
+        val scaled = if (factor == 1) src else resampleLanczos3(src, factor)
         try {
-            var factor = max(1, min(4, scale))
-            // 控制峰值内存：总像素不超过 2400 万
-            while (factor > 1 && src.width.toLong() * factor * src.height.toLong() * factor > 24_000_000L) factor--
-            val scaled = if (factor == 1) src else resampleLanczos3(src, factor)
-            val sharpened = unsharpMask(scaled, strength = 1.35f, threshold = 2)
-            if (scaled !== src) scaled.recycle()
-            result = sharpened
+            unsharpMask(scaled, strength = 1.35f, threshold = 2)
             val out = ByteArrayOutputStream()
-            if (!sharpened.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)) {
+            if (!scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)) {
                 throw IllegalStateException("增强图编码失败")
             }
             val dir = file.parentFile ?: throw IllegalStateException("图片目录无效")
@@ -139,20 +141,20 @@ object Enhancer {
                 .replace(File.separatorChar, '/')
             "/files/$rel"
         } finally {
-            if (result != null && result !== src) result.recycle()
+            if (scaled !== src) scaled.recycle()
             src.recycle()
         }
     }
 
-    /** 3x3 高斯模糊 + 反遮罩锐化，按行处理避免整图 int[] 内存峰值 */
+    /** 3x3 高斯模糊 + 反遮罩锐化：原地逐行写回，每行仅依赖上下未修改的三行，
+     *  省去整图第二份 Bitmap（2× 放大后单张可达 100MB） */
     private fun unsharpMask(
         src: android.graphics.Bitmap,
         strength: Float,
         threshold: Int,
-    ): android.graphics.Bitmap {
+    ) {
         val w = src.width
         val h = src.height
-        val out = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
         val prev = IntArray(w)
         val cur = IntArray(w)
         val next = IntArray(w)
@@ -174,9 +176,8 @@ object Enhancer {
                 )
                 line[x] = sharpen(c, blur, strength, threshold)
             }
-            out.setPixels(line, 0, w, 0, y, w, 1)
+            src.setPixels(line, 0, w, 0, y, w, 1)
         }
-        return out
     }
 
     private fun blend(a: Int, b: Int, c: Int): Int {
@@ -205,14 +206,18 @@ object Enhancer {
             usm(ch(c, 0), ch(blur, 0))
     }
 
-    suspend fun enhancePage(pageId: String, onProgress: (String) -> Unit): String {
-        val page = Store.data.activeProject()?.data?.pages?.find { it.id == pageId }
+    suspend fun enhancePage(
+        pageId: String,
+        onProgress: (String) -> Unit,
+        projectId: String? = null,
+    ): String {
+        val page = Store.data.project(projectId)?.data?.pages?.find { it.id == pageId }
             ?: throw IllegalStateException("页不存在")
         val ref = page.image ?: throw IllegalStateException("本页尚未生成图片")
         onProgress("超清增强（2×放大 + 锐化）")
         val hd = enhanceRef(ref)
         Store.update { d ->
-            d.activeProject()?.data?.pages?.find { it.id == pageId }?.image = hd
+            d.project(projectId)?.data?.pages?.find { it.id == pageId }?.image = hd
         }
         return hd
     }
@@ -221,8 +226,9 @@ object Enhancer {
     suspend fun enhanceAllPages(
         onProgress: (String) -> Unit,
         onResult: (String, Boolean, String) -> Unit,
+        projectId: String? = null,
     ) = withContext(Dispatchers.IO) {
-        val targets = Store.data.activeProject()?.data?.pages?.mapIndexedNotNull { i, pg ->
+        val targets = Store.data.project(projectId)?.data?.pages?.mapIndexedNotNull { i, pg ->
             if (!pg.image.isNullOrBlank() && !isEnhanced(pg.image)) i to pg.id else null
         }.orEmpty()
         if (targets.isEmpty()) {
@@ -239,7 +245,7 @@ object Enhancer {
                 try {
                     GenQueue.gate()
                     started = true
-                    enhancePage(id, onProgress)
+                    enhancePage(id, onProgress, projectId)
                     ok++
                     onResult(id, true, "完成")
                 } catch (e: Exception) {

@@ -115,7 +115,7 @@ fun MainScreen() {
         if (updating) return
         scope.launch {
             try {
-                val info = Updater.check()
+                val info = Updater.check(context, silent)
                 update = info
                 if (info == null && !silent) notify("已是最新版本 v${BuildConfig.VERSION_NAME}")
             } catch (e: Exception) {
@@ -135,7 +135,8 @@ fun MainScreen() {
             try {
                 block(name)
             } catch (e: Exception) {
-                notify(if (e.message == "已取消排队") "已取消排队" else "失败：${e.message?.take(160)}")
+                val msg = e.message.orEmpty()
+                notify(if (msg.startsWith("已取消")) msg else "失败：${msg.take(160)}")
             } finally {
                 GenerationService.release(context)
                 activeTasks--
@@ -1048,6 +1049,7 @@ private fun AssetsTab(
     runTask: (String, suspend (String) -> Unit) -> Unit,
 ) {
     @Suppress("UNUSED_VARIABLE") val sv = Store.version.intValue
+    val tabProjectId = Store.activeProject()?.id
     val scope = rememberCoroutineScope()
     val data = Store.activeProject()?.data
     val pages = data?.pages.orEmpty()
@@ -1215,7 +1217,7 @@ private fun AssetsTab(
                                 onClick = {
                                     runTask("生成资产 ${a.name}") { p ->
                                         GenQueue.runSingle {
-                                            generateAssetImage(a.id) { onProgress(it) }
+                                            generateAssetImage(a.id, { onProgress(it) }, tabProjectId)
                                         }
                                         onRefresh(); onNotify("资产「${a.name}」完成")
                                     }
@@ -1253,7 +1255,7 @@ private fun AssetsTab(
                             TextButton(onClick = { editing = a.copy() }) { Text("编辑设定") }
                             TextButton(onClick = {
                                 runTask("重新提取 ${a.name}") { p ->
-                                    reextractAsset(a.id, onProgress)
+                                    reextractAsset(a.id, onProgress, tabProjectId)
                                     onRefresh(); onNotify("已重新提取「${a.name}」")
                                 }
                             }) { Text("重提取") }
@@ -1303,7 +1305,7 @@ private fun AssetsTab(
                                         GenQueue.gate()
                                         started = true
                                         // 执行前再核对：排队期间若已生成图片（如单卡片手动生成），直接跳过不覆盖
-                                        val current = Store.data.activeProject()?.data?.let { dd ->
+                                        val current = Store.data.project(tabProjectId)?.data?.let { dd ->
                                             (dd.characters + dd.scenes + dd.props).find { it.id == a.id }
                                         }
                                         if (current == null || !current.image.isNullOrBlank()) {
@@ -1313,7 +1315,7 @@ private fun AssetsTab(
                                             }
                                             return@async
                                         }
-                                        generateAssetImage(a.id) { msg -> onProgress(msg) }
+                                        generateAssetImage(a.id, { msg -> onProgress(msg) }, tabProjectId)
                                         synchronized(lock) {
                                             ok++
                                             batchLog.add(0, "资产「${a.name}」${idx + 1}/${list.size} 成功")
@@ -1375,7 +1377,7 @@ private fun AssetsTab(
                                     try {
                                         GenQueue.gate()
                                         started = true
-                                        reextractAsset(a.id) { msg -> onProgress(msg) }
+                                        reextractAsset(a.id, { msg -> onProgress(msg) }, tabProjectId)
                                         synchronized(lock) { ok++; batchLog.add(0, "重提取「${a.name}」${idx + 1}/${list.size} 成功") }
                                     } catch (e: Exception) {
                                         synchronized(lock) {
@@ -1482,6 +1484,7 @@ private fun StoryboardTab(
     askConfirm: (String, () -> Unit) -> Unit,
 ) {
     @Suppress("UNUSED_VARIABLE") val sv = Store.version.intValue
+    val tabProjectId = Store.activeProject()?.id
     val scope = rememberCoroutineScope()
     val data = Store.activeProject()?.data
     val pages = data?.pages.orEmpty()
@@ -1664,7 +1667,7 @@ private fun StoryboardTab(
                                     onClick = {
                                         runTask("生成第 $no 页") { p ->
                                             GenQueue.runSingle {
-                                                generatePageLog(page.id, { onProgress(it) }, logs, onRefresh)
+                                                generatePageLog(page.id, { onProgress(it) }, logs, onRefresh, tabProjectId)
                                             }
                                             onRefresh()
                                         }
@@ -1711,11 +1714,11 @@ private fun StoryboardTab(
                         val ids = todo.map { it.id }
                         val indexOfId = ids.mapIndexed { i, id -> id to i }.toMap()
                         batchTracker.start("gen", todo.mapIndexed { i, pg -> "第 ${pages.indexOf(pg) + 1} 页" })
-                        generatePagesBatch(ids, { onProgress(it) }) { id, ok, msg ->
+                        generatePagesBatch(ids, { onProgress(it) }, { id, ok, msg ->
                             val no = pages.indexOfFirst { it.id == id } + 1
                             logs.add(0, LogRow(System.currentTimeMillis(), "第 $no 页", ok, msg))
                             indexOfId[id]?.let { batchTracker.mark("gen", it, ok, msg) }
-                        }
+                        }, tabProjectId)
                         val okCount = logs.count { it.ok }
                         batchTracker.finish("gen")
                         logs.add(0, LogRow(System.currentTimeMillis(), "批量生图完成", true, "成功 $okCount / ${ids.size}"))
@@ -1867,11 +1870,11 @@ private fun StoryboardTab(
                         logs.clear()
                         batchTracker.start("enhance", listOf("批量增强（$todo 张图）"))
                         var okCount = 0
-                        Enhancer.enhanceAllPages({ onProgress(it) }) { id, ok, msg ->
+                        Enhancer.enhanceAllPages({ onProgress(it) }, { id, ok, msg ->
                             val no = pages.indexOfFirst { it.id == id } + 1
                             if (ok) okCount++
                             logs.add(0, LogRow(System.currentTimeMillis(), "增强第 $no 页", ok, msg))
-                        }
+                        }, tabProjectId)
                         batchTracker.mark("enhance", 0, okCount == todo, "完成 $okCount/$todo")
                         batchTracker.finish("enhance")
                         logs.add(0, LogRow(System.currentTimeMillis(), "批量增强完成", true, "成功 $okCount/$todo"))
@@ -1891,7 +1894,7 @@ private fun StoryboardTab(
             confirmButton = {
                 TextButton(onClick = {
                     confirmRegenDesc = false
-                    val pid = Store.data.activeProjectId
+                    val pid = tabProjectId ?: Store.data.activeProjectId
                     runTask("重生成描述词") { _ ->
                         logs.clear()
                         val msg = regenerateDescs(pid, clearOverride = true, onProgress)
@@ -1904,7 +1907,7 @@ private fun StoryboardTab(
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = {
                         confirmRegenDesc = false
-                        val pid = Store.data.activeProjectId
+                        val pid = tabProjectId ?: Store.data.activeProjectId
                         runTask("重生成描述词") { _ ->
                             logs.clear()
                             val msg = regenerateDescs(pid, clearOverride = false, onProgress)
@@ -1965,14 +1968,14 @@ private fun StoryboardTab(
             autoPrompt = Prompts.autoPagePrompt(page, data, Store.currentStyleText(), Store.data.settings),
             onSaveOverride = { text ->
                 scope.launch {
-                    Store.update { d -> d.activeProject()?.data?.pages?.find { it.id == pid }?.promptOverride = text.ifBlank { null } }
+                    Store.update { d -> d.project(tabProjectId)?.data?.pages?.find { it.id == pid }?.promptOverride = text.ifBlank { null } }
                     onRefresh(); onNotify("手改提示词已保存")
                 }
             },
             onEnhance = {
                 runTask("增强第 $no 页") { _ ->
                     GenQueue.runSingle {
-                        Enhancer.enhancePage(pid, onProgress)
+                        Enhancer.enhancePage(pid, onProgress, tabProjectId)
                     }
                     onRefresh(); onNotify("已增强，点图可左右对比")
                 }
@@ -2050,9 +2053,10 @@ private suspend fun generatePageLog(
     onProgress: (String) -> Unit,
     logs: MutableList<LogRow>,
     onRefresh: () -> Unit,
+    projectId: String? = null,
 ) {
     try {
-        com.newmanhua.app.ai.generatePageImage(pageId, onProgress)
+        com.newmanhua.app.ai.generatePageImage(pageId, onProgress, projectId)
         logs.add(0, LogRow(System.currentTimeMillis(), "单页重生成", true, "成功"))
     } catch (e: Exception) {
         logs.add(0, LogRow(System.currentTimeMillis(), "单页重生成", false, e.message?.take(160) ?: "失败"))

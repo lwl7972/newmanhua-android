@@ -204,8 +204,11 @@ object AlbumExporter {
             val raw = ImageRepo.readBytes(page.image) ?: throw IllegalStateException("第 $no 页图片文件缺失")
             val defaultName = "$projectName ${String.format("%03d", no)}"
             val wmText = o.name.trim().ifEmpty { defaultName }
-            val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size)
-                ?: throw IllegalStateException("第 $no 页图片解码失败")
+            // inMutable 直接得到可写 Bitmap，避免不可变解码后再 copy 出第二份 ARGB_8888 内存
+            val bmp = BitmapFactory.decodeByteArray(
+                raw, 0, raw.size,
+                BitmapFactory.Options().apply { inMutable = true },
+            ) ?: throw IllegalStateException("第 $no 页图片解码失败")
             val out = try {
                 val target = if (bmp.isMutable) bmp else bmp.copy(Bitmap.Config.ARGB_8888, true)
                 try {
