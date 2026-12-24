@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -2137,6 +2138,7 @@ private fun SettingsTab(
     onCheckUpdate: () -> Unit,
     onOpenBanned: () -> Unit,
 ) {
+    @Suppress("UNUSED_VARIABLE") val sv = Store.version.intValue
     val scope = rememberCoroutineScope()
     val settings = Store.data.settings
     val pickConfig = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -2180,97 +2182,97 @@ private fun SettingsTab(
                 }
             }
         }
-        item { HorizontalDivider(color = AppColors.border); Spacer(Modifier.height(2.dp)); SectionHeading("按用途选择模型") }
-        item { ModelSelect("默认文本模型", settings.chatModel, chatOptions) { selected ->
-            scope.launch { Store.update { st -> st.settings.chatModel = selected }; onRefresh() }
-        } }
-        item { ModelSelect("解析模型（S2C/FJC）", settings.analyzeModel, chatOptions) { selected ->
-            scope.launch { Store.update { st -> st.settings.analyzeModel = selected }; onRefresh() }
-        } }
-        item { ModelSelect("画风解析模型", settings.styleModel, chatOptions) { selected ->
-            scope.launch { Store.update { st -> st.settings.styleModel = selected }; onRefresh() }
-        } }
-        item { ModelSelect("属性重提取模型", settings.reextModel, chatOptions) { selected ->
-            scope.launch { Store.update { st -> st.settings.reextModel = selected }; onRefresh() }
-        } }
-        item { ModelSelect("分镜生图模型", settings.pageModel, imageOptions) { selected ->
-            scope.launch { Store.update { st -> st.settings.pageModel = selected }; onRefresh() }
-        } }
-        item { ModelSelect("资产生图模型", settings.assetModel, imageOptions) { selected ->
-            scope.launch { Store.update { st -> st.settings.assetModel = selected }; onRefresh() }
-        } }
-        item { ModelSelect("画风参考图模型", settings.refModel, imageOptions) { selected ->
-            scope.launch { Store.update { st -> st.settings.refModel = selected }; onRefresh() }
-        } }
-        item { ModelSelect("通用生图模型（分镜/资产为空时回退）", settings.imageModel.ifBlank { "（跟随分镜/资产专用模型）" }, listOf("（跟随分镜/资产专用模型）") + imageOptions) { selected ->
-            scope.launch {
-                Store.update { st -> st.settings.imageModel = if (selected.startsWith("（")) "" else selected }
-                onRefresh()
-            }
-        } }
-        item { HorizontalDivider(color = AppColors.border); Spacer(Modifier.height(2.dp)); SectionHeading("生成参数") }
-        item { ModelSelect("图片尺寸", settings.imageSize, listOf("1K", "2K", "3K", "4K")) { selected ->
-            scope.launch { Store.update { it.settings.imageSize = selected }; onRefresh() }
-        } }
-        // 对齐 web SettingsCard：画面比例与每页最多格数的可选值逐项一致
-        item { ModelSelect("画面比例", settings.imageRatio,
-            listOf("9:16", "3:4", "1:1", "4:3", "16:9")) { selected ->
-            scope.launch { Store.update { it.settings.imageRatio = selected }; onRefresh() }
-        } }
         item {
-            val panelOpts = listOf(1, 2, 3, 4, 5, 6, 9)
-            ModelSelect("每页最多格数", "${settings.maxPanels} 格", panelOpts.map { "$it 格" }) { selected ->
-                scope.launch { Store.update { it.settings.maxPanels = selected.substringBefore(" ").toIntOrNull() ?: 3 }; onRefresh() }
-            }
-        }
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("最大输出 tokens", fontSize = 13.sp)
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = {
-                    scope.launch { Store.update { it.settings.maxTokens = max(1024, it.settings.maxTokens - 4096) }; onRefresh() }
-                }) { Text("−") }
-                Text("${settings.maxTokens}")
-                TextButton(onClick = {
-                    scope.launch { Store.update { it.settings.maxTokens = min(131072, it.settings.maxTokens + 4096) }; onRefresh() }
-                }) { Text("＋") }
-            }
-        }
-        item {
-            // 对齐 web SettingsCard「画风」下拉：只写 settings.styleId，不联动改 style 自由文本
-            val enabledStyles = Store.data.styles.filter { it.enabled }
-            val curLabel = enabledStyles.find { it.id == settings.styleId }
-                ?.let { "${it.id}:${it.name}" } ?: "跟随全局"
-            ModelSelect("画风", curLabel, listOf("跟随全局") + enabledStyles.map { "${it.id}:${it.name}" }) { selected ->
-                scope.launch {
-                    Store.update { it.settings.styleId = if (selected == "跟随全局") "" else selected.substringBefore(":") }
-                    onRefresh()
+            // 对齐 web「系统设置 → 生成设置」卡片：画风选择置顶，一进设置页即可见
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionHeading("生成设置")
+                    val enabledStyles = Store.data.styles.filter { it.enabled }
+                    val curStyle = enabledStyles.find { it.id == settings.styleId }
+                    val curStyleKey = curStyle?.let { "${it.id}:${it.name}" } ?: "跟随全局"
+                    ModelSelect("画风", curStyleKey, listOf("跟随全局") + enabledStyles.map { "${it.id}:${it.name}" }) { selected ->
+                        scope.launch {
+                            Store.update { it.settings.styleId = if (selected == "跟随全局") "" else selected.substringBefore(":") }
+                            onRefresh()
+                        }
+                    }
+                    val def = Store.data.styles.find { it.id == settings.styleId }
+                    if (def != null) {
+                        HintText("当前默认画风：${def.name}${if (def.category == "系统") " · 系统" else ""}")
+                        HintText(def.description.ifBlank { def.prompt })
+                    } else {
+                        HintText("未设置默认画风。可在上方「画风」下拉选择，或到「画风库」设为默认。")
+                    }
+                    val panelOpts = listOf(1, 2, 3, 4, 5, 6, 9)
+                    ModelSelect("每页最多格数", "${settings.maxPanels} 格", panelOpts.map { "$it 格" }) { selected ->
+                        scope.launch { Store.update { it.settings.maxPanels = selected.substringBefore(" ").toIntOrNull() ?: 3 }; onRefresh() }
+                    }
+                    // 对齐 web SettingsCard：画面比例与图片尺寸可选值逐项一致
+                    ModelSelect("整页画幅比例", settings.imageRatio,
+                        listOf("9:16", "3:4", "1:1", "4:3", "16:9")) { selected ->
+                        scope.launch { Store.update { it.settings.imageRatio = selected }; onRefresh() }
+                    }
+                    ModelSelect("出图尺寸", settings.imageSize, listOf("1K", "2K", "3K", "4K")) { selected ->
+                        scope.launch { Store.update { it.settings.imageSize = selected }; onRefresh() }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("最大输出 tokens", fontSize = 13.sp)
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = {
+                            scope.launch { Store.update { it.settings.maxTokens = max(1024, it.settings.maxTokens - 4096) }; onRefresh() }
+                        }) { Text("−") }
+                        Text("${settings.maxTokens}")
+                        TextButton(onClick = {
+                            scope.launch { Store.update { it.settings.maxTokens = min(131072, it.settings.maxTokens + 4096) }; onRefresh() }
+                        }) { Text("＋") }
+                    }
+                    var style by remember { mutableStateOf(settings.style) }
+                    OutlinedTextField(
+                        value = style, onValueChange = { style = it },
+                        label = { Text("统一画风（兜底文本；画风库设为默认时以默认画风为准）") },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 90.dp),
+                    )
+                    TextButton(onClick = {
+                        // 对齐 web PUT /settings：只写 style 自由文本，不清空 styleId 默认画风绑定
+                        scope.launch { Store.update { it.settings.style = style }; onRefresh(); onNotify("画风已保存") }
+                    }) { Text("保存画风") }
+                    HintText("画风库管理在「画风」页；服务商与模型选择（生文/生图可不同平台，每个用途单独持久化）在下方与「模型」页。")
                 }
             }
-            // 对齐 web SystemPage「当前默认画风」卡片
-            val def = Store.data.styles.find { it.id == Store.data.settings.styleId }
-            Text("当前默认画风", fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
-            if (def != null) {
-                Text("${def.name}${if (def.category == "系统") " · 系统" else ""}", fontWeight = FontWeight.Medium, fontSize = 12.sp)
-                Text(def.description.ifBlank { def.prompt }, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else {
-                Text("未设置默认画风。到「画风库」选择一个画风并设为默认。",
-                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Text("画风库管理在「画风」页；服务商与模型选择（生文/生图可不同平台，每个用途单独持久化）在「模型」页。",
-                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         item {
-            var style by remember { mutableStateOf(settings.style) }
-            OutlinedTextField(
-                value = style, onValueChange = { style = it },
-                label = { Text("统一画风（兜底文本；画风库设为默认时以默认画风为准）") },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 90.dp),
-            )
-            TextButton(onClick = {
-                // 对齐 web PUT /settings：只写 style 自由文本，不清空 styleId 默认画风绑定
-                scope.launch { Store.update { it.settings.style = style }; onRefresh(); onNotify("画风已保存") }
-            }) { Text("保存画风") }
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionHeading("按用途选择模型")
+                    ModelSelect("默认文本模型", settings.chatModel, chatOptions) { selected ->
+                        scope.launch { Store.update { st -> st.settings.chatModel = selected }; onRefresh() }
+                    }
+                    ModelSelect("解析模型（S2C/FJC）", settings.analyzeModel, chatOptions) { selected ->
+                        scope.launch { Store.update { st -> st.settings.analyzeModel = selected }; onRefresh() }
+                    }
+                    ModelSelect("画风解析模型", settings.styleModel, chatOptions) { selected ->
+                        scope.launch { Store.update { st -> st.settings.styleModel = selected }; onRefresh() }
+                    }
+                    ModelSelect("属性重提取模型", settings.reextModel, chatOptions) { selected ->
+                        scope.launch { Store.update { st -> st.settings.reextModel = selected }; onRefresh() }
+                    }
+                    ModelSelect("分镜生图模型", settings.pageModel, imageOptions) { selected ->
+                        scope.launch { Store.update { st -> st.settings.pageModel = selected }; onRefresh() }
+                    }
+                    ModelSelect("资产生图模型", settings.assetModel, imageOptions) { selected ->
+                        scope.launch { Store.update { st -> st.settings.assetModel = selected }; onRefresh() }
+                    }
+                    ModelSelect("画风参考图模型", settings.refModel, imageOptions) { selected ->
+                        scope.launch { Store.update { st -> st.settings.refModel = selected }; onRefresh() }
+                    }
+                    ModelSelect("通用生图模型（分镜/资产为空时回退）", settings.imageModel.ifBlank { "（跟随分镜/资产专用模型）" }, listOf("（跟随分镜/资产专用模型）") + imageOptions) { selected ->
+                        scope.launch {
+                            Store.update { st -> st.settings.imageModel = if (selected.startsWith("（")) "" else selected }
+                            onRefresh()
+                        }
+                    }
+                }
+            }
         }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2343,19 +2345,66 @@ internal fun moduleImageOptions(vararg currents: String): List<String> {
     return listOf("默认（跟随上方）") + enabled
 }
 
+/** 对齐 web ModelSelect / 画风下拉：内部值仍是 providerId:model 或 styleId:名称，
+ *  但界面只显示模型名/画风名；菜单项第二行补服务商名（等价 web optgroup），已停用值显式标注。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ModelSelect(label: String, current: String, options: List<String>, compact: Boolean = false, onSelect: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
+    val providers = Store.data.providers
+
+    fun shortLabel(value: String): String {
+        val idx = value.indexOf(':')
+        return if (idx > 0) value.substring(idx + 1) else value
+    }
+    fun providerName(value: String): String? {
+        val idx = value.indexOf(':')
+        if (idx <= 0) return null
+        val pid = value.substring(0, idx)
+        return providers.find { it.id == pid }?.name
+    }
+
+    val display = when {
+        current.isBlank() -> ""
+        current in options -> shortLabel(current)
+        else -> "${shortLabel(current)}（已停用）"
+    }
     ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
         OutlinedTextField(
-            value = current, onValueChange = {}, readOnly = true, label = if (label.isEmpty()) null else { { Text(label) } },
+            value = display, onValueChange = {}, readOnly = true,
+            label = if (label.isEmpty()) null else { { Text(label) } },
+            textStyle = TextStyle(fontSize = if (compact) 12.sp else 13.sp, color = AppColors.text),
+            colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(
+                focusedTextColor = AppColors.text,
+                unfocusedTextColor = AppColors.text,
+                focusedBorderColor = AppColors.accent,
+                unfocusedBorderColor = AppColors.inputBorder,
+                focusedLabelColor = AppColors.accent,
+                unfocusedLabelColor = AppColors.sub,
+                cursorColor = AppColors.accent,
+            ),
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
             modifier = Modifier.fillMaxWidth().then(if (compact) Modifier.height(42.dp) else Modifier).menuAnchor(),
         )
-        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        ExposedDropdownMenu(
+            expanded = expanded, onDismissRequest = { expanded = false },
+            containerColor = AppColors.card,
+        ) {
             options.forEach { opt ->
-                DropdownMenuItem(text = { Text(opt) }, onClick = { expanded = false; onSelect(opt) })
+                val pname = providerName(opt)
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(shortLabel(opt), fontSize = 13.sp, color = AppColors.text,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (pname != null) {
+                                Text(pname, fontSize = 10.sp, color = AppColors.sub,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    },
+                    onClick = { expanded = false; onSelect(opt) },
+                )
             }
         }
     }

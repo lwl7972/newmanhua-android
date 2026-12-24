@@ -284,3 +284,8 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **根因**：`Store.data` 是原地可变对象，图片生成完成后 `Parser.generatePageImage` / `generateAssetImage` 已写回 `image` 与 `status = done`，`runTask` 也在 finally 调用了 `refresh()`（`tick++`）；但 `AssetsTab` / `StoryboardTab` / `StylesTab` / `ModelsTab` 的 `LazyColumn` 使用 `key = { it.id }`，`Page` / `Asset` 等对象引用未变，Compose 会跳过这些 keyed item 的重组，导致列表仍显示旧的「生成中…」或无图状态，只有切页签重建组合后才出现新图
 - **修复**：`Store` 新增 Compose `version` 状态（`mutableIntStateOf`），在 `init` 与每次 `update` 的 `block(data)` 之后自增；各页面入口与所有 keyed `items` lambda 内订阅 `Store.version.intValue`，使原地修改的 `Page` / `Asset` / `Style` / `Provider` 立即触发对应 item 重组并显示新图与新状态，同时保留 `remember` 状态与滚动位置
 - **顺带修正**：`Store.update` 此前仅在写盘阶段切到 IO，整库 JSON 序列化仍在主线程；现把序列化与原子写盘一并放进 `withContext(Dispatchers.IO)`，生成成功后不再卡顿 UI
+
+### 三十三、修复下拉选中模型不刷新与画风选择入口不明显
+
+- **下拉选中后看不到选好的模型**：`SettingsTab` 未订阅 `Store.version.intValue`，`Store.update` 原地修改 settings 后未触发设置页重组，`ModelSelect` 的 `current` 参数仍为旧值；补版本订阅后选择即时显示。同时 `ModelSelect` 此前直接显示 `providerId:model`（如 `agnes:agnes-3.0-flash`）与 `styleId:名称`，窄屏易被截断；改为与 web `<select>` 一致仅显示模型名/画风名，菜单项第二行补服务商名（等价 web `optgroup`），已停用值显式标注「（已停用）」，并显式指定深色主题下的输入/菜单文字与边框色
+- **画风选择入口**：对齐 web「系统设置 → 生成设置」卡片，将「画风」下拉、当前默认画风说明、每页最多格数、整页画幅比例、出图尺寸、最大输出 tokens 与统一画风文本集中到设置页首屏「生成设置」卡片，画风下拉置顶；8 个按用途模型下拉收进下方「按用途选择模型」卡片
