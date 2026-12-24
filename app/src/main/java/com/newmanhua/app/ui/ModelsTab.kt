@@ -52,22 +52,26 @@ fun ModelsTab(
         showEdit = true
     }
 
-    Column(Modifier.fillMaxSize().padding(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("服务商与 API Key（${Store.data.providers.size}）", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            Spacer(Modifier.weight(1f))
-            OutlinedButton(onClick = { pickConfig.launch(arrayOf("application/json", "text/plain")) }) { Text("导入") }
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        PageHeading(
+            "服务商与 API Key（${Store.data.providers.size}）",
+            "密钥与模型配置已内置，开箱即用；每个服务商可分别填写生文模型与生图模型；拉取模型后勾选启用的模型才会出现在模型下拉框。",
+        )
+        Spacer(Modifier.height(10.dp))
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { newProvider() }, modifier = Modifier.weight(1f)) { Text("新增服务商") }
+                    OutlinedButton(onClick = {
+                        scope.launch { onNotify(Store.restoreBuiltin()); onRefresh() }
+                    }, modifier = Modifier.weight(1f)) { Text("恢复内置配置") }
+                }
+                OutlinedButton(onClick = { pickConfig.launch(arrayOf("application/json", "text/plain")) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("导入配置")
+                }
+            }
         }
-        Text("密钥与模型配置已内置，开箱即用；每个服务商可分别填写生文模型与生图模型；拉取模型后勾选启用的模型才会出现在模型下拉框。",
-            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { newProvider() }) { Text("新增服务商") }
-            OutlinedButton(onClick = {
-                scope.launch { onNotify(Store.restoreBuiltin()); onRefresh() }
-            }) { Text("恢复内置配置") }
-        }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(Store.data.providers, key = { it.id }) { p ->
                 val isOpen = expanded == p.id

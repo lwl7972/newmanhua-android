@@ -108,33 +108,37 @@ fun StylesTab(
         }
     }
 
-    Column(Modifier.fillMaxSize().padding(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("画风库（${styles.size}）", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            Spacer(Modifier.weight(1f))
-            OutlinedButton(onClick = { pickImage.launch(arrayOf("image/*")) }, modifier = Modifier.padding(end = 6.dp)) {
-                Text("图解析")
-            }
-            Button(onClick = { startNew() }) { Text("新建") }
-        }
-        Text("管理全部画风资源，启用的排在前面。内置 ${styles.count { it.category == "系统" }} 个系统画风，可启用/停用，但不可修改或删除。支持上传图片（最多 6 张，建议包含全身/中远景和近景特写等不同景别的截图）解析画风；参考图生成可在「模型设置」分别指定模型，生成在后台队列执行；画风必须有画风要求才能生成。",
-            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 4.dp, bottom = 4.dp))
-        // 对齐 web StylesPage「生图模型（留空 = 使用模型设置中的默认生图模型）」
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("参考图生图模型", fontSize = 11.sp)
-            Box(Modifier.weight(1f)) {
-                val curRef = Store.data.settings.refModel
-                ModelSelect("", if (curRef.isBlank()) "默认（跟随设置）" else curRef,
-                    listOf("默认（跟随设置）") + moduleImageOptions(curRef).drop(1), compact = true) { selected ->
-                        scope.launch {
-                            Store.update { it.settings.refModel = if (selected.startsWith("默认")) "" else selected }
-                            onRefresh(); onNotify("画风参考图生图模型已保存")
-                        }
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        PageHeading(
+            "画风库（${styles.size}）",
+            "管理全部画风资源，启用的排在前面。内置 ${styles.count { it.category == "系统" }} 个系统画风，可启用/停用，但不可修改或删除。支持上传图片（最多 6 张，建议包含全身/中远景和近景特写等不同景别的截图）解析画风；参考图生成可在「模型设置」分别指定模型，生成在后台队列执行；画风必须有画风要求才能生成。",
+        )
+        Spacer(Modifier.height(10.dp))
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { pickImage.launch(arrayOf("image/*")) }, modifier = Modifier.weight(1f)) {
+                        Text("图解析")
                     }
+                    Button(onClick = { startNew() }, modifier = Modifier.weight(1f)) { Text("新建") }
+                }
+                // 对齐 web StylesPage「生图模型（留空 = 使用模型设置中的默认生图模型）」
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("参考图生图模型", fontSize = 12.sp, color = AppColors.sub)
+                    Box(Modifier.weight(1f)) {
+                        val curRef = Store.data.settings.refModel
+                        ModelSelect("", if (curRef.isBlank()) "默认（跟随设置）" else curRef,
+                            listOf("默认（跟随设置）") + moduleImageOptions(curRef).drop(1), compact = true) { selected ->
+                                scope.launch {
+                                    Store.update { it.settings.refModel = if (selected.startsWith("默认")) "" else selected }
+                                    onRefresh(); onNotify("画风参考图生图模型已保存")
+                                }
+                            }
+                    }
+                }
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(styles, key = { it.id }) { s ->
                 val isDefault = Store.data.settings.styleId == s.id

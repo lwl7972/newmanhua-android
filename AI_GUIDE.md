@@ -271,3 +271,10 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 
 - **问题**：`Store.update` / `Store.newProject` 在调用方线程（小说页入口为主线程）同步序列化并写 `store.json`，解析小说后保存整份大 JSON 会阻塞 UI；`confirmAnalyze` 另有 `scope.launch { ... }.join()` 多余协程嵌套
 - **修复**：`Store.update` 保持内存修改在调用方线程持锁串行执行（避免与 Compose 组合并发读写），将 JSON 序列化与 `store.json` 原子写盘切到 `Dispatchers.IO` 异步执行；`Store.newProject` 改为 `suspend` 并走 `update`；`confirmAnalyze` 去掉多余 `scope.launch().join()`，与 web 异步任务保存行为一致
+
+### 三十一、页面排版视觉优化（对齐 web src/styles.css 深色工作台）
+
+- **主题统一**：新增 `ui/Theme.kt`（`AppColors` + `AppTheme`），`MainActivity` 由默认浅色 MaterialTheme 切换为对齐 web 的深色配色（背景 `#0e1015`、顶栏 `#14171e`、卡片 `#171b23`、边框 `#272d39`、主色珊瑚红 `#e8503a`、蓝色链接 `#8ab4ff`、警示 `#ff8a72`）；包内同名包装 `Button` / `OutlinedButton` / `TextButton` / `FilterChip` / `Card` 统一 8~16dp 圆角与按钮层级（主按钮珊瑚红、次按钮深灰描边、文字按钮蓝色）
+- **导航与顶栏**：TopAppBar 增加珊瑚渐变「漫」品牌标与项目副标题；TabRow 改为带图标的 `ScrollableTabRow`（7 页签可横向滚动、珊瑚红指示条），避免窄屏 7 个纯文字页签拥挤
+- **页面排版**：公共 `PageHeading` / `SectionHeading` / `HintText` 统一标题 19sp、小节 14sp、说明 12sp；各页内边距 12→16dp、卡片间距 10~12dp；小说页项目信息与小说正文各自成卡、项目列表选中态按 web 珊瑚红描边；资产页/分镜页/画风页/模型页/设置页的控制区收进卡片分组，分镜页主操作「批量生图」独占一行、次操作双列并排，减少顶部控件堆叠
+- **功能与文案不变**：仅视觉与布局调整，所有功能、状态口径、文案与 web 对齐逻辑保持不变
