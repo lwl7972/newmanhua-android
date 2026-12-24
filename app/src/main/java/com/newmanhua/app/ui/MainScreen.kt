@@ -1080,8 +1080,8 @@ private fun AssetsTab(
         val minRefs = if (a.type == "scene") 5 else 2
         return if (refs < minRefs) "仅被 $refs 页引用（低于场景≥5页/其他≥2页的出图门槛），分镜图会用文字描述兜底" else null
     }
-    // 对齐 web /assets/generate-all：生成中的资产自动跳过，避免重复入队
-    val eligible = assets.filter { it.status != "generating" && assetGuard(it) == null }
+    // 批量生成资产图：已有设定图与生成中的资产自动跳过，只补生成未出图的资产（单卡片「重生成」仍可覆盖重做）
+    val eligible = assets.filter { it.status != "generating" && it.image.isNullOrBlank() && assetGuard(it) == null }
 
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val target = pendingUpload ?: return@rememberLauncherForActivityResult
@@ -1279,12 +1279,12 @@ private fun AssetsTab(
         AlertDialog(
             onDismissRequest = { confirmBatch = false },
             title = { Text("批量生成资产图") },
-            text = { Text("符合出图条件的资产 ${eligible.size} 个（按引用页数：场景≥5页、其他≥2页，不区分主次；生成中自动跳过），其余 ${assets.size - eligible.size} 个将跳过（分镜图用文字兜底）。已有图片会先删除旧图再重新生成。确定继续吗？") },
+            text = { Text("符合出图条件且尚未生成图片的资产 ${eligible.size} 个（按引用页数：场景≥5页、其他≥2页，不区分主次；已有图片与生成中自动跳过），其余 ${assets.size - eligible.size} 个将跳过（已有图片/未达门槛/生成中；未达门槛分镜图用文字兜底）。需要重做已有图片请在资产卡片单独点「重生成」。确定继续吗？") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmBatch = false
                     val list = eligible.toList()
-                    if (list.isEmpty()) { onNotify("没有符合出图条件的资产"); return@TextButton }
+                    if (list.isEmpty()) { onNotify("没有可生成的资产（已有图片或生成中）"); return@TextButton }
                     batchLog.clear()
                     batchTracker.start("gen", list.map { "资产「${it.name}」" })
                     runTask("批量生成资产图") { p ->
@@ -1302,6 +1302,17 @@ private fun AssetsTab(
                                     try {
                                         GenQueue.gate()
                                         started = true
+                                        // 执行前再核对：排队期间若已生成图片（如单卡片手动生成），直接跳过不覆盖
+                                        val current = Store.data.activeProject()?.data?.let { dd ->
+                                            (dd.characters + dd.scenes + dd.props).find { it.id == a.id }
+                                        }
+                                        if (current == null || !current.image.isNullOrBlank()) {
+                                            synchronized(lock) {
+                                                batchLog.add(0, "资产「${a.name}」${idx + 1}/${list.size} 已有图片，跳过")
+                                                batchTracker.mark("gen", idx, true, "已有图片，跳过")
+                                            }
+                                            return@async
+                                        }
                                         generateAssetImage(a.id) { msg -> onProgress(msg) }
                                         synchronized(lock) {
                                             ok++
@@ -1328,7 +1339,7 @@ private fun AssetsTab(
                             // 对齐 web genAll：提示跳过数量与执行日志入口
                             onRefresh()
                             val skip = if (assets.size - list.size > 0)
-                                "，跳过 ${assets.size - list.size} 个（次要/未达引用门槛：场景≥5页、其他≥2页/生成中）" else ""
+                                "，跳过 ${assets.size - list.size} 个（已有图片/未达引用门槛：场景≥5页、其他≥2页/生成中）" else ""
                             onNotify("已提交 ${list.size} 个资产图生成任务$skip。成功/失败结果可在工具栏「执行日志」查看")
                             } finally { GenQueue.endBatch() }
                         }

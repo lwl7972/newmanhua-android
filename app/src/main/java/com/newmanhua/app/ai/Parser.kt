@@ -495,6 +495,12 @@ suspend fun generatePagesBatch(
                 try {
                     GenQueue.gate()
                     started = true
+                    // 执行前再核对：排队期间若该页已有生成图则跳过，避免覆盖重生成
+                    val pageImage = Store.data.activeProject()?.data?.pages?.find { it.id == id }?.image
+                    if (!pageImage.isNullOrBlank()) {
+                        onResult(id, true, "已有图片，跳过")
+                        return@async
+                    }
                     generatePageImage(id, onProgress)
                     onResult(id, true, "成功")
                 } catch (e: Exception) {

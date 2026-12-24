@@ -318,3 +318,8 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **问题**：`MainScreen.runTask` 用单一 `busy` 布尔闸门全局互斥，任一任务（生图/解析/导出等）执行期间再点「智能生图」「生成资产图」等即提示「已有任务在执行，请稍候」，无法像 web 那样同时提交多个任务
 - **修复**：`busy` 改为活跃任务计数 `activeTasks`，`runTask` 不再拒绝新任务，可同时启动多个协程；顶部进度条按 `activeTasks > 0` 显示，仅在全部任务结束时清空进度文本；`GenerationService` 改引用计数 `acquire`/`release`，多任务并发时前台保活服务只启动一次、最后一个任务结束才停服
 - **统一并发闸门**：`GenQueue.gate()` 内置全局执行槽，上限实时读取 `settings.taskConcurrent`（1~6），所有批量与单任务共享同一并发池；移除各批量循环内各自的局部 `Semaphore`（资产批量生成、批量重提取、`generatePagesBatch`）；单页生图、单资产生图、单页增强通过 `GenQueue.runSingle` 纳入统一队列，计入等待/执行数并支持暂停/取消排队；所有批次结束后自动复位取消标记，避免队列条残留「正在取消排队」状态
+
+### 三十九、批量生图跳过已有图片
+
+- **资产批量生成**：`AssetsTab.eligible` 增加 `it.image.isNullOrBlank()` 条件，已有设定图的资产不再进入批量生成（原先会删旧图重生成；单资产卡片「重生成」按钮仍可手动覆盖）；确认弹窗与完成提示同步写明跳过规则
+- **执行前二次校验**：资产批量与 `generatePagesBatch` 在 `GenQueue.gate()` 通过后再次读取 `Store.data`，若排队期间该资产/页已被生成图片则记「已有图片，跳过」，避免并发竞态覆盖；分镜批量生图原先已按 `image.isNullOrBlank()` 过滤未生成页
