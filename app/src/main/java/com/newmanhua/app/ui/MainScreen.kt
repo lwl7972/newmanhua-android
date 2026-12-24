@@ -2352,10 +2352,15 @@ internal fun moduleImageOptions(vararg currents: String): List<String> {
 internal fun ModelSelect(label: String, current: String, options: List<String>, compact: Boolean = false, onSelect: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     val providers = Store.data.providers
+    val styles = Store.data.styles
 
     fun shortLabel(value: String): String {
         val idx = value.indexOf(':')
-        return if (idx > 0) value.substring(idx + 1) else value
+        if (idx <= 0) return value
+        val prefix = value.substring(0, idx)
+        // 只隐藏内部 ID 前缀（providerId / styleId），"4:3"、"16:9" 等业务值原样显示
+        val internalKey = providers.any { it.id == prefix } || styles.any { it.id == prefix }
+        return if (internalKey) value.substring(idx + 1) else value
     }
     fun providerName(value: String): String? {
         val idx = value.indexOf(':')
@@ -2384,7 +2389,8 @@ internal fun ModelSelect(label: String, current: String, options: List<String>, 
                 cursorColor = AppColors.accent,
             ),
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
-            modifier = Modifier.fillMaxWidth().then(if (compact) Modifier.height(42.dp) else Modifier).menuAnchor(),
+            modifier = Modifier.fillMaxWidth().then(if (compact) Modifier.height(42.dp) else Modifier)
+                .menuAnchor(MenuAnchorType.PrimaryNotEditable),
         )
         ExposedDropdownMenu(
             expanded = expanded, onDismissRequest = { expanded = false },

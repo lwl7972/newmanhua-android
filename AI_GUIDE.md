@@ -289,3 +289,8 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 
 - **下拉选中后看不到选好的模型**：`SettingsTab` 未订阅 `Store.version.intValue`，`Store.update` 原地修改 settings 后未触发设置页重组，`ModelSelect` 的 `current` 参数仍为旧值；补版本订阅后选择即时显示。同时 `ModelSelect` 此前直接显示 `providerId:model`（如 `agnes:agnes-3.0-flash`）与 `styleId:名称`，窄屏易被截断；改为与 web `<select>` 一致仅显示模型名/画风名，菜单项第二行补服务商名（等价 web `optgroup`），已停用值显式标注「（已停用）」，并显式指定深色主题下的输入/菜单文字与边框色
 - **画风选择入口**：对齐 web「系统设置 → 生成设置」卡片，将「画风」下拉、当前默认画风说明、每页最多格数、整页画幅比例、出图尺寸、最大输出 tokens 与统一画风文本集中到设置页首屏「生成设置」卡片，画风下拉置顶；8 个按用途模型下拉收进下方「按用途选择模型」卡片
+
+### 三十四、修复画幅比例显示被误截断
+
+- **问题**：第三十三节 `ModelSelect` 为隐藏 `providerId:model` / `styleId:名称` 的内部 ID 前缀，采用了「所有含冒号的值一律取冒号后段」的通用规则，误把 `9:16`、`3:4`、`1:1`、`4:3`、`16:9` 画幅比例截成后半段（如 `4:3` 显示为 `3`）
+- **修复**：`shortLabel` 收紧为仅当冒号前是已知服务商 ID 或画风 ID 时才裁剪，其余业务值原样显示；顺带将弃用的 `menuAnchor()` 更新为 `menuAnchor(MenuAnchorType.PrimaryNotEditable)`
