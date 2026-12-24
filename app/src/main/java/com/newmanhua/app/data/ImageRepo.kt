@@ -17,7 +17,8 @@ object ImageRepo {
         root.mkdirs()
     }
 
-    /** AI 返回图片统一转为高质量 JPEG（长边≤2048，q90），手机端内存/体积可控 */
+    /** AI 返回图片保真归一化：长边上限 2560；PNG 且含透明像素时保留 PNG 无损透明，
+     *  其余统一转高质量 JPEG（q92），兼顾画质、体积与手机内存 */
     fun normalize(bytes: ByteArray): ByteArray {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -25,27 +26,48 @@ object ImageRepo {
         val h = bounds.outHeight
         if (w <= 0 || h <= 0) throw IllegalArgumentException("无法解析图片尺寸")
         var sample = 1
-        while (max(w / sample, h / sample) > 2048) sample *= 2
+        while (max(w / sample, h / sample) > 2560) sample *= 2
         val bmp = BitmapFactory.decodeByteArray(
             bytes, 0, bytes.size,
-            BitmapFactory.Options().apply { inSampleSize = sample },
+            BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+            },
         ) ?: throw IllegalArgumentException("图片解码失败")
         return try {
             val out = ByteArrayOutputStream()
-            if (!bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)) {
-                throw IllegalStateException("JPEG 编码失败")
-            }
+            val keepPng = isPng(bytes) && hasTransparentPixels(bmp)
+            val ok = if (keepPng) bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            else bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+            if (!ok) throw IllegalStateException("图片编码失败")
             out.toByteArray()
         } finally {
             bmp.recycle()
         }
     }
 
+    private fun isPng(bytes: ByteArray): Boolean =
+        bytes.size >= 4 && bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte() &&
+            bytes[2] == 'N'.code.toByte() && bytes[3] == 'G'.code.toByte()
+
+    private fun hasTransparentPixels(bmp: Bitmap): Boolean {
+        if (!bmp.hasAlpha()) return false
+        val w = bmp.width
+        val h = bmp.height
+        val row = IntArray(w)
+        for (y in 0 until h) {
+            bmp.getPixels(row, 0, w, 0, y, w, 1)
+            for (px in row) if ((px ushr 24) != 0xFF) return true
+        }
+        return false
+    }
+
     fun save(raw: ByteArray, category: String, prefix: String): String {
         val bytes = normalize(raw)
+        val ext = if (isPng(bytes)) "png" else "jpg"
         val dir = File(root, safeCategory(category))
         dir.mkdirs()
-        val name = "${safeName(prefix)}_${System.currentTimeMillis()}_${(Math.random() * 1e6).toInt()}.jpg"
+        val name = "${safeName(prefix)}_${System.currentTimeMillis()}_${(Math.random() * 1e6).toInt()}.$ext"
         val file = File(dir, name)
         file.writeBytes(bytes)
         return "/files/${safeCategory(category)}/$name"
@@ -69,8 +91,9 @@ object ImageRepo {
 
     fun dataUri(ref: String?): String? {
         val f = abs(ref) ?: return null
+        val mime = if (f.extension.equals("png", ignoreCase = true)) "image/png" else "image/jpeg"
         val b64 = Base64.getEncoder().encodeToString(f.readBytes())
-        return "data:image/jpeg;base64,$b64"
+        return "data:$mime;base64,$b64"
     }
 
     /** 增强版引用（_hd）→ 增强前原图引用；非增强版返回 null */

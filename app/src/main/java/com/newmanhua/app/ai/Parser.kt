@@ -512,7 +512,7 @@ suspend fun generatePagesBatch(
             }
         }
         jobs.forEach { it.await() }
-        GenQueue.cancelRequested = false
+        GenQueue.reset()
     } finally {
         GenQueue.endBatch()
     }

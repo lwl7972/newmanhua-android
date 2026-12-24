@@ -58,11 +58,19 @@ object Updater {
         }
         val root = json.parseToJsonElement(text).jsonObject
         val tag = root["tag_name"]?.jsonPrimitive?.content.orEmpty()
-        val code = tag.substringAfterLast('.').toIntOrNull()
+        val code = tag.removePrefix("v").substringAfterLast('.').toIntOrNull()
+            ?: Regex("(\\d+)$").find(tag)?.groupValues?.get(1)?.toIntOrNull()
             ?: throw IllegalStateException("版本号格式异常：$tag")
-        val asset = root["assets"]?.jsonArray?.firstOrNull { a ->
-            a.jsonObject["name"]?.jsonPrimitive?.content?.endsWith(".apk", ignoreCase = true) == true
-        }?.jsonObject ?: throw IllegalStateException("最新版本暂无 APK 安装包")
+        val apks = root["assets"]?.jsonArray?.mapNotNull { a ->
+            a.jsonObject.let { obj ->
+                val name = obj["name"]?.jsonPrimitive?.content.orEmpty()
+                if (name.endsWith(".apk", ignoreCase = true)) obj to name else null
+            }
+        }.orEmpty()
+        // Release 可能附带多个安装包，优先选择与本应用命名一致的 newmanhua-v*.apk
+        val (asset, _) = apks.firstOrNull { (_, name) ->
+            Regex("^newmanhua-v\\d+.*\\.apk$", RegexOption.IGNORE_CASE).matches(name)
+        } ?: apks.firstOrNull() ?: throw IllegalStateException("最新版本暂无 APK 安装包")
         val url = asset["browser_download_url"]?.jsonPrimitive?.content
             ?: throw IllegalStateException("缺少安装包下载地址")
         val size = asset["size"]?.jsonPrimitive?.longOrNull ?: 0L

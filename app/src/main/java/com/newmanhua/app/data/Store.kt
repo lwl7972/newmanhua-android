@@ -2,8 +2,15 @@ package com.newmanhua.app.data
 
 import android.content.Context
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import com.newmanhua.app.model.*
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -21,46 +28,55 @@ object Store {
     private lateinit var file: File
     private lateinit var context: Context
     private val mutex = Mutex()
+    private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private var persistJob: Job? = null
+    @Volatile private var dirty = false
     lateinit var data: StoreData
         private set
     /** 数据版本号：每次 update/init 原地修改 StoreData 后自增，供 Compose 列表项订阅以触发重组 */
     val version = mutableIntStateOf(0)
+    /** 初始化就绪标记：全库反序列化、自愈与孤儿图 GC 均在 IO 线程完成，UI 需等 ready 为 true 后再访问 data */
+    val ready = mutableStateOf(false)
 
+    /** 主线程仅做轻量准备，重活（读盘/反序列化/写盘/GC）全部移入 IO，避免冷启动卡顿与 ANR */
     fun init(ctx: Context) {
         context = ctx.applicationContext
         ImageRepo.init(context)
         file = File(context.filesDir, "store.json")
-        val builtin = builtinDefaults()
-        data = if (file.exists()) {
-            runCatching { AppJson.decodeFromString<StoreData>(file.readText()) }
-                .getOrElse { builtin }
-                .let { mergeBuiltin(it, builtin) }
-        } else builtin
-        // 启动自愈（对齐 web index.ts）：队列在内存中，进程被杀后遗留的 generating 状态永远不会有任务更新，
-        // 统一置为 error，避免资产/页永久卡在「生成中…」
-        var stuck = 0
-        for (p in data.projects) {
-            val d = p.data ?: continue
-            for (a in d.characters + d.scenes + d.props) {
-                if (a.status == "generating") {
-                    a.status = "error"
-                    a.error = "服务重启导致任务中断，请重新生成"
-                    stuck++
+        ioScope.launch {
+            val builtin = builtinDefaults()
+            data = if (file.exists()) {
+                runCatching { AppJson.decodeFromString<StoreData>(file.readText()) }
+                    .getOrElse { builtin }
+                    .let { mergeBuiltin(it, builtin) }
+            } else builtin
+            // 启动自愈（对齐 web index.ts）：队列在内存中，进程被杀后遗留的 generating 状态永远不会有任务更新，
+            // 统一置为 error，避免资产/页永久卡在「生成中…」
+            var stuck = 0
+            for (p in data.projects) {
+                val d = p.data ?: continue
+                for (a in d.characters + d.scenes + d.props) {
+                    if (a.status == "generating") {
+                        a.status = "error"
+                        a.error = "服务重启导致任务中断，请重新生成"
+                        stuck++
+                    }
+                }
+                for (pg in d.pages) {
+                    if (pg.status == "generating") {
+                        pg.status = "error"
+                        pg.error = "服务重启导致任务中断，请重新生成"
+                        stuck++
+                    }
                 }
             }
-            for (pg in d.pages) {
-                if (pg.status == "generating") {
-                    pg.status = "error"
-                    pg.error = "服务重启导致任务中断，请重新生成"
-                    stuck++
-                }
-            }
+            if (stuck > 0) android.util.Log.i("Store", "启动清理：重置 $stuck 个遗留的 generating 状态为 error")
+            persistTextLocked(AppJson.encodeToString(StoreData.serializer(), data))
+            version.intValue++
+            // 启动时清理孤儿图片（例如上次生成中途进程被杀）
+            ImageRepo.gc(data.collectRefs())
+            withContext(kotlinx.coroutines.Dispatchers.Main) { ready.value = true }
         }
-        if (stuck > 0) android.util.Log.i("Store", "启动清理：重置 $stuck 个遗留的 generating 状态为 error")
-        persistTextLocked(AppJson.encodeToString(StoreData.serializer(), data))
-        version.intValue++
-        // 启动时清理孤儿图片（例如上次生成中途进程被杀）
-        ImageRepo.gc(data.collectRefs())
     }
 
     /** 内置完整配置：服务商密钥、端点、模型能力、用途模型、画风库与违禁词，首次安装开箱即用 */
@@ -167,7 +183,7 @@ object Store {
     suspend fun restoreBuiltin(): String {
         val builtin = builtinDefaults()
         var keys = 0
-        update { d ->
+        update(immediate = true) { d ->
             val custom = d.providers.filter { p -> builtin.providers.none { it.id == p.id } }
             val wm = d.settings
             d.providers.clear()
@@ -199,14 +215,47 @@ object Store {
         return text
     }
 
-    /** 异步持久化：内存修改仍在调用方线程持锁串行执行（避免与 UI 组合并发读写），
-     *  序列化与 store.json 写盘切到 Dispatchers.IO，防止解析小说等大 JSON 落盘阻塞主线程。 */
-    suspend fun update(block: (StoreData) -> Unit) = mutex.withLock {
+    /** 持久化：内存修改在调用方线程持锁串行执行（避免与 UI 组合并发读写），整库写盘由 [schedulePersist]
+     *  合并防抖后在 IO 线程执行；结构性关键改动传 immediate=true 立即落盘。 */
+    suspend fun update(immediate: Boolean = false, block: (StoreData) -> Unit) = mutex.withLock {
         block(data)
         version.intValue++
-        // 内存修改在调用方线程持锁串行完成；整库序列化与写盘均在 IO 线程执行，避免大 JSON 阻塞 UI
-        withContext(Dispatchers.IO) {
-            persistTextLocked(AppJson.encodeToString(StoreData.serializer(), data))
+        schedulePersist(immediate)
+    }
+
+    /** 写盘调度：350ms 防抖合并，批量解析/批量生图不再每页整库序列化写盘 */
+    private fun schedulePersist(immediate: Boolean) {
+        dirty = true
+        if (immediate) {
+            persistJob?.cancel()
+            persistJob = ioScope.launch { flush() }
+        } else if (persistJob?.isActive != true) {
+            persistJob = ioScope.launch {
+                delay(350)
+                flush()
+            }
+        }
+    }
+
+    private suspend fun flush() = mutex.withLock {
+        if (!dirty) return@withLock
+        dirty = false
+        persistTextLocked(AppJson.encodeToString(StoreData.serializer(), data))
+    }
+
+    /** 进程退到后台/内存紧张时同步兜底落盘，避免防抖窗口内的数据丢失 */
+    fun flushSync() {
+        if (!dirty || !ready.value) return
+        runCatching {
+            runBlocking {
+                mutex.withLock {
+                    if (!dirty) return@withLock
+                    dirty = false
+                    withContext(Dispatchers.IO) {
+                        persistTextLocked(AppJson.encodeToString(StoreData.serializer(), data))
+                    }
+                }
+            }
         }
     }
 
@@ -232,15 +281,15 @@ object Store {
             createdAt = now,
             updatedAt = now,
         )
-        update { d ->
+        update(immediate = true) { d ->
             d.projects.add(0, p)
             d.activeProjectId = p.id
         }
         return p
     }
 
-    /** 删除项目：先删它的全部图片，再删数据，避免孤儿文件 */
-    suspend fun deleteProject(id: String) = update { d ->
+    /** 删除项目：先删它的全部图片，再删数据并 GC 该项目残留孤儿图；其他项目与画风参考图不受影响 */
+    suspend fun deleteProject(id: String) = update(immediate = true) { d ->
         val p = d.projects.find { it.id == id } ?: return@update
         val refs = mutableSetOf<String>()
         p.data?.let { dd ->
@@ -255,12 +304,13 @@ object Store {
         ImageRepo.deleteAll(ImageRepo.withOriginals(refs))
         d.projects.removeAll { it.id == id }
         if (d.activeProjectId == id) d.activeProjectId = d.projects.firstOrNull()?.id ?: ""
+        ImageRepo.gc(d.collectRefs())
     }
 
     /** 删除页（范围 1..N，含端点）并同步释放图片 */
     suspend fun deletePages(from: Int, to: Int): Int {
         var deleted = 0
-        update { d ->
+        update(immediate = true) { d ->
             val pages = d.activeProject()?.data?.pages ?: return@update
             val victims = mutableListOf<String>()
             val kept = pages.filterIndexed { i, pg ->
@@ -284,7 +334,7 @@ object Store {
     /** 清空指定页图片（保留分镜数据），同步删除磁盘文件 */
     suspend fun clearPageImages(ids: Set<String>): Int {
         var cleared = 0
-        update { d ->
+        update(immediate = true) { d ->
             val pages = d.activeProject()?.data?.pages ?: return@update
             val victims = mutableListOf<String>()
             for (pg in pages) {
@@ -304,7 +354,7 @@ object Store {
 
     /** 清空当前项目解析数据并彻底释放所有图片（资产图/参考图/页图/格图/增强图及原图），
      *  同时 GC 该项目残留的孤儿图片；其他项目与画风参考图不受影响（对齐 web /project/clear） */
-    suspend fun clearProjectData() = update { d ->
+    suspend fun clearProjectData() = update(immediate = true) { d ->
         val p = d.activeProject() ?: return@update
         val victims = mutableSetOf<String>()
         p.data?.let { dd ->
@@ -326,7 +376,7 @@ object Store {
     /** 统一 GC：删除不再被任何项目引用的图片 */
     suspend fun gcImages(): Int {
         var removed = 0
-        update { d -> removed = ImageRepo.gc(d.collectRefs()) }
+        update(immediate = true) { d -> removed = ImageRepo.gc(d.collectRefs()) }
         return removed
     }
 
@@ -339,7 +389,7 @@ object Store {
             ?: throw IllegalArgumentException("配置缺少 providers")
         val ps = incoming.map { AppJson.decodeFromJsonElement(Provider.serializer(), it) }
         var count = 0
-        update { d ->
+        update(immediate = true) { d ->
             for (p in ps) {
                 val idx = d.providers.indexOfFirst { it.id == p.id }
                 if (idx >= 0) d.providers[idx] = p else d.providers.add(p)

@@ -7,7 +7,13 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import com.newmanhua.app.data.Store
 import com.newmanhua.app.ui.AppTheme
 import com.newmanhua.app.ui.MainScreen
 
@@ -25,7 +31,14 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             AppTheme {
-                MainScreen()
+                // 等待 IO 线程完成全库加载/自愈/孤儿图 GC 后再进入主界面，避免主线程读盘卡顿
+                if (Store.ready.value) {
+                    MainScreen()
+                } else {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                }
             }
         }
     }

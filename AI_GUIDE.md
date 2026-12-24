@@ -323,3 +323,12 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 
 - **资产批量生成**：`AssetsTab.eligible` 增加 `it.image.isNullOrBlank()` 条件，已有设定图的资产不再进入批量生成（原先会删旧图重生成；单资产卡片「重生成」按钮仍可手动覆盖）；确认弹窗与完成提示同步写明跳过规则
 - **执行前二次校验**：资产批量与 `generatePagesBatch` 在 `GenQueue.gate()` 通过后再次读取 `Store.data`，若排队期间该资产/页已被生成图片则记「已有图片，跳过」，避免并发竞态覆盖；分镜批量生图原先已按 `image.isNullOrBlank()` 过滤未生成页
+
+### 四十、系统性性能优化（启动/写盘/并发/图片/网络）
+
+- **启动异步化**：`Store.init` 拆为轻量主线程准备与 IO 线程全库加载/自愈/写盘/孤儿图 GC，新增 `Store.ready`；`MainActivity` 在就绪前显示加载圈，避免长篇项目冷启动主线程反序列化与 ANR
+- **写盘防抖合并**：`Store.update` 新增 `immediate` 参数，普通改动 350ms 防抖合并整库序列化写盘（批量解析/生图不再每页 O(N²) 写盘），结构性关键操作（新建/删除项目、清空解析、删页、清图、导入/恢复配置、GC）立即落盘；`App.onTrimMemory` 兜底同步 `Store.flushSync()`
+- **删项目补 GC**：`Store.deleteProject` 删除引用图后追加 `ImageRepo.gc(d.collectRefs())`，与清空解析一致清理该项目残留孤儿图
+- **队列计数原子化**：`GenQueue` 的 `queued/running/activeBatches/activeSlots` 增减与闸门判断全部纳入 `slotLock` 原子执行；`reset()` 与 `Parser.generatePagesBatch` 仅在队列空闲时清取消标记，避免误清仍在执行的批次
+- **图片保真与缓存**：`ImageRepo.normalize` 长边上限调至 2560、JPEG 质量 92；PNG 且含透明像素时保留 PNG 无损透明，`save` 按格式写 `.png`/`.jpg`，`dataUri` 按实际扩展名声明 MIME（edits multipart 不再 MIME 错配）；`App.onCreate` 配置全局 Coil ImageLoader（内存缓存 12%、磁盘缓存 96MB），避免长列表 OOM
+- **更新器与网络重试**：`Updater` 优先匹配 `newmanhua-v*.apk` 并容错解析 tag 末段数字；`AiClient.doFetch` 仅对发送前连接错误（DNS/建连失败）重试，超时/EOF/连接重置等可能已送达的 POST 不再重试，避免重复生成与重复计费

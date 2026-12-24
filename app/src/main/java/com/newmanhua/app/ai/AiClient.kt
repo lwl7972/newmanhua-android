@@ -43,14 +43,21 @@ private fun isConnectionError(e: Throwable): Boolean =
         Regex("timeout|reset|refused|hang up|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|EOF", RegexOption.IGNORE_CASE)
             .containsMatchIn(e.message.orEmpty()))
 
-/** 统一 fetch：连接级网络抖动退避重试 2 次（0.8s / 1.6s）；仍失败则给出含 URL 与原因的可操作中文诊断
+/** 仅「请求尚未发出」的连接错误可安全重试（DNS/建连失败）；超时、EOF、连接重置等可能服务端已接收，
+ *  对 POST 生图/解析不再重试，避免重复生成与重复计费。 */
+private fun isPreSendError(e: Throwable): Boolean =
+    e is java.net.UnknownHostException || e is java.net.ConnectException ||
+        (e is IOException && Regex("EAI_AGAIN|ENOTFOUND|ECONNREFUSED", RegexOption.IGNORE_CASE)
+            .containsMatchIn(e.message.orEmpty()))
+
+/** 统一 fetch：发送前连接抖动退避重试 2 次（0.8s / 1.6s）；仍失败则给出含 URL 与原因的可操作中文诊断
  *  （对齐 web ai.ts doFetch）：长时间无响应提示换非推理模型，连接失败提示检查 Base URL / 网络 / 代理。 */
 private suspend fun <T> doFetch(url: String, block: () -> T): T {
     for (attempt in 0..2) {
         try {
             return withContext(Dispatchers.IO) { block() }
         } catch (e: Exception) {
-            if (attempt < 2 && isConnectionError(e)) {
+            if (attempt < 2 && isPreSendError(e)) {
                 delay(800L * (attempt + 1))
                 continue
             }
