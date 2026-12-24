@@ -61,7 +61,9 @@ import com.newmanhua.app.update.Updater
 import com.newmanhua.app.worker.GenerationService
 import com.newmanhua.app.worker.TaskMonitor
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.max
 import kotlin.math.min
 
@@ -176,22 +178,25 @@ fun MainScreen(openTasksSignal: Int = 0) {
     val runTask: (String, suspend (String) -> Unit) -> Unit = { name, block ->
         App.taskScope.launch {
             val taskId = TaskMonitor.start(name)
-            activeTasks++
-            GenerationService.acquire(context, name)
-            var ok = true
-            var endMsg = ""
-            try {
-                block(name)
-            } catch (e: Exception) {
-                ok = false
-                val msg = e.message.orEmpty()
-                endMsg = if (msg.startsWith("已取消")) msg else "失败：${msg.take(160)}"
-                notify(endMsg)
-            } finally {
-                TaskMonitor.finish(taskId, ok, endMsg)
-                GenerationService.release(context)
-                activeTasks--
-                refresh()
+            // 将 taskId 注入协程上下文，使内部所有 onProgress 回调（含子协程）精确归属到本任务
+            withContext(TaskMonitor.taskContext(taskId)) {
+                activeTasks++
+                GenerationService.acquire(context, name)
+                var ok = true
+                var endMsg = ""
+                try {
+                    block(name)
+                } catch (e: Exception) {
+                    ok = false
+                    val msg = e.message.orEmpty()
+                    endMsg = if (msg.startsWith("已取消")) msg else "失败：${msg.take(160)}"
+                    notify(endMsg)
+                } finally {
+                    TaskMonitor.finish(taskId, ok, endMsg)
+                    GenerationService.release(context)
+                    activeTasks--
+                    refresh()
+                }
             }
         }
     }
@@ -468,10 +473,11 @@ private fun TaskMonitorSection(onNotify: (String) -> Unit) {
             for (r in active) {
                 Column(Modifier.fillMaxWidth().background(AppColors.chip, RoundedCornerShape(8.dp))
                     .padding(8.dp)) {
-                    Text(
-                        "${r.name}  ·  已运行 ${(System.currentTimeMillis() - r.startedAt) / 1000} 秒",
-                        fontSize = 12.sp, fontWeight = FontWeight.Medium,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(r.name, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.width(6.dp))
+                        ElapsedSeconds(r.startedAt)
+                    }
                     Text(r.progress.ifBlank { "处理中…" }, fontSize = 11.sp, color = AppColors.accentLight,
                         maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
@@ -523,6 +529,21 @@ private fun TaskMonitorSection(onNotify: (String) -> Unit) {
             }
         }
     }
+}
+
+/** 独立计秒子组件：每秒仅重组自身，网络等待无进度回调时耗时仍实时递增 */
+@Composable
+private fun ElapsedSeconds(startedAt: Long) {
+    var seconds by remember(startedAt) {
+        mutableLongStateOf(((System.currentTimeMillis() - startedAt) / 1000).coerceAtLeast(0))
+    }
+    LaunchedEffect(startedAt) {
+        while (true) {
+            delay(1000)
+            seconds = ((System.currentTimeMillis() - startedAt) / 1000).coerceAtLeast(0)
+        }
+    }
+    Text("已运行 $seconds 秒", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /** 批量执行日志（对齐 web BatchLogModal）：分「批量生图」「批量超清增强」两类，附最近执行日志 */

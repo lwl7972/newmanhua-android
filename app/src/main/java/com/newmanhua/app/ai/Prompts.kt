@@ -257,7 +257,8 @@ object Prompts {
         return Regex("~~(~~[^~]+~~)~~").replace(out, "$1")
     }
 
-    private val TAIL_PUNCT = Regex("[。！？!?，,、；;：:…·—～~]+$")
+    // 不含半角 ~：违禁词 ~~词~~ 的闭合标记不能被当作尾标点吞掉
+    private val TAIL_PUNCT = Regex("[。！？!?，,、；;：:…·—～]+$")
     fun stripTrailingPunctuation(text: String): String =
         TAIL_PUNCT.replace(text, "").ifEmpty { text }
 
@@ -336,7 +337,7 @@ object Prompts {
     ): List<JsonObject> {
         val pattern = (dialogueStyle.ifEmpty { "有花纹" }) == "有花纹"
         val skew = (layoutStyle.ifEmpty { "适当斜切" }) == "适当斜切"
-        val system = "你是漫画分镜描述词写手。为输入的每个编号分镜写一条「绘图描述词」，AI 将按描述词直接绘制该分镜的漫画页（1~4 格）。\n" +
+        val system = "你是漫画分镜描述词写手。为输入的每个编号分镜写一条「绘图描述词」，AI 将按描述词直接绘制该分镜的漫画页（格数严格等于该条标注的原文行数，一句一格）。\n" +
             "【画面】镜头语言：景别（特写/近景/中景/全景/远景）+ 机位（平视/俯拍/仰拍/侧拍/过肩/背面）+ 人物位置与动作表情；相邻分镜必须换镜头（景别/机位/人物站位轮换），禁止连续同构图。人物形象严格符合该分镜标注的角色，场景符合标注的「场景」。\n" +
             "【格数与顺序铁律】每条分镜的格数以标注为准（= 原文行数，一格对应一行原文）：描述词必须按该格数设计版式，逐格分配画面与文字标注——每格一个画面时刻、承载一行原文（旁白/台词/心声），严禁把多行塞进同一格，也不得留空格或漏格。【格序铁律（最高优先级）】格子顺序必须严格等于原文行顺序：第一格承载原文第一行、第二格承载第二行……依此类推；每格的「旁白/台词/心声」文字必须就是该格对应的那一行原文，禁止调整任何行的先后顺序、禁止把首行挪到结尾、禁止为戏剧效果重排叙事——读者看到第 N 格的画面时就应读到第 N 行的文字，画面与文字必须一一对应。\n" +
             "【画面文字标注】（AI 按此把文字画进画面，全部简体中文）\n" +
@@ -347,7 +348,7 @@ object Prompts {
             "【画面服装锁定】每个在场角色的发型发色、上装下装、配饰严格按该角色设定图（同一人物全篇同一套穿着，场景变化不换装），描述词里写到角色时须带上其标志性穿着/配饰要点；多人同框时每人各穿各的，禁止把 A 的服饰或配饰画到 B 身上（如星星发卡只能戴在设定里写明有发卡的角色头上）。\n" +
             "- 拟声词写「拟声：词」\n" +
             "- 本条没有的类别写「无旁白」「无台词」「无拟声」；描述词里禁止英文\n" +
-            "【版式】格子" + (if (skew) "适当斜切排布（错落有致）" else "完全正切排布（整齐网格）") + "；一条分镜 1~4 格。" +
+            "【版式】格子" + (if (skew) "适当斜切排布（错落有致）" else "完全正切排布（整齐网格）") + "；每条分镜的格数严格等于该条原文行数（一句一格），禁止多画或少画格子。" +
             (if (styleText.isNotBlank()) "\n【画风】$styleText" else "") +
             "\n只输出 JSON：{\"desc\":[{\"num\":编号,\"desc\":\"描述词\"}]}——禁止 markdown、禁止解释。"
         val user = (if (context.isNotEmpty())
@@ -369,7 +370,7 @@ object Prompts {
         val lines = shotText.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
         if (lines.size <= 1) return desc
         val norm = { s: String -> Regex("[「」『』【】“”‘’\"。！？!?，,、；;：:…·—～~\\s]").replace(s, "") }
-        val re = Regex("第[一二三四1-4]格[：:]")
+        val re = Regex("第[一二三四五六七八九1-9]格[：:]")
         val matches = re.findAll(desc).toList()
         if (matches.size != lines.size) return desc
         val blocks = matches.mapIndexed { i, m ->

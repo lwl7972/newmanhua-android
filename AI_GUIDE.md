@@ -394,3 +394,11 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **生图层剥离**：`autoPagePrompt` 先从 `desc` 与权威原文中提取 `~~([^~]+)~~` 内的词，形成独立【本页需画删除线的词】清单；随后用 `stripBannedMarks` 清掉提示词中所有 `~~`（含 `buildDesktopShotImagePrompt` 的防御性清理），画面文字只保留原字
 - **删除线规则改写**：`strikeRule` 不再出现 `~~` 字符，改为「仅对【本页需画删除线的词】列出的词保留原字并画一条删除线」，并明确禁止波浪线、波纹、星号、斜杠、括号、横杠等任何标记符号及其线条
 - **数据层不变**：`bubbles[].text` 与分镜展示中的 `~~` 标记保留，仅用于标出违禁词；无需重新解析，删图重生成即生效
+
+### 五十、并发进度归属、违禁词边界与 FJC 格数口径加固
+
+- **并发任务进度串台**：`TaskMonitor.report` 原先取 `active.lastOrNull()`，多任务并发时 A 的进度会记到 B 上。现引入 `ThreadContextElement`（`taskContext(taskId)`），`runTask` 用 `withContext` 把任务 id 绑定到整棵协程树并在每次线程切换时同步 `ThreadLocal`，`report` 优先取该 id；兼容非挂起的 `onProgress` 回调，所有调用点无需改动
+- **日期格式化线程安全**：`TaskMonitor` 的 `SimpleDateFormat` 改为 `ThreadLocal.withInitial`，避免进度回调（IO 线程）与界面格式化（主线程）并发访问同一实例
+- **违禁词闭合标记保护**：`Prompts.TAIL_PUNCT` 去掉半角 `~`，防止 `shotTextToBubbles` 在 `stripTrailingPunctuation` 时吞掉句尾 `~~词~~` 的闭合波浪线导致标记不闭合
+- **FJC 格数口径对齐**：`buildFjcMessages` 的 system/版式说明去掉「1~4 格」，统一为「格数严格等于该条原文行数（一句一格）」；`fixFjcDescOrder` 的格号正则由 1~4 放宽到 1~9，与 `maxPanels` 上限一致（已解析项目可用「重生成描述词」同步，无需重解析）
+- **执行耗时实时刷新**：`TaskMonitorSection` 抽出 `ElapsedSeconds` 子组件，每秒仅重组自身，网络长时间无进度回调时「已运行 N 秒」仍实时递增

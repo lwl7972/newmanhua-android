@@ -14,6 +14,7 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
+import kotlin.coroutines.CoroutineContext
 
 /** 后台任务执行记录（进程内实时订阅 + 历史落盘，冷启动仍可查看上次执行情况） */
 @Serializable
@@ -34,8 +35,31 @@ object TaskMonitor {
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
     private val persistLock = Any()
-    private val fmtTime = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-    private val fmtFull = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+    // SimpleDateFormat 非线程安全：进度回调与界面格式化可能跨线程并发，改用 ThreadLocal 隔离
+    private val fmtTime = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+    }
+    private val fmtFull = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+    }
+
+    /** 协程上下文元素：把每个任务的 id 绑定到其协程树，确保并发任务进度不串台。
+     *  用 ThreadContextElement 在每次线程切换时同步 ThreadLocal，兼容非挂起的 onProgress 回调 */
+    private val taskIdLocal = ThreadLocal<String>()
+    private class TaskIdContextElement(val id: String) : kotlinx.coroutines.ThreadContextElement<String?> {
+        override val key: CoroutineContext.Key<TaskIdContextElement> = Key
+        companion object Key : CoroutineContext.Key<TaskIdContextElement>
+        override fun updateThreadContext(context: CoroutineContext): String? {
+            val prev = taskIdLocal.get()
+            taskIdLocal.set(id)
+            return prev
+        }
+        override fun restoreThreadContext(context: CoroutineContext, oldState: String?) {
+            if (oldState == null) taskIdLocal.remove() else taskIdLocal.set(oldState)
+        }
+    }
+
+    fun taskContext(id: String): CoroutineContext = TaskIdContextElement(id)
 
     private var context: Context? = null
     private var file: File? = null
@@ -84,11 +108,11 @@ object TaskMonitor {
         return id
     }
 
-    /** 由各页 onProgress 统一调用：更新最近一个活跃任务的进度并刷新通知 */
+    /** 由各页 onProgress 统一调用：优先按当前协程绑定的 taskId 归属，无绑定时才回退到最近活跃任务 */
     fun report(text: String) {
         if (text.isBlank()) return
-        val id = synchronized(lock) { active.lastOrNull()?.id } ?: return
-        progress(id, text)
+        val id = taskIdLocal.get() ?: synchronized(lock) { active.lastOrNull()?.id }
+        if (id != null) progress(id, text)
     }
 
     fun progress(id: String, text: String) {
@@ -145,10 +169,10 @@ object TaskMonitor {
     }
 
     fun formatTime(ms: Long, full: Boolean = false): String =
-        if (ms <= 0L) "" else (if (full) fmtFull else fmtTime).format(java.util.Date(ms))
+        if (ms <= 0L) "" else (if (full) fmtFull.get() else fmtTime.get()).format(java.util.Date(ms))
 
     private fun addLog(text: String) {
-        recentLogs.add(0, "${fmtTime.format(java.util.Date())}  ${text.take(160)}")
+        recentLogs.add(0, "${fmtTime.get().format(java.util.Date())}  ${text.take(160)}")
         while (recentLogs.size > 40) recentLogs.removeAt(recentLogs.lastIndex)
     }
 
