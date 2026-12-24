@@ -294,3 +294,9 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 
 - **问题**：第三十三节 `ModelSelect` 为隐藏 `providerId:model` / `styleId:名称` 的内部 ID 前缀，采用了「所有含冒号的值一律取冒号后段」的通用规则，误把 `9:16`、`3:4`、`1:1`、`4:3`、`16:9` 画幅比例截成后半段（如 `4:3` 显示为 `3`）
 - **修复**：`shortLabel` 收紧为仅当冒号前是已知服务商 ID 或画风 ID 时才裁剪，其余业务值原样显示；顺带将弃用的 `menuAnchor()` 更新为 `menuAnchor(MenuAnchorType.PrimaryNotEditable)`
+
+### 三十五、项目页/资产页/分镜页补齐「画风」选择
+
+- **问题**：用户指出 web 在项目页、资产页、分镜页均有画风选择，而安卓端此前只在设置页与画风库提供画风切换，业务页无法直接选画风
+- **口径核对**：当前 web 参照（gitee `c497635`）`currentStyle()` 注释为「当前画风：全局唯一（对齐桌面端，无项目级绑定）」，`settings.styleId` 为唯一生效画风；`Project.styleId` 虽在 PUT /projects/:id 中可写但不参与实际生图。因此三页下拉均绑定全局 `settings.styleId`，保证与 web 生图语义一致
+- **实现**：新增可复用 `StylePickerRow`（「画风」标签 + 紧凑下拉，仅展示启用画风名，对齐 web `<option>{x.name}</option>`），分别插入「小说（项目与小说）」页项目信息卡片、「资产」页控制卡片、「分镜」页控制卡片；任一处切换即写 `settings.styleId` 并同步 `settings.style` 兜底文本（对齐 web `StylesPage.setDefault`），提示「已切换画风：X」/「已切换为跟随全局画风」，生图与描述词立即使用新画风；设置页画风下拉同步补齐 `settings.style` 联动

@@ -609,6 +609,10 @@ private fun NovelTab(
                         label = { Text("项目名称（用于导出水印与文件名）") },
                         singleLine = true, modifier = Modifier.fillMaxWidth(),
                     )
+                    StylePickerRow { sid ->
+                        onRefresh()
+                        onNotify(if (sid.isBlank()) "已切换为跟随全局画风" else "已切换画风：${Store.data.styles.find { it.id == sid }?.name ?: ""}")
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { pickTxt.launch(arrayOf("text/plain", "application/octet-stream")) }, modifier = Modifier.weight(1f)) {
                             Text("导入 txt")
@@ -1140,6 +1144,10 @@ private fun AssetsTab(
                         )
                     }
                 }
+                StylePickerRow { sid ->
+                    onRefresh()
+                    onNotify(if (sid.isBlank()) "已切换为跟随全局画风" else "已切换画风：${Store.data.styles.find { it.id == sid }?.name ?: ""}")
+                }
                 // 对齐 web 资产设定页「本模块生图模型」：选择即自动保存到 settings.assetModel
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("本模块生图模型", fontSize = 12.sp, color = AppColors.sub)
@@ -1516,6 +1524,10 @@ private fun StoryboardTab(
                                 label = { Text("$label $count", fontSize = 12.sp) },
                             )
                         }
+                }
+                StylePickerRow { sid ->
+                    onRefresh()
+                    onNotify(if (sid.isBlank()) "已切换为跟随全局画风" else "已切换画风：${Store.data.styles.find { it.id == sid }?.name ?: ""}")
                 }
                 // 对齐 web 分镜工作台「本模块生图模型」：选择即自动保存到 settings.pageModel
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2192,7 +2204,11 @@ private fun SettingsTab(
                     val curStyleKey = curStyle?.let { "${it.id}:${it.name}" } ?: "跟随全局"
                     ModelSelect("画风", curStyleKey, listOf("跟随全局") + enabledStyles.map { "${it.id}:${it.name}" }) { selected ->
                         scope.launch {
-                            Store.update { it.settings.styleId = if (selected == "跟随全局") "" else selected.substringBefore(":") }
+                            val sid = if (selected == "跟随全局") "" else selected.substringBefore(":")
+                            Store.update { d ->
+                                d.settings.styleId = sid
+                                d.settings.style = d.styles.find { it.id == sid }?.prompt ?: d.settings.style
+                            }
                             onRefresh()
                         }
                     }
@@ -2411,6 +2427,31 @@ internal fun ModelSelect(label: String, current: String, options: List<String>, 
                     },
                     onClick = { expanded = false; onSelect(opt) },
                 )
+            }
+        }
+    }
+}
+
+/** 项目/资产/分镜三页共用的「画风」选择行：对齐 web currentStyle() 的全局唯一画风语义，
+ *  任一处切换即更新 settings.styleId（并同步兜底文本 settings.style），生图/生词立即使用新画风。 */
+@Composable
+private fun StylePickerRow(onChanged: (String) -> Unit = {}) {
+    val scope = rememberCoroutineScope()
+    val enabledStyles = Store.data.styles.filter { it.enabled }
+    val cur = enabledStyles.find { it.id == Store.data.settings.styleId }
+    val curKey = cur?.let { "${it.id}:${it.name}" } ?: "跟随全局"
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("画风", fontSize = 12.sp, color = AppColors.sub)
+        Box(Modifier.weight(1f)) {
+            ModelSelect("", curKey, listOf("跟随全局") + enabledStyles.map { "${it.id}:${it.name}" }, compact = true) { selected ->
+                scope.launch {
+                    val sid = if (selected == "跟随全局") "" else selected.substringBefore(":")
+                    Store.update { d ->
+                        d.settings.styleId = sid
+                        d.settings.style = d.styles.find { it.id == sid }?.prompt ?: d.settings.style
+                    }
+                    onChanged(sid)
+                }
             }
         }
     }
