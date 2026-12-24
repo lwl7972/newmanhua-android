@@ -1,5 +1,6 @@
 package com.newmanhua.app.model
 
+import com.newmanhua.app.data.ImageRepo
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -181,14 +182,13 @@ data class StoreData(
     fun activeProject(): Project? =
         projects.find { it.id == activeProjectId } ?: projects.firstOrNull()
 
-    /** 收集当前全库所有图片引用（资产图/参考图/页图/格图/画风参考图，含增强前原图） */
+    /** 收集当前全库所有图片引用（资产图/参考图/页图/格图/画风参考图，含所有增强代原图） */
     fun collectRefs(): Set<String> {
         val out = mutableSetOf<String>()
         fun add(ref: String?) {
             if (ref == null) return
             out += ref
-            val i = ref.lastIndexOf("_hd.")
-            if (i >= 0) out += ref.substring(0, i) + ref.substring(i + 3)
+            ImageRepo.originalOf(ref)?.let { out += it }
         }
         for (s in styles) add(s.refImage)
         for (p in projects) {
@@ -201,7 +201,7 @@ data class StoreData(
                 for (pn in pg.panels) add(pn.image)
             }
         }
-        return out
+        return ImageRepo.withOriginals(out)
     }
 }
 

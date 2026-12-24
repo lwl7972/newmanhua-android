@@ -300,3 +300,9 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **问题**：用户指出 web 在项目页、资产页、分镜页均有画风选择，而安卓端此前只在设置页与画风库提供画风切换，业务页无法直接选画风
 - **口径核对**：当前 web 参照（gitee `c497635`）`currentStyle()` 注释为「当前画风：全局唯一（对齐桌面端，无项目级绑定）」，`settings.styleId` 为唯一生效画风；`Project.styleId` 虽在 PUT /projects/:id 中可写但不参与实际生图。因此三页下拉均绑定全局 `settings.styleId`，保证与 web 生图语义一致
 - **实现**：新增可复用 `StylePickerRow`（「画风」标签 + 紧凑下拉，仅展示启用画风名，对齐 web `<option>{x.name}</option>`），分别插入「小说（项目与小说）」页项目信息卡片、「资产」页控制卡片、「分镜」页控制卡片；任一处切换即写 `settings.styleId` 并同步 `settings.style` 兜底文本（对齐 web `StylesPage.setDefault`），提示「已切换画风：X」/「已切换为跟随全局画风」，生图与描述词立即使用新画风；设置页画风下拉同步补齐 `settings.style` 联动
+
+### 三十六、清空解析彻底清图与导出按页码递增时间
+
+- **清空解析把图片一起清空**：`Store.clearProjectData()` 原先仅精准删除 `p.data` 中引用的图，且 `add()` 只展开一层 `_hd` 增强原图，二次增强（`_hd_hd`）与历史残留孤儿图会漏删；现改为先置 `p.data = null`、用 `ImageRepo.withOriginals()` 循环展开所有增强代原图精准删除，再执行 `ImageRepo.gc(d.collectRefs())` 清理该项目残留孤儿图（其他项目与画风参考图不受影响）；`ImageRepo.withOriginals` 与 `StoreData.collectRefs` 同步升级为循环展开；`NovelTab` 确认清空后额外清 Coil 内存/磁盘缓存，提示语改为「已清空项目解析数据及全部生成图（含增强图与参考图）」
+- **导出按页码递增创建时间与更新时间**：`AlbumExporter.exportToFolder` 以「导出时刻 - 导出页数 × 1 秒」为基准，逐页按 `(页码 - 首页码) × 1 秒` 递增设置时间戳；写入文件后通过 `ContentResolver.update` 更新 `DocumentsContract.Document.COLUMN_LAST_MODIFIED`（更新时间），并对外部存储公共目录 best-effort 同步 `MediaStore` 的 `DATE_ADDED`/`DATE_MODIFIED`（创建时间），确保文件管理器/相册按时间排序即按页码顺序；自定义 DocumentsProvider 不支持改时间时忽略失败、不影响导出
+- **顺带修复同名覆盖**：导出文件名固定按页码「项目名 001.png」递增，自定义水印名仅作为水印文字，不再导致多页互相覆盖；导出对话框说明与水印名称占位文案同步更新

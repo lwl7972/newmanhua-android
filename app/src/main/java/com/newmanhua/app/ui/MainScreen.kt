@@ -977,7 +977,9 @@ private fun NovelTab(
                     scope.launch {
                         try {
                             Store.clearProjectData()
-                            onRefresh(); onNotify("已清空项目解析数据（对齐 web /project/clear）")
+                            coil.ImageLoader(context).memoryCache?.clear()
+                            coil.ImageLoader(context).diskCache?.clear()
+                            onRefresh(); onNotify("已清空项目解析数据及全部生成图（含增强图与参考图）")
                         } catch (e: Exception) { onNotify("清空失败：${e.message?.take(100)}") }
                     }
                 }) { Text("确定清空", color = MaterialTheme.colorScheme.error) }
@@ -1760,7 +1762,7 @@ private fun StoryboardTab(
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text("导出到指定文件夹（按项目名）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    Text("所选文件夹下自动创建「$projName」子文件夹；全部图片加水印后以 PNG 保存，文件名默认「$projName 001」。",
+                    Text("所选文件夹下自动创建「$projName」子文件夹；全部图片加水印后以 PNG 保存，文件名与创建/更新时间均按页码递增（「$projName 001」最早），便于按时间排序浏览。",
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(if (dirLabel.isEmpty()) "未选择导出文件夹" else "目标：$dirLabel",
@@ -1793,7 +1795,7 @@ private fun StoryboardTab(
                     }
                     OutlinedTextField(
                         value = wmNameLocal, onValueChange = { wmNameLocal = it },
-                        label = { Text("水印名称") }, placeholder = { Text("留空显示「$projName 001」") },
+                        label = { Text("水印名称") }, placeholder = { Text("留空显示「$projName 001」（仅水印文字，文件名仍按页码递增）") },
                         singleLine = true, modifier = Modifier.fillMaxWidth(),
                     )
                     // 对齐 web 设置水印字号下拉档位：[10, 12, 14, 16, 18, 20, 24, 28, 36]

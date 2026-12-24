@@ -82,13 +82,17 @@ object ImageRepo {
 
     fun isEnhanced(ref: String?): Boolean = originalOf(ref) != null
 
-    /** 展开引用集合：把增强版的原图一并纳入，避免 GC 删除增强前对比图 */
+    /** 展开引用集合：循环展开所有增强版（含二次/多次 _hd 增强）的每一代原图，
+     *  避免清空解析/删页/GC 时漏删原图或增强前对比图 */
     fun withOriginals(refs: Iterable<String?>): Set<String> {
         val out = mutableSetOf<String>()
         for (r in refs) {
             if (r == null) continue
-            out += r
-            originalOf(r)?.let { out += it }
+            var cur: String? = r
+            while (cur != null) {
+                if (!out.add(cur)) break
+                cur = originalOf(cur)
+            }
         }
         return out
     }

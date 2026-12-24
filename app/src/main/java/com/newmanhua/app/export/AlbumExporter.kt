@@ -1,5 +1,7 @@
 package com.newmanhua.app.export
 
+import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -10,18 +12,24 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import com.newmanhua.app.data.ImageRepo
 import com.newmanhua.app.model.Page
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /** 导出到指定文件夹（SAF 目录选择）：在所选目录下按「项目名」建子文件夹，所有图片加水印后
- *  以 PNG 落盘，文件名默认「项目名 001」；支持自定义名称/位置/字号/不透明度/导出范围，
+ *  以 PNG 落盘，文件名按页码递增「项目名 001」；支持自定义水印名称/位置/字号/不透明度/导出范围，
+ *  并按页码递增设置文件的创建时间与更新时间，确保按时间排序即按页码顺序。
  *  对齐 web「设置水印」导出（jianying.ts exportImagesZip：PNG 输出）。 */
 object AlbumExporter {
 
     private const val WM_BG_RGB = "0A0E1C"
+    /** 相邻页码的时间戳间隔（毫秒）：1 秒可兼容秒级精度的文件系统与 DocumentsProvider */
+    private const val TIME_STEP_MS = 1000L
 
     /** 导出水印选项（对齐 web WatermarkOptions） */
     data class WmOptions(
@@ -116,8 +124,8 @@ object AlbumExporter {
         ) ?: throw IllegalStateException("无法创建导出文件夹「$dirName」")
     }
 
-    /** 在子文件夹内覆盖写入文件：同名先删再建，避免系统追加 " (1)" 后缀 */
-    private fun writeDocument(context: Context, treeUri: Uri, dirUri: Uri, fileName: String, bytes: ByteArray, mime: String) {
+    /** 在子文件夹内覆盖写入文件：同名先删再建，避免系统追加 " (1)" 后缀；返回新文件 uri */
+    private fun writeDocument(context: Context, treeUri: Uri, dirUri: Uri, fileName: String, bytes: ByteArray, mime: String): Uri {
         val existing = listChildren(context, dirUri).firstOrNull { it.name == fileName }
         if (existing != null) {
             try {
@@ -132,6 +140,43 @@ object AlbumExporter {
         } catch (e: Exception) {
             runCatching { DocumentsContract.deleteDocument(context.contentResolver, created) }
             throw e
+        }
+        return created
+    }
+
+    /** 按页码递增设置导出文件时间：SAF 标准列 COLUMN_LAST_MODIFIED 更新「更新时间」；
+     *  对外部存储公共目录 best-effort 同步 MediaStore 的 DATE_ADDED/DATE_MODIFIED，使「创建时间」也按页码递增。
+     *  部分自定义 DocumentsProvider 不支持改时间，失败时忽略，不影响导出结果。 */
+    private fun setPageTimes(context: Context, treeUri: Uri, docUri: Uri, millis: Long) {
+        runCatching {
+            context.contentResolver.update(
+                docUri,
+                ContentValues(1).apply { put(DocumentsContract.Document.COLUMN_LAST_MODIFIED, millis) },
+                null, null,
+            )
+        }
+        if (treeUri.authority != "com.android.externalstorage.documents") return
+        val docId = runCatching { DocumentsContract.getDocumentId(docUri) }.getOrNull() ?: return
+        if (!docId.startsWith("primary:")) return
+        val rel = docId.substringAfter(':', "")
+        if (rel.isBlank()) return
+        val path = Environment.getExternalStorageDirectory().absolutePath + File.separator + rel
+        val collection = MediaStore.Files.getContentUri("external")
+        val cr = context.contentResolver
+        runCatching {
+            cr.query(
+                collection, arrayOf(MediaStore.MediaColumns._ID),
+                "${MediaStore.MediaColumns.DATA}=?", arrayOf(path), null,
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val mediaUri = ContentUris.withAppendedId(collection, c.getLong(0))
+                    val sec = millis / 1000
+                    cr.update(mediaUri, ContentValues(2).apply {
+                        put(MediaStore.MediaColumns.DATE_ADDED, sec)
+                        put(MediaStore.MediaColumns.DATE_MODIFIED, sec)
+                    }, null, null)
+                }
+            }
         }
     }
 
@@ -150,10 +195,15 @@ object AlbumExporter {
             .sortedBy { (no, _) -> no }
         if (entries.isEmpty()) throw IllegalStateException("导出范围内还没有已生成的分镜图可导出")
         val dirUri = ensureSubDir(context, treeUri, projectName)
+        val firstNo = entries.first().first
+        val lastNo = entries.last().first
+        // 基准时间往前推：使最后一页约等于导出时刻，全部文件的创建/更新时间均为过去时间且严格按页码递增
+        val baseTime = System.currentTimeMillis() - (lastNo - firstNo + 1) * TIME_STEP_MS
         var done = 0
         for ((no, page) in entries) {
             val raw = ImageRepo.readBytes(page.image) ?: throw IllegalStateException("第 $no 页图片文件缺失")
-            val wmText = o.name.trim().ifEmpty { "$projectName ${String.format("%03d", no)}" }
+            val defaultName = "$projectName ${String.format("%03d", no)}"
+            val wmText = o.name.trim().ifEmpty { defaultName }
             val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size)
                 ?: throw IllegalStateException("第 $no 页图片解码失败")
             val out = try {
@@ -167,7 +217,9 @@ object AlbumExporter {
                     if (target !== bmp) target.recycle()
                 }
             } finally { bmp.recycle() }
-            writeDocument(context, treeUri, dirUri, "$wmText.png", out, "image/png")
+            // 文件名始终按页码递增，自定义水印名只影响水印文字，避免多页互相覆盖
+            val created = writeDocument(context, treeUri, dirUri, "$defaultName.png", out, "image/png")
+            setPageTimes(context, treeUri, created, baseTime + (no - firstNo) * TIME_STEP_MS)
             done++
             onProgress(done, entries.size)
         }

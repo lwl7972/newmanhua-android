@@ -302,26 +302,25 @@ object Store {
         return cleared
     }
 
-    /** 清空当前项目分镜数据并释放所有图片（对齐 web /project/clear：只释放当前项目的图，不动其他项目） */
+    /** 清空当前项目解析数据并彻底释放所有图片（资产图/参考图/页图/格图/增强图及原图），
+     *  同时 GC 该项目残留的孤儿图片；其他项目与画风参考图不受影响（对齐 web /project/clear） */
     suspend fun clearProjectData() = update { d ->
         val p = d.activeProject() ?: return@update
         val victims = mutableSetOf<String>()
-        fun add(ref: String?) {
-            if (ref.isNullOrBlank()) return
-            victims += ref
-            val i = ref.lastIndexOf("_hd.")
-            if (i >= 0) victims += ref.substring(0, i) + ref.substring(i + 3)
-        }
         p.data?.let { dd ->
-            for (a in dd.characters + dd.scenes + dd.props) { add(a.image); add(a.refImage) }
+            for (a in dd.characters + dd.scenes + dd.props) {
+                a.image?.let { victims += it }; a.refImage?.let { victims += it }
+            }
             for (pg in dd.pages) {
-                add(pg.image)
-                for (pn in pg.panels) add(pn.image)
+                pg.image?.let { victims += it }
+                for (pn in pg.panels) pn.image?.let { victims += it }
             }
         }
-        ImageRepo.deleteAll(victims)
         p.data = null
         p.updatedAt = System.currentTimeMillis()
+        ImageRepo.deleteAll(ImageRepo.withOriginals(victims))
+        // p.data 已置空，全库引用集合不再包含当前项目图；GC 顺带清掉此前生成/解析残留的孤儿图
+        ImageRepo.gc(d.collectRefs())
     }
 
     /** 统一 GC：删除不再被任何项目引用的图片 */
