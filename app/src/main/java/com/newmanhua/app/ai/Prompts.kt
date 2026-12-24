@@ -485,6 +485,72 @@ object Prompts {
             .replace("{图片大小}", desktopSizeNote(ratio))
     }
 
+    /** 一句一格：把原文行按句末标点拆为独立行；引号/心声内多句时每句补齐引号，
+     *  保证逐字不丢、每句独立成格；未闭合引号保持原样交给 healLines 跨行合并 */
+    fun splitSentenceLines(text: String): List<String> {
+        val out = mutableListOf<String>()
+        val ends = setOf('。', '！', '？', '!', '?', '；', ';')
+        val pairs = mapOf('「' to '」', '『' to '』', '【' to '】')
+        for (raw in text.split("\n").map { it.trim() }.filter { it.isNotEmpty() }) {
+            var i = 0
+            val buf = StringBuilder()
+            fun flushPlain() {
+                val s = buf.toString().trim()
+                if (s.isNotEmpty()) out.add(s)
+                buf.clear()
+            }
+            while (i < raw.length) {
+                val c = raw[i]
+                if (c in pairs) {
+                    val close = pairs[c]!!
+                    var j = i + 1
+                    var depth = 1
+                    while (j < raw.length && depth > 0) {
+                        if (raw[j] == c) depth++
+                        else if (raw[j] == close) depth--
+                        if (depth > 0) j++
+                    }
+                    if (depth > 0) {
+                        // 引号跨行未闭合，整段原样保留，不拆句
+                        buf.append(raw.substring(i))
+                        break
+                    }
+                    flushPlain()
+                    val parts = splitPlainSentences(raw.substring(i + 1, j), ends)
+                    for (p in parts) out.add("$c$p$close")
+                    i = j + 1
+                    continue
+                }
+                buf.append(c)
+                if (c in ends) {
+                    while (i + 1 < raw.length && raw[i + 1] in ends) { buf.append(raw[i + 1]); i++ }
+                    flushPlain()
+                }
+                i++
+            }
+            flushPlain()
+        }
+        return out
+    }
+
+    private fun splitPlainSentences(s: String, ends: Set<Char>): List<String> {
+        val res = mutableListOf<String>()
+        var start = 0
+        var i = 0
+        while (i < s.length) {
+            if (s[i] in ends) {
+                while (i + 1 < s.length && s[i + 1] in ends) i++
+                val part = s.substring(start, i + 1).trim()
+                if (part.isNotEmpty()) res.add(part)
+                start = i + 1
+            }
+            i++
+        }
+        val tail = s.substring(start).trim()
+        if (tail.isNotEmpty()) res.add(tail)
+        return res
+    }
+
     fun shotTextToBubbles(text: String, roleNames: List<String>, bannedWords: List<String>): List<Bubble> {
         val posCycle = listOf("left-top", "right-top", "left-bottom", "right-bottom")
         val out = mutableListOf<Bubble>()

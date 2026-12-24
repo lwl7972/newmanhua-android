@@ -186,6 +186,12 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
             healed++
         }
     }
+    // 一句一格（APK 口径）：在引号闭合后按句末标点拆行，引号/心声内多句时每句补齐引号，
+    // 使每行恰好一句、一格一气泡；每页格数仍受 settings.maxPanels 上限约束
+    for (i in shotLines.indices) {
+        val expanded = shotLines[i].flatMap { Prompts.splitSentenceLines(it) }
+        if (expanded.isNotEmpty()) shotLines[i] = expanded.toMutableList()
+    }
     fun rechunk(lines: List<String>): List<List<String>> {
         if (lines.size <= maxShotLines) return listOf(lines)
         val parts = mutableListOf<List<String>>()
