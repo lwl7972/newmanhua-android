@@ -41,6 +41,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.newmanhua.app.App
 import com.newmanhua.app.BuildConfig
 import com.newmanhua.app.ai.analyzeNovel
 import com.newmanhua.app.ai.Enhancer
@@ -58,6 +59,7 @@ import com.newmanhua.app.export.AlbumExporter
 import com.newmanhua.app.model.*
 import com.newmanhua.app.update.Updater
 import com.newmanhua.app.worker.GenerationService
+import com.newmanhua.app.worker.TaskMonitor
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlin.math.max
@@ -87,22 +89,34 @@ private fun bannedAnnotated(text: String): AnnotatedString = buildAnnotatedStrin
     append(text.substring(pos))
 }
 
-/** 高频进度文本只在自身作用域重组，避免解析/生图每页回调时重组整棵 Tab 树 */
+/** 后台任务进度条：只订阅全局 TaskMonitor，高频进度回调不重组整棵 Tab 树；点击查看执行状态 */
 @Composable
-private fun TaskProgress(activeTasks: Int, progress: String) {
-    if (activeTasks > 0) {
-        LinearProgressIndicator(
-            Modifier.fillMaxWidth(),
-            color = AppColors.accent,
-            trackColor = AppColors.chip,
-        )
-        Text(
-            progress.ifEmpty { "处理中…" },
-            fontSize = 11.sp,
-            color = AppColors.accentLight,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            maxLines = 2, overflow = TextOverflow.Ellipsis,
-        )
+private fun TaskProgress(activeTasks: Int, onOpen: () -> Unit) {
+    val runningTasks = TaskMonitor.active.size
+    val text = TaskMonitor.active.lastOrNull()?.progress.orEmpty()
+    var counts by remember { mutableStateOf(GenQueue.queued to GenQueue.running) }
+    LaunchedEffect(runningTasks) {
+        while (runningTasks > 0) {
+            counts = GenQueue.queued to GenQueue.running
+            kotlinx.coroutines.delay(500)
+        }
+    }
+    if (activeTasks > 0 || runningTasks > 0) {
+        Column(Modifier.clickable(onClick = onOpen)) {
+            LinearProgressIndicator(
+                Modifier.fillMaxWidth(),
+                color = AppColors.accent,
+                trackColor = AppColors.chip,
+            )
+            Text(
+                "${text.ifBlank { "后台任务执行中…" }} · 等待 ${counts.first} / 执行 ${counts.second}" +
+                    "（点击查看执行状态）",
+                fontSize = 11.sp,
+                color = AppColors.accentLight,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -119,13 +133,12 @@ private fun ToastExpire(text: String, onExpire: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainScreen() {
+fun MainScreen(openTasksSignal: Int = 0) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var tick by remember { mutableIntStateOf(0) }
     var tab by remember { mutableIntStateOf(0) }
     var activeTasks by remember { mutableIntStateOf(0) }
-    var progress by remember { mutableStateOf("") }
     var toast by remember { mutableStateOf("") }
     val logs = remember { mutableStateListOf<LogRow>() }
     val batchTracker = remember { BatchTracker() }
@@ -156,21 +169,28 @@ fun MainScreen() {
 
     LaunchedEffect(Unit) { checkUpdate(silent = true) }
 
+    LaunchedEffect(openTasksSignal) { if (openTasksSignal > 0) showLog = true }
+
     // 允许同时提交多个任务（单页/单资产生图、批量生图、解析等），由 GenQueue 按 taskConcurrent 统一限流；
-    // 前台服务用引用计数保活，最后一个任务结束才停服
+    // 跑在应用级作用域 + 前台服务引用计数保活，切后台/锁屏/界面重建均不中断，进度汇入 TaskMonitor
     val runTask: (String, suspend (String) -> Unit) -> Unit = { name, block ->
-        scope.launch {
+        App.taskScope.launch {
+            val taskId = TaskMonitor.start(name)
             activeTasks++
             GenerationService.acquire(context, name)
+            var ok = true
+            var endMsg = ""
             try {
                 block(name)
             } catch (e: Exception) {
+                ok = false
                 val msg = e.message.orEmpty()
-                notify(if (msg.startsWith("已取消")) msg else "失败：${msg.take(160)}")
+                endMsg = if (msg.startsWith("已取消")) msg else "失败：${msg.take(160)}"
+                notify(endMsg)
             } finally {
+                TaskMonitor.finish(taskId, ok, endMsg)
                 GenerationService.release(context)
                 activeTasks--
-                if (activeTasks == 0) progress = ""
                 refresh()
             }
         }
@@ -211,7 +231,7 @@ fun MainScreen() {
                         onClick = { showLog = true },
                         colors = ButtonDefaults.textButtonColors(contentColor = AppColors.sub),
                         contentPadding = PaddingValues(horizontal = 8.dp),
-                    ) { Text("执行日志", fontSize = 12.sp) }
+                    ) { Text("执行状态", fontSize = 12.sp) }
                 },
             )
         },
@@ -249,14 +269,14 @@ fun MainScreen() {
                     )
                 }
             }
-            TaskProgress(activeTasks, progress)
+            TaskProgress(activeTasks) { showLog = true }
             @Suppress("UNUSED_VARIABLE") val t = tick
             when (tab) {
                 0 -> NovelTab(
                     context = context,
                     onRefresh = { refresh() },
                     onNotify = { notify(it) },
-                    onProgress = { progress = it },
+                    onProgress = { TaskMonitor.report(it) },
                     runTask = runTask,
                 )
                 1 -> AssetsTab(
@@ -264,7 +284,7 @@ fun MainScreen() {
                     batchTracker = batchTracker,
                     onRefresh = { refresh() },
                     onNotify = { notify(it) },
-                    onProgress = { progress = it },
+                    onProgress = { TaskMonitor.report(it) },
                     runTask = runTask,
                 )
                 2 -> StoryboardTab(
@@ -273,14 +293,14 @@ fun MainScreen() {
                     batchTracker = batchTracker,
                     onRefresh = { refresh() },
                     onNotify = { notify(it) },
-                    onProgress = { progress = it },
+                    onProgress = { TaskMonitor.report(it) },
                     runTask = runTask,
                     askConfirm = { title, action -> confirm = title to action },
                 )
                 3 -> StylesTab(
                     onRefresh = { refresh() },
                     onNotify = { notify(it) },
-                    onProgress = { progress = it },
+                    onProgress = { TaskMonitor.report(it) },
                     runTask = runTask,
                 )
                 4 -> BannedWordsTab(
@@ -290,7 +310,7 @@ fun MainScreen() {
                 5 -> ModelsTab(
                     onRefresh = { refresh() },
                     onNotify = { notify(it) },
-                    onProgress = { progress = it },
+                    onProgress = { TaskMonitor.report(it) },
                     runTask = runTask,
                 )
                 6 -> SettingsTab(
@@ -329,7 +349,12 @@ fun MainScreen() {
     }
 
     if (showLog) {
-        BatchRunDialog(tracker = batchTracker, logs = logs, onClose = { showLog = false })
+        ExecutionDialog(
+            tracker = batchTracker,
+            logs = logs,
+            onNotify = { notify(it) },
+            onClose = { showLog = false },
+        )
     }
     confirm?.let { (title, action) ->
         AlertDialog(
@@ -424,34 +449,132 @@ private fun BatchEntrySection(e: BatchEntryState, fmt: java.text.SimpleDateForma
     }
 }
 
-/** 批量执行日志弹窗（对齐 web BatchLogModal）：分「批量生图」「批量超清增强」两类，附最近执行日志 */
+/** 后台任务执行状态面板：正在执行的任务、队列控制、实时进度与历史记录（含重启后中断标记） */
+@Composable
+private fun TaskMonitorSection(onNotify: (String) -> Unit) {
+    val active = TaskMonitor.active
+    val history = TaskMonitor.history
+    val recent = TaskMonitor.recentLogs
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("后台任务切到桌面或锁屏后继续执行，通知栏可实时查看进度",
+            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        HorizontalDivider()
+        QueueControlBar(onRefresh = { onNotify("队列状态已自动刷新") }, onNotify = onNotify)
+        HorizontalDivider()
+        Text("执行中（${active.size}）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        if (active.isEmpty()) {
+            Text("当前无后台任务", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            for (r in active) {
+                Column(Modifier.fillMaxWidth().background(AppColors.chip, RoundedCornerShape(8.dp))
+                    .padding(8.dp)) {
+                    Text(
+                        "${r.name}  ·  已运行 ${(System.currentTimeMillis() - r.startedAt) / 1000} 秒",
+                        fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                    )
+                    Text(r.progress.ifBlank { "处理中…" }, fontSize = 11.sp, color = AppColors.accentLight,
+                        maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        if (recent.isNotEmpty()) {
+            Spacer(Modifier.height(2.dp))
+            Text("最近进度", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Column(Modifier.fillMaxWidth().background(AppColors.chip, RoundedCornerShape(8.dp))
+                .padding(8.dp)) {
+                for (line in recent.take(20)) {
+                    Text(line, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        HorizontalDivider()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("历史记录（${history.size}）", fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                modifier = Modifier.weight(1f))
+            TextButton(onClick = { TaskMonitor.clearHistory(); onNotify("已清空任务历史") },
+                contentPadding = PaddingValues(horizontal = 6.dp)) { Text("清空", fontSize = 11.sp) }
+        }
+        if (history.isEmpty()) {
+            Text("暂无历史记录", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            for (r in history.take(40)) {
+                val tag = when (r.status) {
+                    "done" -> "完成"
+                    "failed" -> "失败"
+                    "cancelled" -> "已取消"
+                    "interrupted" -> "中断"
+                    else -> r.status
+                }
+                val color = when (r.status) {
+                    "done" -> MaterialTheme.colorScheme.primary
+                    "failed" -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Column(Modifier.padding(vertical = 2.dp)) {
+                    Text(
+                        "${TaskMonitor.formatTime(r.endedAt, full = true)}  [$tag]  ${r.name}",
+                        fontSize = 11.sp, fontWeight = FontWeight.Medium, color = color,
+                    )
+                    Text(r.progress, fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+/** 批量执行日志（对齐 web BatchLogModal）：分「批量生图」「批量超清增强」两类，附最近执行日志 */
+@Composable
+private fun BatchLogSection(tracker: BatchTracker, logs: List<LogRow>) {
+    val fmt = remember { java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()) }
+    Column {
+        Text("批量生图", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        BatchEntrySection(tracker.gen, fmt)
+        Spacer(Modifier.height(10.dp))
+        Text("批量超清增强", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        BatchEntrySection(tracker.enhance, fmt)
+        if (logs.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text("最近一次执行日志", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            for (r in logs.take(60)) {
+                Column(Modifier.padding(vertical = 3.dp)) {
+                    Text(
+                        "${java.text.SimpleDateFormat("HH:mm:ss").format(java.util.Date(r.time))}  ${r.target}",
+                        fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                    )
+                    Text(r.message, fontSize = 10.sp,
+                        color = if (r.ok) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+    }
+}
+
+/** 执行状态弹窗：后台任务 + 批量日志 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BatchRunDialog(tracker: BatchTracker, logs: List<LogRow>, onClose: () -> Unit) {
-    val fmt = remember { java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()) }
+private fun ExecutionDialog(
+    tracker: BatchTracker, logs: List<LogRow>, onNotify: (String) -> Unit, onClose: () -> Unit,
+) {
+    var section by remember { mutableIntStateOf(0) }
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("批量执行日志（最近一次）") },
+        title = { Text("任务执行状态") },
         text = {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                Text("批量生图", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                BatchEntrySection(tracker.gen, fmt)
-                Spacer(Modifier.height(10.dp))
-                Text("批量超清增强", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                BatchEntrySection(tracker.enhance, fmt)
-                if (logs.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
-                    Text("最近一次执行日志", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    for (r in logs.take(60)) {
-                        Column(Modifier.padding(vertical = 3.dp)) {
-                            Text(
-                                "${java.text.SimpleDateFormat("HH:mm:ss").format(java.util.Date(r.time))}  ${r.target}",
-                                fontSize = 11.sp, fontWeight = FontWeight.Medium,
-                            )
-                            Text(r.message, fontSize = 10.sp,
-                                color = if (r.ok) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
-                        }
-                    }
+            Column(Modifier.fillMaxWidth()) {
+                TabRow(selectedTabIndex = section, containerColor = AppColors.bar,
+                    contentColor = AppColors.text) {
+                    Tab(selected = section == 0, onClick = { section = 0 },
+                        text = { Text("后台任务", fontSize = 12.sp) })
+                    Tab(selected = section == 1, onClick = { section = 1 },
+                        text = { Text("批量日志", fontSize = 12.sp) })
+                }
+                Column(Modifier.fillMaxWidth().heightIn(max = 440.dp)
+                    .verticalScroll(rememberScrollState()).padding(top = 10.dp)) {
+                    if (section == 0) TaskMonitorSection(onNotify)
+                    else BatchLogSection(tracker, logs)
                 }
             }
         },

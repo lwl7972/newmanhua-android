@@ -367,3 +367,10 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **纯白紧凑气泡**：接入 Web `buildPagePrompt` / `BUBBLE_SAFE_ZONE_RULE` 的气泡规则——对白/感叹/心声/旁白一律纯白底 + 清晰黑描边（无米黄、无花纹花边、无大号标题牌/横幅），旁白为纯白底圆角矩形字幕框；气泡宽度 ≤ 画面宽度 40%、刚好包住文字并留适度内边距、每行 ≤10 字、整体落在 8%~92% 安全区且不遮挡人脸；生图阶段将 FJC 的「带花纹边框的方框」替换为纯白简洁字幕框
 - **顺带清理**：`Parser.generatePageImage` 重生成前删除旧页图改用 `ImageRepo.withOriginals` 展开增强代，避免历史增强原图残留
 - **口径说明**：Web 参照 `c497635` 主链路仍使用旧 `DESKTOP_SHOT_IMAGE_PROMPT`，本轮 APK 主动接入 Web `prompts.ts` 里的成熟规则以修正生成效果，模板文件 `shot.txt` 本体仍与 Web 逐字一致
+
+### 四十六、后台持续运行与实时执行状态
+
+- **应用级任务宿主**：`App.taskScope`（`SupervisorJob + Dispatchers.Main.immediate`）替代 Compose `rememberCoroutineScope` 承载 `runTask`，切后台/锁屏/界面重建不取消任务；`GenerationService` 仍以引用计数前台服务保活，最后一个任务结束才停服
+- **实时通知**：新增 `TaskMonitor` 全局状态中心统一接收各页 `onProgress`（`TaskMonitor.report`），400ms 限频调用 `GenerationService.update` 刷新前台通知内容（任务名 + 最新进度 + 最近 5 条明细，锁屏可见），通知提供「暂停/恢复队列」「取消排队」动作与「点击打开执行状态」PendingIntent；队列动作经 `onStartCommand` 改 `GenQueue` 后即时回写通知
+- **应用内执行状态**：顶部「执行状态」按钮与进度条点击打开 `ExecutionDialog`（后台任务 / 批量日志两个分区），展示正在执行任务、耗时、实时进度、最近进度、队列控制与历史记录；历史记录落盘 `files/task_monitor.json`（最多 80 条，原子替换写盘），进程重启时把残留 `running` 标记为「中断」，冷启动仍可查看上次执行情况
+- **重组隔离**：移除 MainScreen 的 `progress` state，高频进度只订阅 `TaskMonitor` 的 `TaskProgress` 子组件，不再触发整棵 Tab 树重组

@@ -9,13 +9,23 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.newmanhua.app.ai.Prompts
 import com.newmanhua.app.data.Store
+import com.newmanhua.app.worker.TaskMonitor
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import java.io.File
 
 class App : Application() {
+    companion object {
+        /** 应用级任务作用域：与 Activity 生命周期解耦，切后台/锁屏/界面重建时生成任务持续运行 */
+        val taskScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    }
+
     override fun onCreate() {
         super.onCreate()
         Store.init(this)
         Prompts.init(this)
+        TaskMonitor.init(this)
         // 限制 Coil 内存/磁盘缓存上限，避免长篇分镜列表（100+ 页高清图）滚动时 OOM
         Coil.setImageLoader(
             ImageLoader.Builder(this)
