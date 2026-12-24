@@ -469,7 +469,7 @@ suspend fun generatePageImage(
     Store.update { st ->
         val pg = st.project(projectId)?.data?.pages?.find { it.id == pageId }
         if (pg != null) {
-            pg.image?.let { ImageRepo.delete(it) }
+            pg.image?.let { ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(it))) }
             pg.image = null; pg.status = "generating"; pg.error = null
         }
     }
