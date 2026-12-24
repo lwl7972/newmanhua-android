@@ -449,3 +449,8 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **问题**：「图解析」「上传参考图/设定图」原用 `OpenDocument` / `OpenMultipleDocuments` + `image/*`，在部分手机上打开的是文件选择器而非相册，选图不便
 - **修复**：`StylesTab` 图解析改 `PickMultipleVisualMedia(6)`（相册多选，最多 6 张，对齐 web 上限）、画风参考图上传改 `PickVisualMedia()`（相册单选）；`MainScreen` 资产「传参考图 / 传设定图」同步改 `PickVisualMedia()`。Photo Picker 在 Android 13+ 无需存储权限，低版本自动回退到系统图库
 - **口径不变**：导入小说 txt、导入/导出配置 json、选择导出文件夹仍用 `OpenDocument` / `OpenDocumentTree` 文件选择器；图解析后的格式校验（`isSupportedImage`）与 6 张上限兜底保留
+
+### 五十八、选图强制拉起系统图片相册（ACTION_PICK）
+
+- **问题**：`PickVisualMedia` / `PickMultipleVisualMedia` 在部分机型（尤其国产 ROM 或 Google Play 系统模块缺失时）会回退到 `ACTION_GET_CONTENT`，打开的是文件管理器或「最近文件」，不是图片相册
+- **修复**：新增 `ui/AlbumPicker.kt` 的 `albumPickIntent(context, multiple)`，显式使用 `Intent(ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)` + `type="image/*"` + `EXTRA_ALLOW_MULTIPLE`，直达系统图片库；仅当机型未注册 ACTION_PICK 图片库时才回退 GET_CONTENT。图解析（多选）、画风参考图与资产参考图/设定图（单选）统一接入

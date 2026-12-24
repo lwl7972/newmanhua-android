@@ -4,7 +4,6 @@ import android.content.Context
 import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -1263,8 +1262,8 @@ private fun AssetsTab(
     // 批量生成资产图：已有设定图与生成中的资产自动跳过，只补生成未出图的资产（单卡片「重生成」仍可覆盖重做）
     val eligible = assets.filter { it.status != "generating" && it.image.isNullOrBlank() && assetGuard(it) == null }
 
-    val imageOnlyRequest = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val uri = result.pickedUris().firstOrNull()
         val target = pendingUpload ?: return@rememberLauncherForActivityResult
         pendingUpload = null
         if (uri == null) return@rememberLauncherForActivityResult
@@ -1440,11 +1439,11 @@ private fun AssetsTab(
                             }) { Text("重提取") }
                             TextButton(onClick = {
                                 pendingUpload = a.id to "ref"
-                                pickImage.launch(imageOnlyRequest)
+                                pickImage.launch(albumPickIntent(context, multiple = false))
                             }) { Text("传参考图") }
                             TextButton(onClick = {
                                 pendingUpload = a.id to "image"
-                                pickImage.launch(imageOnlyRequest)
+                                pickImage.launch(albumPickIntent(context, multiple = false))
                             }) { Text("传设定图") }
                         }
                         if (guard != null) Text(
