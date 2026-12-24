@@ -87,6 +87,36 @@ private fun bannedAnnotated(text: String): AnnotatedString = buildAnnotatedStrin
     append(text.substring(pos))
 }
 
+/** 高频进度文本只在自身作用域重组，避免解析/生图每页回调时重组整棵 Tab 树 */
+@Composable
+private fun TaskProgress(activeTasks: Int, progress: String) {
+    if (activeTasks > 0) {
+        LinearProgressIndicator(
+            Modifier.fillMaxWidth(),
+            color = AppColors.accent,
+            trackColor = AppColors.chip,
+        )
+        Text(
+            progress.ifEmpty { "处理中…" },
+            fontSize = 11.sp,
+            color = AppColors.accentLight,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** Toast 自动消失计时独立成子组件，不干扰主页面组合作用域 */
+@Composable
+private fun ToastExpire(text: String, onExpire: () -> Unit) {
+    LaunchedEffect(text) {
+        if (text.isNotEmpty()) {
+            kotlinx.coroutines.delay(3000)
+            onExpire()
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen() {
@@ -146,12 +176,7 @@ fun MainScreen() {
         }
     }
 
-    LaunchedEffect(toast) {
-        if (toast.isNotEmpty()) {
-            kotlinx.coroutines.delay(3000)
-            toast = ""
-        }
-    }
+    ToastExpire(toast) { toast = "" }
 
     Scaffold(
         containerColor = AppColors.bg,
@@ -224,20 +249,7 @@ fun MainScreen() {
                     )
                 }
             }
-            if (activeTasks > 0) {
-                LinearProgressIndicator(
-                    Modifier.fillMaxWidth(),
-                    color = AppColors.accent,
-                    trackColor = AppColors.chip,
-                )
-                Text(
-                    progress.ifEmpty { "处理中…" },
-                    fontSize = 11.sp,
-                    color = AppColors.accentLight,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
-                )
-            }
+            TaskProgress(activeTasks, progress)
             @Suppress("UNUSED_VARIABLE") val t = tick
             when (tab) {
                 0 -> NovelTab(
@@ -1401,20 +1413,23 @@ private fun AssetsTab(
         )
     }
     editing?.let { a ->
-        AssetEditDialog(a, onSave = { saved ->
-            scope.launch {
-                Store.update { d ->
-                    d.activeProject()?.data?.let { dd ->
-                        (dd.characters + dd.scenes + dd.props).find { it.id == saved.id }?.let { cur ->
-                            cur.name = saved.name; cur.anchor = saved.anchor
-                            cur.brief = saved.brief; cur.prompt = saved.prompt
-                            cur.refAssetIds = saved.refAssetIds
+        // 按资产 id 设 key：切换编辑对象时重置弹窗内 remember 字段，避免残留上一个资产的内容
+        key(a.id) {
+            AssetEditDialog(a, onSave = { saved ->
+                scope.launch {
+                    Store.update { d ->
+                        d.project(tabProjectId)?.data?.let { dd ->
+                            (dd.characters + dd.scenes + dd.props).find { it.id == saved.id }?.let { cur ->
+                                cur.name = saved.name; cur.anchor = saved.anchor
+                                cur.brief = saved.brief; cur.prompt = saved.prompt
+                                cur.refAssetIds = saved.refAssetIds
+                            }
                         }
                     }
+                    editing = null; onRefresh(); onNotify("资产设定已保存")
                 }
-                editing = null; onRefresh(); onNotify("资产设定已保存")
-            }
-        }, onClose = { editing = null })
+            }, onClose = { editing = null })
+        }
     }
     viewer?.let { (title, ref) -> ImageCompareDialog(title, ref, onClose = { viewer = null }) }
 }

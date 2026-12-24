@@ -13,7 +13,7 @@ import kotlin.math.min
  * 纯本地超清增强（不调用 AI）：
  * - Lanczos3 分离核放大（默认 ×2，2K → 超清档），对齐 web sharp lanczos3 画质
  * - 反遮罩锐化（USM）：平坦区域低增益不引噪，边缘高增益收敛线稿与文字笔画
- * - 增强版另存为 <原名>_hd.jpg，原图保留，供左右对比；失败不碰原文件
+ * - 增强版另存为 <原名>_hd.<原扩展名>（PNG 保留透明），原图保留，供左右对比；失败不碰原文件
  */
 object Enhancer {
     fun isEnhanced(ref: String?): Boolean = ImageRepo.isEnhanced(ref)
@@ -124,13 +124,16 @@ object Enhancer {
         val scaled = if (factor == 1) src else resampleLanczos3(src, factor)
         try {
             unsharpMask(scaled, strength = 1.35f, threshold = 2)
+            val keepPng = file.extension.equals("png", ignoreCase = true)
             val out = ByteArrayOutputStream()
-            if (!scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)) {
-                throw IllegalStateException("增强图编码失败")
-            }
+            val ok = if (keepPng) scaled.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+            else scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+            if (!ok) throw IllegalStateException("增强图编码失败")
             val dir = file.parentFile ?: throw IllegalStateException("图片目录无效")
             val name = file.nameWithoutExtension
-            val target = File(dir, "${name}_hd.jpg")
+            val ext = if (keepPng) "png" else "jpg"
+            // 与原图同扩展名，保证 ImageRepo.originalOf 能还原真实原图（含透明 PNG），对比与 GC 均不漏删
+            val target = File(dir, "${name}_hd.$ext")
             val tmp = File(dir, "${name}_hd.tmp")
             tmp.writeBytes(out.toByteArray())
             if (!tmp.renameTo(target)) {

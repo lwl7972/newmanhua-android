@@ -44,11 +44,16 @@ object Store {
         file = File(context.filesDir, "store.json")
         ioScope.launch {
             val builtin = builtinDefaults()
-            data = if (file.exists()) {
-                runCatching { AppJson.decodeFromString<StoreData>(file.readText()) }
-                    .getOrElse { builtin }
-                    .let { mergeBuiltin(it, builtin) }
-            } else builtin
+            var corrupt = false
+            var loaded: StoreData? = null
+            if (file.exists()) {
+                val text = runCatching { file.readText() }.getOrNull()
+                val parsed = text?.let { runCatching { AppJson.decodeFromString<StoreData>(it) }.getOrNull() }
+                if (parsed != null) loaded = mergeBuiltin(parsed, builtin) else corrupt = true
+            }
+            // 配置损坏时先备份原文件再回退内置配置，绝不静默覆盖用户数据；最多保留 2 份损坏备份
+            if (corrupt) backupCorruptFile()
+            data = loaded ?: builtin
             // 启动自愈（对齐 web index.ts）：队列在内存中，进程被杀后遗留的 generating 状态永远不会有任务更新，
             // 统一置为 error，避免资产/页永久卡在「生成中…」
             var stuck = 0
@@ -70,11 +75,28 @@ object Store {
                 }
             }
             if (stuck > 0) android.util.Log.i("Store", "启动清理：重置 $stuck 个遗留的 generating 状态为 error")
-            persistTextLocked(AppJson.encodeToString(StoreData.serializer(), data))
+            // 仅首次安装/损坏回退/有自愈变更时写盘，避免每次冷启动都全库序列化写盘
+            if (corrupt || stuck > 0 || !file.exists()) {
+                persistTextLocked(AppJson.encodeToString(StoreData.serializer(), data))
+            }
             version.intValue++
             // 启动时清理孤儿图片（例如上次生成中途进程被杀）
             ImageRepo.gc(data.collectRefs())
             withContext(Dispatchers.Main) { ready.value = true }
+        }
+    }
+
+    /** 备份损坏的 store.json，保留最近 2 份供用户/排查恢复 */
+    private fun backupCorruptFile() {
+        if (!file.exists()) return
+        runCatching {
+            val ts = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.getDefault())
+                .format(java.util.Date())
+            val bak = File(file.parentFile, "store.json.corrupt-$ts")
+            if (!bak.exists()) file.copyTo(bak, overwrite = false)
+            file.parentFile?.listFiles { f -> f.name.startsWith("store.json.corrupt-") }
+                ?.sortedByDescending { it.lastModified() }
+                ?.drop(2)?.forEach { runCatching { it.delete() } }
         }
     }
 
@@ -214,13 +236,16 @@ object Store {
         return text
     }
 
-    /** 持久化：内存修改在调用方线程持锁串行执行（避免与 UI 组合并发读写），整库写盘由 [schedulePersist]
-     *  合并防抖后在 IO 线程执行；结构性关键改动传 immediate=true 立即落盘。 */
-    suspend fun update(immediate: Boolean = false, block: (StoreData) -> Unit) = mutex.withLock {
-        block(data)
-        version.intValue++
-        schedulePersist(immediate)
-    }
+    /** 持久化：内存修改与图片删除/GC 全部在 IO 线程持锁串行执行，避免删项目/清空/GC 阻塞主线程；
+     *  整库写盘由 [schedulePersist] 合并防抖后执行，结构性关键改动传 immediate=true 立即落盘。 */
+    suspend fun update(immediate: Boolean = false, block: (StoreData) -> Unit) =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                block(data)
+                version.intValue++
+                schedulePersist(immediate)
+            }
+        }
 
     /** 写盘调度：350ms 防抖合并，批量解析/批量生图不再每页整库序列化写盘 */
     private fun schedulePersist(immediate: Boolean) {

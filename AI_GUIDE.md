@@ -340,3 +340,11 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **长篇解析支持中途取消**：`GenQueue.beginRunning/endRunning` 计入「执行中」与活跃批次，使队列条在解析期间显示可执行「取消排队」；`analyzeNovel` 在 S2C 每块、FJC 每批与入库前检查 `cancelRequested`，取消时抛「已取消解析」，`runTask` 对「已取消」文案友好提示
 - **更新检查 24h 节流**：`Updater.check(context, silent)` 静默检查 24 小时内不重复请求 GitHub API，失败按 6 小时后重试节流；手动检查不受限
 - **落盘与导出内存**：`Store.flushSync()` 改非阻塞触发 IO 立即写盘（不再 `runBlocking` 阻塞 onTrimMemory 所在主线程）；`AlbumExporter` 解码导出图加 `inMutable = true`，避免不可变解码后再 copy 第二份 Bitmap
+
+### 四十二、数据安全加固、主线程 IO 消除与 UI 重组优化
+
+- **store.json 损坏备份与按需写盘**：`Store.init` 反序列化失败时先备份为 `store.json.corrupt-<时间戳>`（最多保留 2 份）再回退内置配置，不再静默覆盖用户全部项目/小说正文/密钥；只有首次安装、损坏回退或自愈重置了 `generating` 状态时才写盘，避免每次冷启动全库序列化写盘
+- **防抖窗口兜底落盘**：`App` 注册 `ActivityLifecycleCallbacks`，在 `onActivityPaused`/`onActivityStopped` 触发 `Store.flushSync()`，覆盖 350ms 防抖窗口内进程被强杀导致的数据丢失（与 `onTrimMemory` 互为补充）
+- **Store.update 整体移入 IO**：内存修改、图片删除与 `ImageRepo.gc` 全目录扫描统一在 `Dispatchers.IO` 持 `mutex` 串行执行，删项目/清空解析/删页/清图/GC 不再阻塞主线程
+- **修复 PNG 增强断链**：`Enhancer.enhanceRef` 按原扩展名输出 `_hd.<ext>`，PNG 增强保留透明通道，保证 `ImageRepo.originalOf` 能还原真实原图（左右对比与删页/清图 GC 均不漏删）
+- **UI 重组与状态同步**：`TaskProgress`、`ToastExpire` 抽为独立子组件，高频进度回调只重组进度条不再重组整棵 Tab 树；`AssetEditDialog` 按 `key(a.id)` 重置弹窗字段，保存时按 `tabProjectId` 锁定项目（防切项目写错资产）

@@ -1,6 +1,8 @@
 package com.newmanhua.app
 
+import android.app.Activity
 import android.app.Application
+import android.os.Bundle
 import coil.Coil
 import coil.ImageLoader
 import coil.disk.DiskCache
@@ -26,6 +28,16 @@ class App : Application() {
                 }
                 .build(),
         )
+        // 页面退到后台/暂停时立即触发 IO 落盘，覆盖 350ms 防抖窗口内进程被强杀导致的数据丢失
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityPaused(activity: Activity) = Store.flushSync()
+            override fun onActivityStopped(activity: Activity) = Store.flushSync()
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+            override fun onActivityStarted(activity: Activity) {}
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        })
     }
 
     override fun onTrimMemory(level: Int) {
