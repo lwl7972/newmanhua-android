@@ -433,7 +433,8 @@ object Prompts {
         else baseTpl
         // FJC 在「有花纹」风格下写出「带花纹边框的方框」，生图阶段覆盖为纯白简洁字幕框，避免花纹大框
         val cleanedDesc = stripBannedMarks(desc).replace("带花纹边框的方框", "纯白底简洁圆角矩形字幕框（细黑描边、无花纹装饰）")
-        return tpl
+        // 火柴肢画风必须在提示词最前声明最高优先级，压过角色锚点、FJC 描述词与参考图中的写实手臂/五指手
+        return stickLimbOverride(styleText) + tpl
             .replace("[\$1]", styleText)
             .replace("[\$2]", refNote.ifEmpty { "（无传参图片，按描述词与画风直接绘制）" })
             .replace("[\$3]", cleanedDesc + layoutRule + cellCountRule + BUBBLE_STYLE_RULE + textRule + qualityRule + strikeRule)
@@ -660,6 +661,17 @@ object Prompts {
         return STICK_WORDS.any { s.contains(it.lowercase()) }
     }
 
+    /** 火柴肢画风通用最高优先级覆盖（资产图 / 分镜图共用）：
+     *  防止角色外貌锚点、动作描述、设定板模板与参考图把黑细线 + 黑圆球手冲成写实手臂与五指手 */
+    private fun stickLimbOverride(style: String): String {
+        if (!isStickFigureStyle(style)) return ""
+        val footRule = if (Regex("脚是.*圆点|手脚.*圆点|无鞋|禁止鞋|不画鞋|没有鞋|光脚", RegexOption.IGNORE_CASE).containsMatchIn(style))
+            "腿与脚也按画风原文：腿为等粗黑细线、脚为实心黑圆点或短黑椭圆，不画鞋子袜子。"
+        else
+            "腿与脚按角色设定与服装正常绘制，本条只锁定手臂与手的火柴肢画法。"
+        return "【最高优先级·火柴肢·覆盖下面一切角色设定、绘图描述词与参考图】当前画风为火柴肢：所有角色的手臂一律是从袖口直接长出的单根等粗纯黑细线（火柴棍），无体积、无厚度、无肌肉、无肤色、无关节球、无写实衣袖包裹手臂；手一律是肢端一颗实心纯黑圆球，绝对不画手指、手掌、指节、五指张开或肉色手。即使外貌设定、动作描述（如「伸手指向」「握住」「五指」「手腕纹身」）、描述词或传参参考图里画了写实手臂与五指手，也必须改画成黑细线加黑圆球手，不得照抄。$footRule\n\n"
+    }
+
     /** 画风参考图专用：火柴肢最高优先级覆盖（对齐 web STICK_OVERRIDE_STYLE_REF，放在提示词最前压过次要描述） */
     private const val STICK_OVERRIDE_STYLE_REF =
         "【最高优先级·四肢形态，覆盖下面一切描述】本画风是火柴人：手臂和腿必须是单根等粗的纯黑细线（火柴棍），从袖口/裤脚边缘直接长出，没有体积、没有厚度、没有关节球、没有肤色、没有肌肉；手是肢端一颗实心小黑圆点（无手指、无手掌、无手套）；脚是肢端一颗实心小黑圆点或短黑椭圆（无脚趾、无鞋底、无鞋子、无袜子）。绝对不要给手脚画鞋、画厚底、画袜子、画五指或肉色皮肤。即使下面的画风描述里写了服装、鞋子、头发或五官，四肢也必须严格按本条画。\n" +
@@ -776,11 +788,12 @@ object Prompts {
         val anchor = sanitizeForImage(stripBannedMarks(asset.anchor))
         val desc = sanitizeForImage(stripBannedMarks(asset.prompt))
         if (asset.type == "character") {
+            val stick = stickLimbOverride(style)
             if (!sheet) {
-                return "${mixedStyleRule(style, "全身")}角色设定立绘，全身正面站姿，自然放松。画面中只允许出现这一个角色（单人），绝对不要画第二个人物、旁观者或镜像分身。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}浅灰纯色背景，光线均匀，高清细节。$NO_TEXT"
+                return "${stick}${mixedStyleRule(style, "全身")}角色设定立绘，全身正面站姿，自然放松。画面中只允许出现这一个角色（单人），绝对不要画第二个人物、旁观者或镜像分身。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}浅灰纯色背景，光线均匀，高清细节。$NO_TEXT"
             }
             val extraRules = listOf(mixedSheetRule(style), faceConsistencyRule(style)).filter { it.isNotBlank() }.joinToString("\n")
-            val head = if (extraRules.isNotBlank()) "$extraRules\n\n" else ""
+            val head = if (stick.isNotBlank() || extraRules.isNotBlank()) "$stick$extraRules\n\n" else ""
             return head + buildDesktopCharacterSheetPrompt(sanitizeForImage(asset.name), sanitizeForImage(asset.brief.orEmpty()), anchor, style, "3:2")
         }
         if (asset.type == "scene") {
