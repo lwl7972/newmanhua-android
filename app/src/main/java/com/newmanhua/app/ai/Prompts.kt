@@ -414,7 +414,7 @@ object Prompts {
         panelCount: Int = 0,
     ): String {
         val strikeRule = if (hasMark)
-            "\n【违禁词·划线（最高优先级）】台词里被 ~~ 包裹的词保留原字并画删除线，其余要求如下：① 删除线只画一条、只贯穿被包裹的词本身，长度不得超过该词首尾字的宽度，绝不能延伸或搭接到相邻文字；② ~~ 波浪号本身只是标记，绝对不能出现在气泡文字里，也不能画成波浪线、长横线、短横线、斜线或任何额外符号——画面里除了那条贯穿被包裹词的删除线之外不允许有任何其他线条符号；③ 没有被 ~~ 包裹的文字必须干净清晰，禁止画任何删除线、划痕、横线或杂线。"
+            "\n【违禁词·删除线（最高优先级）】仅对【本页需画删除线的词】列出的每个词保留原字并画一条删除线：① 删除线只画一条、只贯穿该词本身，长度不得超过该词首尾字的宽度，绝不能延伸或搭接到相邻文字；② 画面与气泡文字中绝对不能出现任何标记符号（波浪线、波纹、星号、斜杠、括号、横杠等），也绝不能把这些标记画成线条；除那条贯穿被标记词的删除线之外，画面不允许有任何其他装饰线或符号；③ 未列入的词必须干净清晰，禁止画任何删除线、划痕、横线或杂线。"
         else ""
         val textRule = "\n【文字标注·原文唯一权威（最高优先级）】画面中只允许出现【本页原文文字】中列出的台词/旁白/心声，每条逐字、完整、清晰画入，一条不落、一条不多：旁白文字画入纯白底圆角矩形字幕框（细黑描边、无花纹装饰）、台词文字画入纯白底气泡（黑描边）、心声文字画入纯白底云朵状或虚线气泡的内心气泡（从该角色头部上方冒出）。【绘图描述词】里若出现与【本页原文文字】不一致的旁白、台词、拟声或总结性句子，一律视为无效，绝对禁止画入画面，也不得画空白框、气泡或装饰框占位；原文没有旁白时，整幅画面不得出现任何字幕框。"
         val single = panelCount == 1 || (panelCount <= 0 && !Regex("第\\s*[2-9一二三四]\\s*格").containsMatchIn(desc))
@@ -431,7 +431,7 @@ object Prompts {
         val tpl = if (single) baseTpl.replace("多镜头多格（1-4格左右）", "单幅完整画面（仅 1 格、严禁分格）")
         else baseTpl
         // FJC 在「有花纹」风格下写出「带花纹边框的方框」，生图阶段覆盖为纯白简洁字幕框，避免花纹大框
-        val cleanedDesc = desc.replace("带花纹边框的方框", "纯白底简洁圆角矩形字幕框（细黑描边、无花纹装饰）")
+        val cleanedDesc = stripBannedMarks(desc).replace("带花纹边框的方框", "纯白底简洁圆角矩形字幕框（细黑描边、无花纹装饰）")
         return tpl
             .replace("[\$1]", styleText)
             .replace("[\$2]", refNote.ifEmpty { "（无传参图片，按描述词与画风直接绘制）" })
@@ -615,10 +615,6 @@ object Prompts {
                         (if (b.kind == "narration") "旁白：" else if (b.kind == "thought") "心声：" else "台词：") + b.text
                     } }.joinToString(" ")
                 }
-        val bubbleLines = page.panels.flatMap { pn -> pn.bubbles.map { b ->
-            (if (b.kind == "narration") "旁白：" else if (b.kind == "thought") "心声：" else "台词：") + b.text
-        } }
-        val hasMark = bubbleLines.any { Regex("~~[^~]+~~").containsMatchIn(it) }
         // 以原文行提取唯一权威文字：叙述行里的「台词」只取引号内内容，避免把「某某吼：」塞进气泡，
         // 同时排除 FJC 自行补写的旁白/总结句（如「气氛瞬间紧张起来……」）
         val authoritative = page.panels.flatMap { pn -> pn.bubbles }.flatMap { b ->
@@ -632,14 +628,20 @@ object Prompts {
                 else -> listOf("旁白：$t")
             }
         }
-        val finalDesc = "$desc\n【本页原文文字·唯一权威（画面只画这些文字，描述词中其他文字一律不画）】\n" +
-            authoritative.joinToString("\n")
+        // 违禁词 ~~ 标记只用于数据层标示，绝不进入生图提示词；改为独立清单表达需画删除线的词
+        val markedWords = (desc + "\n" + authoritative.joinToString("\n"))
+            .let { Regex("~~([^~]+)~~").findAll(it).map { m -> m.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList() }
+            .distinct()
+        val finalDesc = stripBannedMarks(desc) +
+            "\n【本页原文文字·唯一权威（画面只画这些文字，描述词中其他文字一律不画）】\n" +
+            authoritative.map(::stripBannedMarks).joinToString("\n") +
+            (if (markedWords.isNotEmpty()) "\n【本页需画删除线的词】${markedWords.joinToString("、")}" else "")
         return buildDesktopShotImagePrompt(
             styleText,
             sanitizeForImage(refParts.joinToString("；")),
             sanitizeForImage(finalDesc),
             settings.imageRatio.ifEmpty { "3:2" },
-            hasMark,
+            markedWords.isNotEmpty(),
             panelCount = page.panels.size,
         )
     }

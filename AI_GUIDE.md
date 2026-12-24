@@ -379,7 +379,7 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 
 - **问题**：FJC 描述词常自行补写原文没有的旁白（如「家里的气氛瞬间紧张起来，一场激烈的争执爆发了。」），旧 `textRule` 要求「描述词中每一条旁白/台词/心声都必须画入」，导致画面底部多出白色字幕框；同时叙述行里的「某某吼：」前缀也不应进入气泡
 - **原文唯一权威**：`Prompts.autoPagePrompt` 从 `page.panels[].bubbles` 按行提取唯一权威文字——引号内内容取作台词（去掉叙述前缀）、【】取作心声、其余整行作旁白，附「【本页原文文字·唯一权威】」段；`buildDesktopShotImagePrompt` 的 `textRule` 改为只画该段列出的文字，描述词中其他旁白/台词/拟声/总结句一律无效、不得画空白框占位，原文无旁白则整幅不出现字幕框
-- **口径**：「原文唯一权威」规则保留；违禁词 `~~` 划线标记随原文台词原样保留。格数拆句口径见第四十八节
+- **口径**：「原文唯一权威」规则保留；违禁词 `~~` 标记仅在数据层保留，生图阶段剥离（见第四十九节）。格数拆句口径见第四十八节
 
 ### 四十八、一句一格（按句末标点拆行）
 
@@ -387,3 +387,10 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **拆行时机**：`Parser.analyzeNovel` 在 S2C 逐字保留原文、`healLines` 与跨条目续行合并之后、`rechunk` 之前，对每条分镜行调用 `Prompts.splitSentenceLines`；此时引号已闭合，不会拆断跨行台词
 - **拆句规则**：按 `。！？!?；;` 及连续标点切分；引号「」『』/心声【】内含多句时逐句补齐引号（如「别叫我儿子。你的儿子不是这个叫沈念的吗？你们一家三口多甜蜜啊，多幸福啊。」→ 3 行各带完整引号），逐字不丢、违禁词 `~~` 标记原样保留；未闭合引号保持原行交给 `healLines` 合并
 - **联动**：拆行后 `shotTextToBubbles` 按行生成一格一气泡，FJC 按句数写「第 N 格」，`autoPagePrompt` 以 `page.panels.size` 约束格数；每页仍受 `settings.maxPanels`（默认 3）上限，超出自动分下一页；需重新解析才生效
+
+### 四十九、违禁词标记符号不进入画面
+
+- **问题**：`applyBanned` 用 `~~词~~` 标记违禁词，该标记原样进入 `autoPagePrompt` 的【本页原文文字】，`strikeRule` 虽有文字禁令，模型仍常把前后波浪线照抄进气泡
+- **生图层剥离**：`autoPagePrompt` 先从 `desc` 与权威原文中提取 `~~([^~]+)~~` 内的词，形成独立【本页需画删除线的词】清单；随后用 `stripBannedMarks` 清掉提示词中所有 `~~`（含 `buildDesktopShotImagePrompt` 的防御性清理），画面文字只保留原字
+- **删除线规则改写**：`strikeRule` 不再出现 `~~` 字符，改为「仅对【本页需画删除线的词】列出的词保留原字并画一条删除线」，并明确禁止波浪线、波纹、星号、斜杠、括号、横杠等任何标记符号及其线条
+- **数据层不变**：`bubbles[].text` 与分镜展示中的 `~~` 标记保留，仅用于标出违禁词；无需重新解析，删图重生成即生效
