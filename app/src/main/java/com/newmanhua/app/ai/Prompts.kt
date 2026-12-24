@@ -416,7 +416,7 @@ object Prompts {
         val strikeRule = if (hasMark)
             "\n【违禁词·划线（最高优先级）】台词里被 ~~ 包裹的词保留原字并画删除线，其余要求如下：① 删除线只画一条、只贯穿被包裹的词本身，长度不得超过该词首尾字的宽度，绝不能延伸或搭接到相邻文字；② ~~ 波浪号本身只是标记，绝对不能出现在气泡文字里，也不能画成波浪线、长横线、短横线、斜线或任何额外符号——画面里除了那条贯穿被包裹词的删除线之外不允许有任何其他线条符号；③ 没有被 ~~ 包裹的文字必须干净清晰，禁止画任何删除线、划痕、横线或杂线。"
         else ""
-        val textRule = "\n【文字标注·全部画入（最高优先级）】描述词中每一条「旁白：」「台词：」「心声：」标注都必须画入画面，一条不落：旁白文字画入纯白底圆角矩形字幕框（细黑描边、无花纹装饰）、台词文字画入纯白底气泡（黑描边）、心声文字画入纯白底云朵状或虚线气泡的内心气泡（从该角色头部上方冒出）；所有文字逐字、完整、清晰，与台词气泡同等清晰度要求，禁止任何一条遗漏、禁止只画画面不画文字、禁止省略或改写标注文字。反过来，描述词写「无旁白」「无台词」「无拟声」的类别，画面中既不得出现对应文字，也不得画出空白的框、气泡或装饰框占位。"
+        val textRule = "\n【文字标注·原文唯一权威（最高优先级）】画面中只允许出现【本页原文文字】中列出的台词/旁白/心声，每条逐字、完整、清晰画入，一条不落、一条不多：旁白文字画入纯白底圆角矩形字幕框（细黑描边、无花纹装饰）、台词文字画入纯白底气泡（黑描边）、心声文字画入纯白底云朵状或虚线气泡的内心气泡（从该角色头部上方冒出）。【绘图描述词】里若出现与【本页原文文字】不一致的旁白、台词、拟声或总结性句子，一律视为无效，绝对禁止画入画面，也不得画空白框、气泡或装饰框占位；原文没有旁白时，整幅画面不得出现任何字幕框。"
         val single = panelCount == 1 || (panelCount <= 0 && !Regex("第\\s*[2-9一二三四]\\s*格").containsMatchIn(desc))
         val layoutRule = if (single) SINGLE_PANEL_RULE
         else if (panelCount > 1)
@@ -553,11 +553,25 @@ object Prompts {
             (if (b.kind == "narration") "旁白：" else if (b.kind == "thought") "心声：" else "台词：") + b.text
         } }
         val hasMark = bubbleLines.any { Regex("~~[^~]+~~").containsMatchIn(it) }
-        val descWithBanned = if (hasMark) "$desc\n【本页台词（含违禁词划线标记，逐字画进气泡）】\n${bubbleLines.joinToString("\n")}" else desc
+        // 以原文行提取唯一权威文字：叙述行里的「台词」只取引号内内容，避免把「某某吼：」塞进气泡，
+        // 同时排除 FJC 自行补写的旁白/总结句（如「气氛瞬间紧张起来……」）
+        val authoritative = page.panels.flatMap { pn -> pn.bubbles }.flatMap { b ->
+            val t = b.text.trim()
+            if (t.isEmpty()) return@flatMap emptyList()
+            val quotes = Regex("[「『]([^」』]*)[」』]").findAll(t).toList()
+            when {
+                quotes.isNotEmpty() -> quotes.map { "台词：${it.groupValues[1]}" }
+                b.kind == "thought" || (t.startsWith("【") && t.endsWith("】")) ->
+                    listOf("心声：${if (t.startsWith("【") && t.endsWith("】")) t.substring(1, t.length - 1) else t}")
+                else -> listOf("旁白：$t")
+            }
+        }
+        val finalDesc = "$desc\n【本页原文文字·唯一权威（画面只画这些文字，描述词中其他文字一律不画）】\n" +
+            authoritative.joinToString("\n")
         return buildDesktopShotImagePrompt(
             styleText,
             sanitizeForImage(refParts.joinToString("；")),
-            sanitizeForImage(descWithBanned),
+            sanitizeForImage(finalDesc),
             settings.imageRatio.ifEmpty { "3:2" },
             hasMark,
             panelCount = page.panels.size,

@@ -374,3 +374,9 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **实时通知**：新增 `TaskMonitor` 全局状态中心统一接收各页 `onProgress`（`TaskMonitor.report`），400ms 限频调用 `GenerationService.update` 刷新前台通知内容（任务名 + 最新进度 + 最近 5 条明细，锁屏可见），通知提供「暂停/恢复队列」「取消排队」动作与「点击打开执行状态」PendingIntent；队列动作经 `onStartCommand` 改 `GenQueue` 后即时回写通知
 - **应用内执行状态**：顶部「执行状态」按钮与进度条点击打开 `ExecutionDialog`（后台任务 / 批量日志两个分区），展示正在执行任务、耗时、实时进度、最近进度、队列控制与历史记录；历史记录落盘 `files/task_monitor.json`（最多 80 条，原子替换写盘），进程重启时把残留 `running` 标记为「中断」，冷启动仍可查看上次执行情况
 - **重组隔离**：移除 MainScreen 的 `progress` state，高频进度只订阅 `TaskMonitor` 的 `TaskProgress` 子组件，不再触发整棵 Tab 树重组
+
+### 四十七、画面文字以原文唯一权威，剔除编造旁白
+
+- **问题**：FJC 描述词常自行补写原文没有的旁白（如「家里的气氛瞬间紧张起来，一场激烈的争执爆发了。」），旧 `textRule` 要求「描述词中每一条旁白/台词/心声都必须画入」，导致画面底部多出白色字幕框；同时叙述行里的「某某吼：」前缀也不应进入气泡
+- **原文唯一权威**：`Prompts.autoPagePrompt` 从 `page.panels[].bubbles` 按行提取唯一权威文字——引号内内容取作台词（去掉叙述前缀）、【】取作心声、其余整行作旁白，附「【本页原文文字·唯一权威】」段；`buildDesktopShotImagePrompt` 的 `textRule` 改为只画该段列出的文字，描述词中其他旁白/台词/拟声/总结句一律无效、不得画空白框占位，原文无旁白则整幅不出现字幕框
+- **口径不变**：保持与 Web 一致的「原文一行 = 一格 = 一气泡」，不按标点拆格、不改解析口径；违禁词 `~~` 划线标记随原文台词原样保留
