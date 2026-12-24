@@ -2,6 +2,7 @@ package com.newmanhua.app.ui
 
 import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -60,8 +61,8 @@ fun StylesTab(
         showEdit = true
     }
 
-    // 上传画风参考图：存入本地图片库并挂到该画风（对齐 web /styles/:id/ref-image/upload）
-    val pickRefImage = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    // 上传画风参考图：直接打开相册选图，存入本地图片库并挂到该画风（对齐 web /styles/:id/ref-image/upload）
+    val pickRefImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         val target = uploadRefFor
         uploadRefFor = null
         if (uri == null || target == null) return@rememberLauncherForActivityResult
@@ -82,8 +83,10 @@ fun StylesTab(
         }
     }
 
-    // 图解析画风：支持一次选多张（对齐 web /styles/analyze-style 多图数组，综合共同画风更稳）
-    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+    val imageOnlyRequest = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+
+    // 图解析画风：直接打开相册多选（对齐 web /styles/analyze-style 多图数组，综合共同画风更稳）
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(6)) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
             try {
@@ -117,7 +120,7 @@ fun StylesTab(
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { pickImage.launch(arrayOf("image/*")) }, modifier = Modifier.weight(1f)) {
+                    OutlinedButton(onClick = { pickImage.launch(imageOnlyRequest) }, modifier = Modifier.weight(1f)) {
                         Text("图解析")
                     }
                     Button(onClick = { startNew() }, modifier = Modifier.weight(1f)) { Text("新建") }
@@ -212,7 +215,7 @@ fun StylesTab(
                         Column {
                             // 对齐 web StylesPage：上传/换参考图对所有画风开放（含系统画风，/styles/:id/ref-image/upload 无系统限制）；
                             // 清空参考图走确认弹窗（web PUT /styles/:id 对系统画风只读）
-                            TextButton(onClick = { uploadRefFor = s; pickRefImage.launch(arrayOf("image/*")) }) {
+                            TextButton(onClick = { uploadRefFor = s; pickRefImage.launch(imageOnlyRequest) }) {
                                 Text(if (s.refImage == null) "上传参考图" else "换参考图")
                             }
                             if (s.refImage != null) {

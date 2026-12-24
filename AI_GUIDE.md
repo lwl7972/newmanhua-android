@@ -443,3 +443,9 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **问题**：`Store.deleteProject` 只清应用私有目录（原图 + 全部 `_hd` 增强代）与数据；导出到 SAF 文件夹的「项目名」子文件夹仍留在外部存储，形成残留
 - **修复**：`AlbumExporter.deleteProjectFolder` 通过 SAF 按项目名定位子文件夹并整目录删除（含其中全部文件，不留空目录）；删除故事确认框明确提示「同时删除导出目录中『项目名』子文件夹（含其中全部文件）」，确认后通过 `runTask` 执行项目删除 + 文件夹删除 + 刷新 + 结果提示；SAF 权限失效或目录不存在时返回 false，不影响项目数据删除
 - **口径区分**：「一键删除已导出图片」仍只删「项目名 NNN.png」，不动文件夹内其他文件；只有删除故事才整目录删除
+
+### 五十七、选图入口统一打开相册
+
+- **问题**：「图解析」「上传参考图/设定图」原用 `OpenDocument` / `OpenMultipleDocuments` + `image/*`，在部分手机上打开的是文件选择器而非相册，选图不便
+- **修复**：`StylesTab` 图解析改 `PickMultipleVisualMedia(6)`（相册多选，最多 6 张，对齐 web 上限）、画风参考图上传改 `PickVisualMedia()`（相册单选）；`MainScreen` 资产「传参考图 / 传设定图」同步改 `PickVisualMedia()`。Photo Picker 在 Android 13+ 无需存储权限，低版本自动回退到系统图库
+- **口径不变**：导入小说 txt、导入/导出配置 json、选择导出文件夹仍用 `OpenDocument` / `OpenDocumentTree` 文件选择器；图解析后的格式校验（`isSupportedImage`）与 6 张上限兜底保留
