@@ -6,7 +6,6 @@ import com.newmanhua.app.model.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -481,19 +480,17 @@ suspend fun generatePageImage(pageId: String, onProgress: (String) -> Unit): Str
     }
 }
 
-/** 批量生图：并发可调，逐页写日志回调；支持队列暂停/取消排队（对齐 web /tasks 控制） */
+/** 批量生图：统一走 GenQueue 全局并发槽（settings.taskConcurrent），逐页写日志回调；
+ *  支持队列暂停/取消排队（对齐 web /tasks 控制） */
 suspend fun generatePagesBatch(
     pageIds: List<String>,
-    concurrency: Int,
     onProgress: (String) -> Unit,
     onResult: (String, Boolean, String) -> Unit,
 ) = withContext(Dispatchers.IO) {
     GenQueue.beginBatch(pageIds.size)
     try {
-        val sem = Semaphore(maxOf(1, minOf(6, concurrency)))
         val jobs = pageIds.map { id ->
             async {
-                sem.acquire()
                 var started = false
                 try {
                     GenQueue.gate()
@@ -505,7 +502,6 @@ suspend fun generatePagesBatch(
                     onResult(id, false, if (msg == "已取消排队") "已取消排队（未开始即跳过）" else msg.take(160))
                 } finally {
                     if (started) GenQueue.taskFinished()
-                    sem.release()
                 }
             }
         }

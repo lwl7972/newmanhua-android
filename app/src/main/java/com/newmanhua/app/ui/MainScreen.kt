@@ -94,7 +94,7 @@ fun MainScreen() {
     val scope = rememberCoroutineScope()
     var tick by remember { mutableIntStateOf(0) }
     var tab by remember { mutableIntStateOf(0) }
-    var busy by remember { mutableStateOf(false) }
+    var activeTasks by remember { mutableIntStateOf(0) }
     var progress by remember { mutableStateOf("") }
     var toast by remember { mutableStateOf("") }
     val logs = remember { mutableStateListOf<LogRow>() }
@@ -126,23 +126,21 @@ fun MainScreen() {
 
     LaunchedEffect(Unit) { checkUpdate(silent = true) }
 
+    // 允许同时提交多个任务（单页/单资产生图、批量生图、解析等），由 GenQueue 按 taskConcurrent 统一限流；
+    // 前台服务用引用计数保活，最后一个任务结束才停服
     val runTask: (String, suspend (String) -> Unit) -> Unit = { name, block ->
-        if (busy) {
-            notify("已有任务在执行，请稍候")
-        } else {
-            scope.launch {
-                busy = true
-                GenerationService.start(context, name)
-                try {
-                    block(name)
-                } catch (e: Exception) {
-                    notify("失败：${e.message?.take(160)}")
-                } finally {
-                    GenerationService.stop(context)
-                    busy = false
-                    progress = ""
-                    refresh()
-                }
+        scope.launch {
+            activeTasks++
+            GenerationService.acquire(context, name)
+            try {
+                block(name)
+            } catch (e: Exception) {
+                notify(if (e.message == "已取消排队") "已取消排队" else "失败：${e.message?.take(160)}")
+            } finally {
+                GenerationService.release(context)
+                activeTasks--
+                if (activeTasks == 0) progress = ""
+                refresh()
             }
         }
     }
@@ -225,7 +223,7 @@ fun MainScreen() {
                     )
                 }
             }
-            if (busy) {
+            if (activeTasks > 0) {
                 LinearProgressIndicator(
                     Modifier.fillMaxWidth(),
                     color = AppColors.accent,
@@ -1216,7 +1214,9 @@ private fun AssetsTab(
                                 enabled = !isGenerating && guard == null,
                                 onClick = {
                                     runTask("生成资产 ${a.name}") { p ->
-                                        generateAssetImage(a.id) { onProgress(it) }
+                                        GenQueue.runSingle {
+                                            generateAssetImage(a.id) { onProgress(it) }
+                                        }
                                         onRefresh(); onNotify("资产「${a.name}」完成")
                                     }
                                 }
@@ -1293,13 +1293,11 @@ private fun AssetsTab(
                         kotlinx.coroutines.coroutineScope {
                             GenQueue.beginBatch(list.size)
                             try {
-                            val sem = kotlinx.coroutines.sync.Semaphore(maxOf(1, Store.data.settings.taskConcurrent))
                             var ok = 0
                             var cancelled = 0
                             val lock = Any()
                             list.mapIndexed { idx, a ->
                                 async {
-                                    sem.acquire()
                                     var started = false
                                     try {
                                         GenQueue.gate()
@@ -1321,7 +1319,6 @@ private fun AssetsTab(
                                         }
                                     } finally {
                                         if (started) GenQueue.taskFinished()
-                                        sem.release()
                                     }
                                 }
                             }.forEach { it.await() }
@@ -1358,13 +1355,11 @@ private fun AssetsTab(
                             kotlinx.coroutines.coroutineScope {
                             GenQueue.beginBatch(list.size)
                             try {
-                            val sem = kotlinx.coroutines.sync.Semaphore(maxOf(1, Store.data.settings.taskConcurrent))
                             var ok = 0
                             var cancelled = 0
                             val lock = Any()
                             list.mapIndexed { idx, a ->
                                 async {
-                                    sem.acquire()
                                     var started = false
                                     try {
                                         GenQueue.gate()
@@ -1378,7 +1373,6 @@ private fun AssetsTab(
                                         }
                                     } finally {
                                         if (started) GenQueue.taskFinished()
-                                        sem.release()
                                     }
                                 }
                             }.forEach { it.await() }
@@ -1658,7 +1652,9 @@ private fun StoryboardTab(
                                     enabled = !isGenerating,
                                     onClick = {
                                         runTask("生成第 $no 页") { p ->
-                                            generatePageLog(page.id, { onProgress(it) }, logs, onRefresh)
+                                            GenQueue.runSingle {
+                                                generatePageLog(page.id, { onProgress(it) }, logs, onRefresh)
+                                            }
                                             onRefresh()
                                         }
                                     },
@@ -1704,7 +1700,7 @@ private fun StoryboardTab(
                         val ids = todo.map { it.id }
                         val indexOfId = ids.mapIndexed { i, id -> id to i }.toMap()
                         batchTracker.start("gen", todo.mapIndexed { i, pg -> "第 ${pages.indexOf(pg) + 1} 页" })
-                        generatePagesBatch(ids, concurrency, { onProgress(it) }) { id, ok, msg ->
+                        generatePagesBatch(ids, { onProgress(it) }) { id, ok, msg ->
                             val no = pages.indexOfFirst { it.id == id } + 1
                             logs.add(0, LogRow(System.currentTimeMillis(), "第 $no 页", ok, msg))
                             indexOfId[id]?.let { batchTracker.mark("gen", it, ok, msg) }
@@ -1964,7 +1960,9 @@ private fun StoryboardTab(
             },
             onEnhance = {
                 runTask("增强第 $no 页") { _ ->
-                    Enhancer.enhancePage(pid, onProgress)
+                    GenQueue.runSingle {
+                        Enhancer.enhancePage(pid, onProgress)
+                    }
                     onRefresh(); onNotify("已增强，点图可左右对比")
                 }
             },

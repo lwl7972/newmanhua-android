@@ -17,14 +17,22 @@ class GenerationService : Service() {
         private const val CHANNEL_ID = "newmanhua_generation"
         private const val NOTIF_ID = 1001
 
-        fun start(context: Context, text: String = "解析与生图任务进行中") {
+        /** 并发任务引用计数：多个任务同时执行时服务只启动一次，最后一个任务结束才停服 */
+        @Volatile
+        private var users = 0
+
+        @Synchronized
+        fun acquire(context: Context, text: String = "解析与生图任务进行中") {
+            users++
             val i = Intent(context, GenerationService::class.java).putExtra("text", text)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(i)
             else context.startService(i)
         }
 
-        fun stop(context: Context) {
-            context.stopService(Intent(context, GenerationService::class.java))
+        @Synchronized
+        fun release(context: Context) {
+            if (users > 0) users--
+            if (users == 0) context.stopService(Intent(context, GenerationService::class.java))
         }
     }
 

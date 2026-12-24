@@ -312,3 +312,9 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **移除资产超清增强入口**：`AssetsTab` 资产卡片删除「超清增强」按钮（原先调用 `Enhancer.enhanceAsset`），资产卡片点击大图标题统一为「资产名 · 角色/场景/道具资产」（不再出现「增强前后对比」）；`Enhancer.enhanceAsset` 死代码同步删除
 - **保留范围**：分镜页单页「超清增强」与「批量超清增强」不变；`Enhancer.enhanceAllPages` 本就只处理分镜页、不含资产图
 - **顺带清理**：`Parser.generateAssetImage` 重生成前删除旧资产图时改用 `ImageRepo.withOriginals` 展开所有增强代，避免历史增强资产图残留孤儿文件
+
+### 三十八、允许多个生图任务并发提交（移除全局单任务互斥）
+
+- **问题**：`MainScreen.runTask` 用单一 `busy` 布尔闸门全局互斥，任一任务（生图/解析/导出等）执行期间再点「智能生图」「生成资产图」等即提示「已有任务在执行，请稍候」，无法像 web 那样同时提交多个任务
+- **修复**：`busy` 改为活跃任务计数 `activeTasks`，`runTask` 不再拒绝新任务，可同时启动多个协程；顶部进度条按 `activeTasks > 0` 显示，仅在全部任务结束时清空进度文本；`GenerationService` 改引用计数 `acquire`/`release`，多任务并发时前台保活服务只启动一次、最后一个任务结束才停服
+- **统一并发闸门**：`GenQueue.gate()` 内置全局执行槽，上限实时读取 `settings.taskConcurrent`（1~6），所有批量与单任务共享同一并发池；移除各批量循环内各自的局部 `Semaphore`（资产批量生成、批量重提取、`generatePagesBatch`）；单页生图、单资产生图、单页增强通过 `GenQueue.runSingle` 纳入统一队列，计入等待/执行数并支持暂停/取消排队；所有批次结束后自动复位取消标记，避免队列条残留「正在取消排队」状态
