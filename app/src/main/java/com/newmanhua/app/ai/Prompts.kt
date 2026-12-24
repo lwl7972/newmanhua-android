@@ -663,16 +663,16 @@ object Prompts {
     }
 
     /** 火柴肢画风通用最高优先级覆盖（资产图 / 分镜图共用）：
-     *  防止角色外貌锚点、动作描述、设定板模板与参考图把黑细线 + 黑圆球手脚冲成写实四肢、五指手与鞋子 */
+     *  手臂、手、腿严格锁定火柴肢；脚允许按角色设定穿鞋，不穿鞋时为黑圆球脚 */
     private fun stickLimbOverride(style: String): String {
         if (!isStickFigureStyle(style)) return ""
-        return "【最高优先级·火柴肢·覆盖下面一切角色设定、绘图描述词与参考图】当前画风为火柴肢：所有角色的手臂与腿一律是从袖口/裤脚直接长出的单根等粗纯黑细线（火柴棍），无体积、无厚度、无肌肉、无肤色、无关节球、无写实衣袖或裤管包裹四肢；手与脚一律是肢端一颗实心纯黑圆球（脚可画成短黑椭圆），绝对不画手指、手掌、指节、五指张开、肉色手、脚趾、脚踝、鞋子、靴子、厚底、鞋底、袜子或肉色腿脚。裤脚下方直接露出黑细线腿与黑圆球脚，不要画鞋子盖住脚。即使外貌设定、穿搭描述（如「运动鞋」「靴子」「长裤盖住脚」）、动作描述（如「伸手指向」「握住」「一脚踹翻」「五指」「手腕纹身」）、FJC 描述词或传参参考图里画了写实四肢、五指手或鞋子，也必须全部改画成黑细线加黑圆球手脚，不得照抄。\n\n"
+        return "【最高优先级·火柴肢·覆盖下面一切角色设定、绘图描述词与参考图】当前画风为火柴肢：所有角色的手臂与腿一律是从袖口/裤脚直接长出的单根等粗纯黑细线（火柴棍），无体积、无厚度、无肌肉、无肤色、无关节球、无写实衣袖或裤管包裹四肢；手一律是肢端一颗实心纯黑圆球，绝对不画手指、手掌、指节、五指张开或肉色手。脚允许穿鞋：鞋的款式与颜色按角色设定及传参参考图绘制，鞋接在黑细线腿的末端（裤脚下先露出黑细线腿，再接鞋），不要画肉色脚踝、脚趾或裸露肉色脚；若角色设定未写鞋或明确光脚，则脚画成肢端实心纯黑圆球或短黑椭圆，不画脚趾。即使外貌设定、动作描述（如「伸手指向」「握住」「一脚踹翻」「五指」「手腕纹身」）、FJC 描述词或传参参考图里画了写实手臂、五指手或肉色腿脚，也必须改画成黑细线加黑圆球手与黑细线腿，不得照抄。\n\n"
     }
 
     /** 画风参考图专用：火柴肢最高优先级覆盖（对齐 web STICK_OVERRIDE_STYLE_REF，放在提示词最前压过次要描述） */
     private const val STICK_OVERRIDE_STYLE_REF =
-        "【最高优先级·四肢形态，覆盖下面一切描述】本画风是火柴人：手臂和腿必须是单根等粗的纯黑细线（火柴棍），从袖口/裤脚边缘直接长出，没有体积、没有厚度、没有关节球、没有肤色、没有肌肉；手是肢端一颗实心小黑圆点（无手指、无手掌、无手套）；脚是肢端一颗实心小黑圆点或短黑椭圆（无脚趾、无鞋底、无鞋子、无袜子）。绝对不要给手脚画鞋、画厚底、画袜子、画五指或肉色皮肤。即使下面的画风描述里写了服装、鞋子、头发或五官，四肢也必须严格按本条画。\n" +
-        "HIGHEST PRIORITY - STICK FIGURE LIMBS: Arms and legs must be single uniform-thickness pure black lines (matchsticks) emerging from the sleeve/hem edges, with no volume, no joints, no flesh, no muscle. Hands are solid black dots (no fingers, no palms, no gloves). Feet are solid black dots or short black ovals (no toes, no soles, NO SHOES, no socks). Never draw shoes, boots, socks, five-finger hands or flesh-colored limbs. This rule overrides every other description below.\n\n"
+        "【最高优先级·四肢形态，覆盖下面一切描述】本画风是火柴人：手臂和腿必须是单根等粗的纯黑细线（火柴棍），从袖口/裤脚边缘直接长出，没有体积、没有厚度、没有关节球、没有肤色、没有肌肉；手是肢端一颗实心小黑圆点（无手指、无手掌、无手套）；脚可以穿鞋，鞋的款式颜色按画风与角色设定绘制、接在黑细线腿的末端，不穿鞋时脚是肢端一颗实心小黑圆点或短黑椭圆（无脚趾、无肉色脚踝）。绝对不要画五指、肉色皮肤或肉色腿脚。即使下面的画风描述里写了服装、鞋子、头发或五官，四肢也必须严格按本条画。\n" +
+        "HIGHEST PRIORITY - STICK FIGURE LIMBS: Arms and legs must be single uniform-thickness pure black lines (matchsticks) emerging from the sleeve/hem edges, with no volume, no joints, no flesh, no muscle. Hands are solid black dots (no fingers, no palms, no gloves). Feet MAY wear shoes matching the character outfit, attached to the end of the thin black line legs; bare feet are solid black dots or short black ovals (no toes, no flesh ankles). Never draw five-finger hands or flesh-colored limbs. This rule overrides every other description below.\n\n"
 
     /** 画风解析提示词（逐字对齐 web buildStyleAnalyzeMessages：通用画风规则 / 体系判断 / 混合画风 / 火柴肢判定） */
     fun buildStyleAnalyzeMessages(images: List<String>): List<JsonObject> {
@@ -744,7 +744,7 @@ object Prompts {
         val stick = isStickFigureStyle("$name $prompt")
         val head = if (stick) STICK_OVERRIDE_STYLE_REF else ""
         val limbNote = if (stick)
-            "全身从头到脚完整入画，手和脚必须清晰可见，四肢严格按最上方的火柴肢规则绘制，禁止鞋子、袜子与肉色四肢。"
+            "全身从头到脚完整入画，手和脚必须清晰可见，四肢严格按最上方的火柴肢规则绘制，脚可穿鞋，禁止肉色四肢与五指手。"
         else
             "全身从头到脚完整入画，手和脚必须清晰可见。"
         return head + mixedStyleRule(prompt, "全身") +
