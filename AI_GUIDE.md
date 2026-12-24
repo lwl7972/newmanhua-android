@@ -278,3 +278,9 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **导航与顶栏**：TopAppBar 增加珊瑚渐变「漫」品牌标与项目副标题；TabRow 改为带图标的 `ScrollableTabRow`（7 页签可横向滚动、珊瑚红指示条），避免窄屏 7 个纯文字页签拥挤
 - **页面排版**：公共 `PageHeading` / `SectionHeading` / `HintText` 统一标题 19sp、小节 14sp、说明 12sp；各页内边距 12→16dp、卡片间距 10~12dp；小说页项目信息与小说正文各自成卡、项目列表选中态按 web 珊瑚红描边；资产页/分镜页/画风页/模型页/设置页的控制区收进卡片分组，分镜页主操作「批量生图」独占一行、次操作双列并排，减少顶部控件堆叠
 - **功能与文案不变**：仅视觉与布局调整，所有功能、状态口径、文案与 web 对齐逻辑保持不变
+
+### 三十二、修复图片生成成功后列表不刷新
+
+- **根因**：`Store.data` 是原地可变对象，图片生成完成后 `Parser.generatePageImage` / `generateAssetImage` 已写回 `image` 与 `status = done`，`runTask` 也在 finally 调用了 `refresh()`（`tick++`）；但 `AssetsTab` / `StoryboardTab` / `StylesTab` / `ModelsTab` 的 `LazyColumn` 使用 `key = { it.id }`，`Page` / `Asset` 等对象引用未变，Compose 会跳过这些 keyed item 的重组，导致列表仍显示旧的「生成中…」或无图状态，只有切页签重建组合后才出现新图
+- **修复**：`Store` 新增 Compose `version` 状态（`mutableIntStateOf`），在 `init` 与每次 `update` 的 `block(data)` 之后自增；各页面入口与所有 keyed `items` lambda 内订阅 `Store.version.intValue`，使原地修改的 `Page` / `Asset` / `Style` / `Provider` 立即触发对应 item 重组并显示新图与新状态，同时保留 `remember` 状态与滚动位置
+- **顺带修正**：`Store.update` 此前仅在写盘阶段切到 IO，整库 JSON 序列化仍在主线程；现把序列化与原子写盘一并放进 `withContext(Dispatchers.IO)`，生成成功后不再卡顿 UI

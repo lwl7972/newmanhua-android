@@ -547,6 +547,7 @@ private fun NovelTab(
     onProgress: (String) -> Unit,
     runTask: (String, suspend (String) -> Unit) -> Unit,
 ) {
+    @Suppress("UNUSED_VARIABLE") val sv = Store.version.intValue
     val scope = rememberCoroutineScope()
     val project = Store.activeProject()
     var name by remember { mutableStateOf(project?.name ?: "未命名漫画") }
@@ -711,6 +712,7 @@ private fun NovelTab(
             }
         }
         items(filteredProjects, key = { it.id }) { p ->
+            @Suppress("UNUSED_VARIABLE") val sv = Store.version.intValue
             val isActive = p.id == Store.data.activeProjectId
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
@@ -1040,6 +1042,7 @@ private fun AssetsTab(
     onProgress: (String) -> Unit,
     runTask: (String, suspend (String) -> Unit) -> Unit,
 ) {
+    @Suppress("UNUSED_VARIABLE") val sv = Store.version.intValue
     val scope = rememberCoroutineScope()
     val data = Store.activeProject()?.data
     val pages = data?.pages.orEmpty()
@@ -1165,6 +1168,7 @@ private fun AssetsTab(
         }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 10.dp)) {
             items(shownAssets, key = { it.id }) { a ->
+                @Suppress("UNUSED_VARIABLE") val sv = Store.version.intValue
                 // 对齐 web AssetEditor：生成中隐藏旧图、禁用生图与增强按钮
                 val isGenerating = a.status == "generating"
                 val refs = assetRefs(a)
@@ -1469,6 +1473,7 @@ private fun StoryboardTab(
     runTask: (String, suspend (String) -> Unit) -> Unit,
     askConfirm: (String, () -> Unit) -> Unit,
 ) {
+    @Suppress("UNUSED_VARIABLE") val sv = Store.version.intValue
     val scope = rememberCoroutineScope()
     val data = Store.activeProject()?.data
     val pages = data?.pages.orEmpty()
@@ -1588,6 +1593,7 @@ private fun StoryboardTab(
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(shown, key = { it.id }) { page ->
+                    @Suppress("UNUSED_VARIABLE") val sv = Store.version.intValue
                     val no = pages.indexOfFirst { it.id == page.id } + 1
                     // 对齐 web BoardRow：生成中隐藏旧图并禁用生成/删除，展示本页绑定的场景与角色/道具（预设）
                     val isGenerating = page.status == "generating"
@@ -2047,6 +2053,7 @@ private fun BannedWordsTab(
     onRefresh: () -> Unit,
     onNotify: (String) -> Unit,
 ) {
+    @Suppress("UNUSED_VARIABLE") val sv = Store.version.intValue
     val scope = rememberCoroutineScope()
     val words = Store.data.bannedWords
     var input by remember { mutableStateOf("") }

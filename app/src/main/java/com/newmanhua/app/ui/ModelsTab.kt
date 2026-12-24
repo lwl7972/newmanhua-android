@@ -74,6 +74,7 @@ fun ModelsTab(
         Spacer(Modifier.height(10.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(Store.data.providers, key = { it.id }) { p ->
+                @Suppress("UNUSED_VARIABLE") val sv = Store.version.intValue
                 val isOpen = expanded == p.id
                 val models = (p.chatModels + p.imageModels).distinct()
                 Card(Modifier.fillMaxWidth()) {

@@ -141,6 +141,7 @@ fun StylesTab(
         Spacer(Modifier.height(10.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(styles, key = { it.id }) { s ->
+                @Suppress("UNUSED_VARIABLE") val sv = Store.version.intValue
                 val isDefault = Store.data.settings.styleId == s.id
                 Card(Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {

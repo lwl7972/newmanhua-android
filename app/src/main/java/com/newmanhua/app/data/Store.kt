@@ -1,6 +1,7 @@
 package com.newmanhua.app.data
 
 import android.content.Context
+import androidx.compose.runtime.mutableIntStateOf
 import com.newmanhua.app.model.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -22,6 +23,8 @@ object Store {
     private val mutex = Mutex()
     lateinit var data: StoreData
         private set
+    /** 数据版本号：每次 update/init 原地修改 StoreData 后自增，供 Compose 列表项订阅以触发重组 */
+    val version = mutableIntStateOf(0)
 
     fun init(ctx: Context) {
         context = ctx.applicationContext
@@ -55,6 +58,7 @@ object Store {
         }
         if (stuck > 0) android.util.Log.i("Store", "启动清理：重置 $stuck 个遗留的 generating 状态为 error")
         persistTextLocked(AppJson.encodeToString(StoreData.serializer(), data))
+        version.intValue++
         // 启动时清理孤儿图片（例如上次生成中途进程被杀）
         ImageRepo.gc(data.collectRefs())
     }
@@ -199,8 +203,11 @@ object Store {
      *  序列化与 store.json 写盘切到 Dispatchers.IO，防止解析小说等大 JSON 落盘阻塞主线程。 */
     suspend fun update(block: (StoreData) -> Unit) = mutex.withLock {
         block(data)
-        val text = AppJson.encodeToString(StoreData.serializer(), data)
-        withContext(Dispatchers.IO) { persistTextLocked(text) }
+        version.intValue++
+        // 内存修改在调用方线程持锁串行完成；整库序列化与写盘均在 IO 线程执行，避免大 JSON 阻塞 UI
+        withContext(Dispatchers.IO) {
+            persistTextLocked(AppJson.encodeToString(StoreData.serializer(), data))
+        }
     }
 
     private fun persistTextLocked(text: String) {
