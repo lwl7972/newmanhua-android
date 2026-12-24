@@ -1180,7 +1180,7 @@ private fun AssetsTab(
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 10.dp)) {
             items(shownAssets, key = { it.id }) { a ->
                 @Suppress("UNUSED_VARIABLE") val sv = Store.version.intValue
-                // 对齐 web AssetEditor：生成中隐藏旧图、禁用生图与增强按钮
+                // 对齐 web AssetEditor：生成中隐藏旧图、禁用生图（资产不做超清增强）
                 val isGenerating = a.status == "generating"
                 val refs = assetRefs(a)
                 val guard = assetGuard(a)
@@ -1196,7 +1196,7 @@ private fun AssetsTab(
                                     modifier = Modifier.size(64.dp).clip(RoundedCornerShape(6.dp))
                                         .clickable {
                                             val typeName = if (a.type == "character") "角色" else if (a.type == "scene") "场景" else "道具"
-                                            viewer = (if (Enhancer.isEnhanced(a.image)) "${a.name} · 增强前后对比" else "${a.name} · ${typeName}资产") to a.image
+                                            viewer = "${a.name} · ${typeName}资产" to a.image
                                         },
                                 )
                             } else {
@@ -1265,14 +1265,6 @@ private fun AssetsTab(
                                 pendingUpload = a.id to "image"
                                 pickImage.launch(arrayOf("image/*"))
                             }) { Text("传设定图") }
-                            if (!a.image.isNullOrBlank()) {
-                                TextButton(enabled = !isGenerating, onClick = {
-                                    runTask("增强资产 ${a.name}") { p ->
-                                        Enhancer.enhanceAsset(a.id, onProgress)
-                                        onRefresh(); onNotify("已增强，点图可左右对比")
-                                    }
-                                }) { Text("超清增强") }
-                            }
                         }
                         if (guard != null) Text(
                             "引用 $refs 页，未达出图门槛（${if (a.type == "scene") "场景需 ≥5 页" else "需 ≥2 页"}），跳过生图",

@@ -345,7 +345,8 @@ suspend fun generateAssetImage(assetId: String, onProgress: (String) -> Unit): S
     Store.update { st ->
         val a = st.activeProject()?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
             ?: return@update
-        a.image?.let { ImageRepo.delete(it) }
+        // 历史增强过的资产图一并删除原图与 _hd，避免重生成后残留孤儿
+        a.image?.let { ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(it))) }
         a.image = null; a.status = "generating"; a.error = null
     }
     try {

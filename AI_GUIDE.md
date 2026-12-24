@@ -306,3 +306,9 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **清空解析把图片一起清空**：`Store.clearProjectData()` 原先仅精准删除 `p.data` 中引用的图，且 `add()` 只展开一层 `_hd` 增强原图，二次增强（`_hd_hd`）与历史残留孤儿图会漏删；现改为先置 `p.data = null`、用 `ImageRepo.withOriginals()` 循环展开所有增强代原图精准删除，再执行 `ImageRepo.gc(d.collectRefs())` 清理该项目残留孤儿图（其他项目与画风参考图不受影响）；`ImageRepo.withOriginals` 与 `StoreData.collectRefs` 同步升级为循环展开；`NovelTab` 确认清空后额外清 Coil 内存/磁盘缓存，提示语改为「已清空项目解析数据及全部生成图（含增强图与参考图）」
 - **导出按页码递增创建时间与更新时间**：`AlbumExporter.exportToFolder` 以「导出时刻 - 导出页数 × 1 秒」为基准，逐页按 `(页码 - 首页码) × 1 秒` 递增设置时间戳；写入文件后通过 `ContentResolver.update` 更新 `DocumentsContract.Document.COLUMN_LAST_MODIFIED`（更新时间），并对外部存储公共目录 best-effort 同步 `MediaStore` 的 `DATE_ADDED`/`DATE_MODIFIED`（创建时间），确保文件管理器/相册按时间排序即按页码顺序；自定义 DocumentsProvider 不支持改时间时忽略失败、不影响导出
 - **顺带修复同名覆盖**：导出文件名固定按页码「项目名 001.png」递增，自定义水印名仅作为水印文字，不再导致多页互相覆盖；导出对话框说明与水印名称占位文案同步更新
+
+### 三十七、资产不做超清增强
+
+- **移除资产超清增强入口**：`AssetsTab` 资产卡片删除「超清增强」按钮（原先调用 `Enhancer.enhanceAsset`），资产卡片点击大图标题统一为「资产名 · 角色/场景/道具资产」（不再出现「增强前后对比」）；`Enhancer.enhanceAsset` 死代码同步删除
+- **保留范围**：分镜页单页「超清增强」与「批量超清增强」不变；`Enhancer.enhanceAllPages` 本就只处理分镜页、不含资产图
+- **顺带清理**：`Parser.generateAssetImage` 重生成前删除旧资产图时改用 `ImageRepo.withOriginals` 展开所有增强代，避免历史增强资产图残留孤儿文件

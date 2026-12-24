@@ -217,22 +217,7 @@ object Enhancer {
         return hd
     }
 
-    suspend fun enhanceAsset(assetId: String, onProgress: (String) -> Unit): String {
-        val asset = Store.data.activeProject()?.data?.let { dd ->
-            (dd.characters + dd.scenes + dd.props).find { it.id == assetId }
-        } ?: throw IllegalStateException("资产不存在")
-        val ref = asset.image ?: throw IllegalStateException("该资产尚未生成图片")
-        onProgress("超清增强资产「${asset.name}」")
-        val hd = enhanceRef(ref)
-        Store.update { d ->
-            d.activeProject()?.data?.let { dd ->
-                (dd.characters + dd.scenes + dd.props).find { it.id == assetId }?.image = hd
-            }
-        }
-        return hd
-    }
-
-    /** 批量增强分镜页（跳过已增强版，不含资产图，与 web 一致） */
+    /** 批量增强分镜页（跳过已增强版，不含资产图，资产不做超清增强） */
     suspend fun enhanceAllPages(
         onProgress: (String) -> Unit,
         onResult: (String, Boolean, String) -> Unit,
