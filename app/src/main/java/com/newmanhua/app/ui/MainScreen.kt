@@ -1573,21 +1573,39 @@ private fun StoryboardTab(
                     modifier = Modifier.fillMaxWidth(),
                     enabled = pages.isNotEmpty(),
                 ) { Text("批量生图${if (selectedPages.isNotEmpty()) "（已选 ${selectedPages.size} 行）" else "（全部未完成）"}") }
-                // 一键删除全部分镜图（页图 + 格图 + 增强原图），分镜描述数据保留
-                OutlinedButton(
-                    onClick = {
-                        askConfirm("一键删除全部分镜图？将清除所有页图与格图（含增强图与原图），分镜描述数据保留，此操作不可恢复。") {
-                            runTask("删除全部分镜图") {
-                                val n = Store.clearAllPageImages(tabProjectId)
-                                coil.ImageLoader(context).memoryCache?.clear()
-                                onRefresh(); onNotify("已删除 $n 页的全部分镜图（含格图，分镜数据保留）")
+                // 一键删除全部分镜图（页图 + 格图 + 增强原图）与一键删除已导出图片，分镜描述数据均保留
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            askConfirm("一键删除全部分镜图？将清除所有页图与格图（含增强图与原图），分镜描述数据保留，此操作不可恢复。") {
+                                runTask("删除全部分镜图") {
+                                    val n = Store.clearAllPageImages(tabProjectId)
+                                    coil.ImageLoader(context).memoryCache?.clear()
+                                    onRefresh(); onNotify("已删除 $n 页的全部分镜图（含格图，分镜数据保留）")
+                                }
                             }
-                        }
-                    },
-                    enabled = hasAnyImage,
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = AppColors.danger),
-                ) { Text("一键删除全部分镜图") }
+                        },
+                        enabled = hasAnyImage,
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AppColors.danger),
+                    ) { Text("一键删除全部分镜图", fontSize = 11.sp) }
+                    OutlinedButton(
+                        onClick = {
+                            val dir = Store.data.settings.exportDirUri
+                            if (dir.isBlank()) { onNotify("请先选择导出文件夹"); return@OutlinedButton }
+                            val projName = Store.activeProject()?.name ?: "漫画故事"
+                            askConfirm("一键删除已导出的图片？将删除导出文件夹下「$projName」子目录中本应用导出的 PNG，其他文件与分镜数据不受影响。") {
+                                runTask("删除已导出图片") {
+                                    val n = AlbumExporter.deleteExportedImages(context, android.net.Uri.parse(dir), projName)
+                                    onRefresh(); onNotify(if (n > 0) "已删除 $n 张导出图片" else "未找到可删除的导出图片")
+                                }
+                            }
+                        },
+                        enabled = Store.data.settings.exportDirUri.isNotBlank(),
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AppColors.danger),
+                    ) { Text("一键删除已导出图片", fontSize = 11.sp) }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     // 对齐 web batchEnhance：按钮在有分镜页时即可点击，无可增强页时提示「全部分镜页已是增强版，无需处理」
                     OutlinedButton(onClick = {
@@ -1764,6 +1782,7 @@ private fun StoryboardTab(
         var wmFontLocal by remember { mutableStateOf(Store.data.settings.wmFontSize) }
         var wmOpacPct by remember { mutableStateOf((Store.data.settings.wmOpacity * 100).toInt()) }
         var savedDir by remember { mutableStateOf(Store.data.settings.exportDirUri) }
+        var confirmDelExport by remember { mutableStateOf(false) }
         val pickDir = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri != null) {
                 runCatching {
@@ -1792,6 +1811,12 @@ private fun StoryboardTab(
                         Text(if (dirLabel.isEmpty()) "未选择导出文件夹" else "目标：$dirLabel",
                             fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         TextButton(onClick = { pickDir.launch(null) }) { Text("选择文件夹") }
+                        if (savedDir.isNotBlank()) {
+                            TextButton(
+                                onClick = { confirmDelExport = true },
+                                colors = ButtonDefaults.textButtonColors(contentColor = AppColors.danger),
+                            ) { Text("删除已导出", fontSize = 12.sp) }
+                        }
                     }
                     Text("导出范围（镜头序号）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1878,6 +1903,24 @@ private fun StoryboardTab(
             },
             dismissButton = { TextButton(onClick = { confirmExport = false }) { Text("返回") } },
         )
+        if (confirmDelExport) {
+            AlertDialog(
+                onDismissRequest = { confirmDelExport = false },
+                title = { Text("删除已导出的图片") },
+                text = { Text("将删除「$projName」子文件夹中本应用导出的 PNG（项目名 NNN.png），其他文件与分镜数据不受影响，此操作不可恢复。") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmDelExport = false
+                        val tree = android.net.Uri.parse(savedDir)
+                        runTask("删除已导出图片") {
+                            val n = AlbumExporter.deleteExportedImages(context, tree, projName)
+                            onRefresh(); onNotify(if (n > 0) "已删除 $n 张导出图片" else "未找到可删除的导出图片")
+                        }
+                    }) { Text("确定删除", color = AppColors.danger) }
+                },
+                dismissButton = { TextButton(onClick = { confirmDelExport = false }) { Text("取消") } },
+            )
+        }
     }
     if (confirmEnhance) {
         val todo = pages.count { !it.image.isNullOrBlank() && !Enhancer.isEnhanced(it.image) }

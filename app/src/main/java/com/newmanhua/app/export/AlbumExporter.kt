@@ -228,4 +228,31 @@ object AlbumExporter {
         }
         done to entries.size
     }
+
+    /** 一键删除当前项目在所选导出目录下的已导出图片：
+     *  仅删除「项目名」子文件夹内本应用导出的「项目名 NNN.png」，不动文件夹内其他文件与其他项目目录。 */
+    suspend fun deleteExportedImages(
+        context: Context,
+        treeUri: Uri,
+        projectName: String,
+    ): Int = withContext(Dispatchers.IO) {
+        val root = rootDocUri(treeUri)
+        val dir = listChildren(context, root).firstOrNull {
+            it.mime == DocumentsContract.Document.MIME_TYPE_DIR && it.name == projectName
+        } ?: return@withContext 0
+        val dirUri = docUri(treeUri, dir.docId)
+        val prefix = "$projectName "
+        val victims = listChildren(context, dirUri).filter { c ->
+            c.name.startsWith(prefix, ignoreCase = true) &&
+                c.name.endsWith(".png", ignoreCase = true) &&
+                c.mime != DocumentsContract.Document.MIME_TYPE_DIR
+        }
+        var deleted = 0
+        for (v in victims) {
+            if (runCatching {
+                    DocumentsContract.deleteDocument(context.contentResolver, docUri(treeUri, v.docId))
+                }.isSuccess) deleted++
+        }
+        deleted
+    }
 }

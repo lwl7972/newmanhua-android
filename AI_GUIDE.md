@@ -354,3 +354,8 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **一级入口**：分镜工作台「批量生图」下方新增醒目的「一键删除全部分镜图」按钮（仅存在页图或格图时可用），确认后删除并清空 Coil 内存缓存；移除原先藏在底部小按钮中的「清空页图」避免重复入口
 - **彻底覆盖**：新增 `Store.clearAllPageImages(projectId)`，遍历所有页同时收集 `pg.image` 与 `pn.image`，清空页图/格图与 `status`/`error` 后按 `ImageRepo.withOriginals` 展开全部增强代删除，并追加 `ImageRepo.gc` 清理残留孤儿图；分镜描述数据保留
 - **项目锁定**：`Store.clearPageImages` 增加 `projectId` 参数，单页清图按 `tabProjectId` 定位，防切项目串数据
+
+### 四十四、一键删除已导出的图片
+
+- **SAF 精准删除**：`AlbumExporter.deleteExportedImages` 在所选导出目录下定位「项目名」子文件夹，仅删除本应用导出的「项目名 NNN.png」文件（排除目录与其他文件），不动其他项目目录与用户文件；删除缺失时返回 0 并提示「未找到可删除的导出图片」
+- **双入口**：分镜工作台「一键删除全部分镜图」旁新增「一键删除已导出图片」按钮（已设置导出目录时可用）；「导出到文件夹」对话框目标目录行新增「删除已导出图片」入口，均带二次确认弹窗，删除后提示张数
