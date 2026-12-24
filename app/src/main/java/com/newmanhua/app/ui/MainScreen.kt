@@ -1667,6 +1667,8 @@ private fun StoryboardTab(
     var detailPageId by remember { mutableStateOf<String?>(null) }
     var viewer by remember { mutableStateOf<Pair<String, String?>?>(null) }
     var selectedPages by remember { mutableStateOf(setOf<String>()) }
+    var moreMenu by remember { mutableStateOf(false) }
+    var showGenSettings by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         PageHeading(
@@ -1675,34 +1677,82 @@ private fun StoryboardTab(
         )
         Spacer(Modifier.height(10.dp))
         Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     // 对齐 web seg-filter：状态过滤按钮带实时数量
                     listOf("全部" to pages.size, "未生成" to (pages.size - doneCount), "已生成" to doneCount)
                         .forEachIndexed { i, (label, count) ->
                             FilterChip(
                                 selected = filter == i,
                                 onClick = { filter = i },
-                                label = { Text("$label $count", fontSize = 12.sp) },
+                                label = { Text("$label $count", fontSize = 11.sp) },
+                                modifier = Modifier.weight(1f).height(32.dp),
                             )
                         }
-                }
-                StylePickerRow { sid ->
-                    onRefresh()
-                    onNotify(if (sid.isBlank()) "已切换为跟随全局画风" else "已切换画风：${Store.data.styles.find { it.id == sid }?.name ?: ""}")
-                }
-                // 对齐 web 分镜工作台「本模块生图模型」：选择即自动保存到 settings.pageModel
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("本模块生图模型", fontSize = 12.sp, color = AppColors.sub)
-                    Box(Modifier.weight(1f)) {
-                        val curModel = Store.data.settings.pageModel
-                        ModelSelect("", if (curModel.isBlank()) "默认（跟随上方）" else curModel,
-                            moduleImageOptions(curModel, Store.data.settings.imageModel), compact = true) { selected ->
-                                scope.launch {
-                                    Store.update { it.settings.pageModel = if (selected.startsWith("默认")) "" else selected }
-                                    onRefresh(); onNotify("分镜模块生图模型已保存")
-                                }
-                            }
+                    // 低频/危险操作统一收进「更多」，把屏幕空间还给分镜列表
+                    Box {
+                        IconButton(onClick = { moreMenu = true }, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = "更多操作")
+                        }
+                        DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false },
+                            modifier = Modifier.widthIn(min = 200.dp)) {
+                            DropdownMenuItem(
+                                text = { Text("批量超清增强") },
+                                enabled = pages.isNotEmpty(),
+                                onClick = {
+                                    moreMenu = false
+                                    if (doneCount <= enhancedCount) onNotify("全部分镜页已是增强版，无需处理")
+                                    else confirmEnhance = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("导出到文件夹") },
+                                enabled = doneCount > 0,
+                                onClick = { moreMenu = false; confirmExport = true },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("重生成描述词") },
+                                enabled = pages.isNotEmpty(),
+                                onClick = { moreMenu = false; confirmRegenDesc = true },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("删页区间") },
+                                enabled = pages.isNotEmpty(),
+                                onClick = { moreMenu = false; showDeleteRange = true },
+                            )
+                            HorizontalDivider(color = AppColors.border)
+                            // 一键删除全部分镜图（页图 + 格图 + 增强原图）与一键删除已导出图片，分镜描述数据均保留
+                            DropdownMenuItem(
+                                text = { Text("一键删除全部分镜图", color = AppColors.danger, fontSize = 13.sp) },
+                                enabled = hasAnyImage,
+                                onClick = {
+                                    moreMenu = false
+                                    askConfirm("一键删除全部分镜图？将清除所有页图与格图（含增强图与原图），分镜描述数据保留，此操作不可恢复。") {
+                                        runTask("删除全部分镜图") {
+                                            val n = Store.clearAllPageImages(tabProjectId)
+                                            coil.ImageLoader(context).memoryCache?.clear()
+                                            onRefresh(); onNotify("已删除 $n 页的全部分镜图（含格图，分镜数据保留）")
+                                        }
+                                    }
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("一键删除已导出图片", color = AppColors.danger, fontSize = 13.sp) },
+                                enabled = Store.data.settings.exportDirUri.isNotBlank(),
+                                onClick = {
+                                    moreMenu = false
+                                    val dir = Store.data.settings.exportDirUri
+                                    if (dir.isBlank()) { onNotify("请先选择导出文件夹"); return@DropdownMenuItem }
+                                    val projName = Store.activeProject()?.name ?: "漫画故事"
+                                    askConfirm("一键删除已导出的图片？将删除导出文件夹下「$projName」子目录中本应用导出的 PNG，其他文件与分镜数据不受影响。") {
+                                        runTask("删除已导出图片") {
+                                            val n = AlbumExporter.deleteExportedImages(context, android.net.Uri.parse(dir), projName)
+                                            onRefresh(); onNotify(if (n > 0) "已删除 $n 张导出图片" else "未找到可删除的导出图片")
+                                        }
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
                 Button(
@@ -1716,72 +1766,74 @@ private fun StoryboardTab(
                     },
                     modifier = Modifier.fillMaxWidth(),
                     enabled = pages.isNotEmpty(),
-                ) { Text("批量生图${if (selectedPages.isNotEmpty()) "（已选 ${selectedPages.size} 行）" else "（全部未完成）"}") }
-                // 一键删除全部分镜图（页图 + 格图 + 增强原图）与一键删除已导出图片，分镜描述数据均保留
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            askConfirm("一键删除全部分镜图？将清除所有页图与格图（含增强图与原图），分镜描述数据保留，此操作不可恢复。") {
-                                runTask("删除全部分镜图") {
-                                    val n = Store.clearAllPageImages(tabProjectId)
-                                    coil.ImageLoader(context).memoryCache?.clear()
-                                    onRefresh(); onNotify("已删除 $n 页的全部分镜图（含格图，分镜数据保留）")
-                                }
-                            }
-                        },
-                        enabled = hasAnyImage,
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AppColors.danger),
-                    ) { Text("一键删除全部分镜图", fontSize = 11.sp) }
-                    OutlinedButton(
-                        onClick = {
-                            val dir = Store.data.settings.exportDirUri
-                            if (dir.isBlank()) { onNotify("请先选择导出文件夹"); return@OutlinedButton }
-                            val projName = Store.activeProject()?.name ?: "漫画故事"
-                            askConfirm("一键删除已导出的图片？将删除导出文件夹下「$projName」子目录中本应用导出的 PNG，其他文件与分镜数据不受影响。") {
-                                runTask("删除已导出图片") {
-                                    val n = AlbumExporter.deleteExportedImages(context, android.net.Uri.parse(dir), projName)
-                                    onRefresh(); onNotify(if (n > 0) "已删除 $n 张导出图片" else "未找到可删除的导出图片")
-                                }
-                            }
-                        },
-                        enabled = Store.data.settings.exportDirUri.isNotBlank(),
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AppColors.danger),
-                    ) { Text("一键删除已导出图片", fontSize = 11.sp) }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // 对齐 web batchEnhance：按钮在有分镜页时即可点击，无可增强页时提示「全部分镜页已是增强版，无需处理」
-                    OutlinedButton(onClick = {
-                        if (doneCount <= enhancedCount) onNotify("全部分镜页已是增强版，无需处理")
-                        else confirmEnhance = true
-                    }, enabled = pages.isNotEmpty(), modifier = Modifier.weight(1f)) { Text("批量超清增强") }
-                    OutlinedButton(onClick = { confirmExport = true }, enabled = doneCount > 0, modifier = Modifier.weight(1f)) { Text("导出到文件夹") }
-                }
-                HorizontalDivider(color = AppColors.border)
-                QueueControlBar(onRefresh, onNotify)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    TextButton(onClick = { confirmRegenDesc = true }, enabled = pages.isNotEmpty(),
-                        contentPadding = PaddingValues(horizontal = 6.dp)) { Text("重生成描述词", fontSize = 12.sp) }
-                    TextButton(onClick = { showDeleteRange = true }, enabled = pages.isNotEmpty(),
-                        contentPadding = PaddingValues(horizontal = 6.dp)) { Text("删页区间", fontSize = 12.sp) }
-                    Spacer(Modifier.weight(1f))
-                    Text("并发", fontSize = 11.sp, color = AppColors.sub)
-                    IconButton(onClick = {
-                        concurrency = max(1, concurrency - 1)
-                        scope.launch {
-                            Store.update { it.settings.taskConcurrent = concurrency }
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) { Text("批量生图${if (selectedPages.isNotEmpty()) "（已选 ${selectedPages.size} 行）" else "（全部未完成）"}", fontSize = 13.sp) }
+                // 画风 / 本模块生图模型 / 并发 / 队列控制折叠为一行摘要，默认收起
+                Column {
+                    val curModel = Store.data.settings.pageModel.ifBlank { "默认（跟随上方）" }
+                    val curStyle = Store.data.styles.find { it.id == Store.data.settings.styleId }?.name ?: "跟随全局"
+                    Row(
+                        Modifier.fillMaxWidth().clickable { showGenSettings = !showGenSettings }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            "画风：$curStyle · 模型：$curModel · 并发 $concurrency",
+                            fontSize = 11.sp, color = AppColors.sub,
+                            modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Icon(
+                            if (showGenSettings) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            contentDescription = if (showGenSettings) "收起生成设置" else "展开生成设置",
+                            tint = AppColors.sub, modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    if (showGenSettings) {
+                        HorizontalDivider(color = AppColors.border)
+                        Spacer(Modifier.height(8.dp))
+                        StylePickerRow { sid ->
                             onRefresh()
+                            onNotify(if (sid.isBlank()) "已切换为跟随全局画风" else "已切换画风：${Store.data.styles.find { it.id == sid }?.name ?: ""}")
                         }
-                    }, modifier = Modifier.size(28.dp)) { Text("−", color = AppColors.text) }
-                    Text("$concurrency", fontSize = 13.sp, color = AppColors.text)
-                    IconButton(onClick = {
-                        concurrency = min(6, concurrency + 1)
-                        scope.launch {
-                            Store.update { it.settings.taskConcurrent = concurrency }
-                            onRefresh()
+                        Spacer(Modifier.height(6.dp))
+                        // 对齐 web 分镜工作台「本模块生图模型」：选择即自动保存到 settings.pageModel
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("本模块生图模型", fontSize = 12.sp, color = AppColors.sub)
+                            Box(Modifier.weight(1f)) {
+                                val rawModel = Store.data.settings.pageModel
+                                ModelSelect("", if (rawModel.isBlank()) "默认（跟随上方）" else rawModel,
+                                    moduleImageOptions(rawModel, Store.data.settings.imageModel), compact = true) { selected ->
+                                        scope.launch {
+                                            Store.update { it.settings.pageModel = if (selected.startsWith("默认")) "" else selected }
+                                            onRefresh(); onNotify("分镜模块生图模型已保存")
+                                        }
+                                    }
+                            }
                         }
-                    }, modifier = Modifier.size(28.dp)) { Text("＋", color = AppColors.text) }
+                        Spacer(Modifier.height(6.dp))
+                        HorizontalDivider(color = AppColors.border)
+                        QueueControlBar(onRefresh, onNotify)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Spacer(Modifier.weight(1f))
+                            Text("并发", fontSize = 11.sp, color = AppColors.sub)
+                            IconButton(onClick = {
+                                concurrency = max(1, concurrency - 1)
+                                scope.launch {
+                                    Store.update { it.settings.taskConcurrent = concurrency }
+                                    onRefresh()
+                                }
+                            }, modifier = Modifier.size(28.dp)) { Text("−", color = AppColors.text) }
+                            Text("$concurrency", fontSize = 13.sp, color = AppColors.text)
+                            IconButton(onClick = {
+                                concurrency = min(6, concurrency + 1)
+                                scope.launch {
+                                    Store.update { it.settings.taskConcurrent = concurrency }
+                                    onRefresh()
+                                }
+                            }, modifier = Modifier.size(28.dp)) { Text("＋", color = AppColors.text) }
+                        }
+                    }
                 }
             }
         }
@@ -1790,7 +1842,7 @@ private fun StoryboardTab(
             Text(if (pages.isEmpty()) "暂无分镜。先到「小说」页解析小说。" else "当前筛选下没有页面",
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(shown, key = { it.id }) { page ->
                     @Suppress("UNUSED_VARIABLE") val sv = Store.version.intValue
                     val no = pages.indexOfFirst { it.id == page.id } + 1
@@ -1844,10 +1896,14 @@ private fun StoryboardTab(
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Column {
-                                TextButton(onClick = { detailPageId = page.id }) { Text("详情") }
+                            Column(horizontalAlignment = Alignment.End) {
+                                val btnPad = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                                TextButton(onClick = { detailPageId = page.id }, contentPadding = btnPad) {
+                                    Text("详情", fontSize = 11.sp)
+                                }
                                 TextButton(
                                     enabled = !isGenerating,
+                                    contentPadding = btnPad,
                                     onClick = {
                                         runTask("生成第 $no 页") { p ->
                                             GenQueue.runSingle {
@@ -1856,9 +1912,10 @@ private fun StoryboardTab(
                                             onRefresh()
                                         }
                                     },
-                                ) { Text(if (isGenerating) "生成中…" else if (page.image.isNullOrBlank()) "智能生图" else "重新生图") }
+                                ) { Text(if (isGenerating) "生成中…" else if (page.image.isNullOrBlank()) "智能生图" else "重新生图", fontSize = 11.sp) }
                                 TextButton(
                                     enabled = !isGenerating,
+                                    contentPadding = btnPad,
                                     onClick = {
                                         // 对齐 web deleteFrom(idx)：与桌面端「向上合并」删除行等效，删除该行至末尾
                                         val label = if (no == pages.size) "第 $no 页" else "第 $no ~ ${pages.size} 页"
@@ -1869,7 +1926,7 @@ private fun StoryboardTab(
                                             }
                                         }
                                     },
-                                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                                ) { Text("删除", fontSize = 11.sp, color = MaterialTheme.colorScheme.error) }
                             }
                         }
                     }
