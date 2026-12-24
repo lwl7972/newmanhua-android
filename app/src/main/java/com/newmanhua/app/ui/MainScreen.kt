@@ -1010,14 +1010,35 @@ private fun NovelTab(
         )
     }
     deleteFor?.let { p ->
+        val exportDir = Store.data.settings.exportDirUri
         AlertDialog(
             onDismissRequest = { deleteFor = null },
             title = { Text("删除故事") },
-            text = { Text("删除故事「${p.name}」及其全部生成图？") },
+            text = {
+                Text(
+                    "删除故事「${p.name}」及其全部生成图？" +
+                        if (exportDir.isNotBlank())
+                            "\n同时删除导出目录中「${p.name}」子文件夹（含其中全部文件），此操作不可恢复。"
+                        else "此操作不可恢复。",
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     deleteFor = null
-                    scope.launch { Store.deleteProject(p.id); onRefresh(); onNotify("已删除项目及图片") }
+                    runTask("删除故事") {
+                        Store.deleteProject(p.id)
+                        val folderDeleted = if (exportDir.isNotBlank())
+                            AlbumExporter.deleteProjectFolder(context, android.net.Uri.parse(exportDir), p.name)
+                        else false
+                        onRefresh()
+                        onNotify(
+                            when {
+                                exportDir.isBlank() -> "已删除项目及图片"
+                                folderDeleted -> "已删除项目、图片及导出文件夹「${p.name}」"
+                                else -> "已删除项目及图片（导出目录中未找到可删除的「${p.name}」文件夹）"
+                            },
+                        )
+                    }
                 }) { Text("确定", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { deleteFor = null }) { Text("取消") } },
