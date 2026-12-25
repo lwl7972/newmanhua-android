@@ -548,8 +548,17 @@ object Prompts {
             if (merged.isNotEmpty()) merged[merged.lastIndex] += pendingPunct
             else merged.add(pendingPunct)
         }
-        return merged
+        // 逐字一致校验：忽略换行/空白与拆句时自动补齐的引号，字符序列必须与原文完全相同，
+        // 否则回退到原始行，绝不因拆句或合并丢字、改字
+        val originalLines = text.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+        return if (originalLines.joinToString("") { normalizeSentenceChars(it) } ==
+            merged.joinToString("") { normalizeSentenceChars(it) }
+        ) merged else originalLines
     }
+
+    /** 逐字比对时忽略空白与引号（拆句会给每句补齐引号，属格式而非原文内容） */
+    private fun normalizeSentenceChars(s: String): String =
+        s.filter { !it.isWhitespace() && it !in "「」『』【】" }
 
     private fun isPunctuationOnly(s: String): Boolean = s.none { it.isLetterOrDigit() }
 

@@ -12,7 +12,10 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
-import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.coroutines.CoroutineContext
 
@@ -35,13 +38,9 @@ object TaskMonitor {
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
     private val persistLock = Any()
-    // SimpleDateFormat 非线程安全：进度回调与界面格式化可能跨线程并发，改用 ThreadLocal 隔离
-    private val fmtTime = object : ThreadLocal<SimpleDateFormat>() {
-        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-    }
-    private val fmtFull = object : ThreadLocal<SimpleDateFormat>() {
-        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
-    }
+    // DateTimeFormatter 不可变且线程安全，避免 SimpleDateFormat 跨线程并发与可空告警
+    private val fmtTime = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.getDefault())
+    private val fmtFull = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
 
     /** 协程上下文元素：把每个任务的 id 绑定到其协程树，确保并发任务进度不串台。
      *  用 ThreadContextElement 在每次线程切换时同步 ThreadLocal，兼容非挂起的 onProgress 回调 */
@@ -169,10 +168,11 @@ object TaskMonitor {
     }
 
     fun formatTime(ms: Long, full: Boolean = false): String =
-        if (ms <= 0L) "" else (if (full) fmtFull.get() else fmtTime.get()).format(java.util.Date(ms))
+        if (ms <= 0L) "" else (if (full) fmtFull else fmtTime)
+            .format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalDateTime())
 
     private fun addLog(text: String) {
-        recentLogs.add(0, "${fmtTime.get().format(java.util.Date())}  ${text.take(160)}")
+        recentLogs.add(0, "${fmtTime.format(LocalDateTime.now())}  ${text.take(160)}")
         while (recentLogs.size > 40) recentLogs.removeAt(recentLogs.lastIndex)
     }
 

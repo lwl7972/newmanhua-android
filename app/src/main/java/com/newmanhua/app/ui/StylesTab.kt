@@ -54,10 +54,31 @@ fun StylesTab(
     var refError by remember { mutableStateOf<Pair<String, String>?>(null) }
     // 对齐 web StylesPage analyzed：图解析结果先确认，再「应用到当前编辑」或「新建为画风」
     var parsed by remember { mutableStateOf<Pair<String, String>?>(null) }
+    // 相册多选在部分机型会退化为单选，先暂存已选图片，支持多次「继续添加」累积到 6 张
+    var pendingImages by remember { mutableStateOf<List<ByteArray>>(emptyList()) }
+    var analyzing by remember { mutableStateOf(false) }
 
     fun startNew() {
         editing = Style(id = "st_${System.currentTimeMillis()}", name = "新画风", category = "用户", prompt = "")
         showEdit = true
+    }
+
+    fun startStyleAnalysis() {
+        val imgs = pendingImages
+        if (imgs.isEmpty() || analyzing) return
+        analyzing = true
+        // 走统一任务宿主：切后台不中断，通知栏与执行状态面板实时可见
+        runTask("图解析画风") { _ ->
+            try {
+                onProgress(if (imgs.size > 1) "综合解析 ${imgs.size} 张参考图画风" else "解析参考图画风")
+                val (name, prompt) = analyzeStyleFromImages(imgs, onProgress)
+                parsed = name to prompt
+                pendingImages = emptyList()
+                onNotify("解析完成（${imgs.size} 张图），请确认后应用")
+            } finally {
+                analyzing = false
+            }
+        }
     }
 
     // 上传画风参考图：直接打开相册选图，存入本地图片库并挂到该画风（对齐 web /styles/:id/ref-image/upload）
@@ -83,7 +104,7 @@ fun StylesTab(
         }
     }
 
-    // 图解析画风：直接打开图片相册多选（对齐 web /styles/analyze-style 多图数组，综合共同画风更稳）
+    // 图解析画风：直接打开图片相册选图，支持多次添加累积（对齐 web /styles/analyze-style 多图数组，最多 6 张）
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val uris = result.pickedUris()
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
@@ -95,17 +116,14 @@ fun StylesTab(
                 if (bytesList.isEmpty()) throw IllegalStateException("读取图片失败")
                 // 对齐 web uploadedImage：校验图片格式（PNG/JPG/GIF/WEBP/BMP）
                 if (bytesList.any { !isSupportedImage(it) }) throw IllegalStateException("不是支持的图片格式（PNG/JPG/GIF/WEBP/BMP）")
-                // 对齐 web /styles/analyze-style：一次最多解析 6 张图片
-                if (bytesList.size > 6) {
-                    onNotify("一次最多解析 6 张图片")
-                } else {
-                    onProgress(if (bytesList.size > 1) "综合解析 ${bytesList.size} 张参考图画风" else "解析参考图画风")
-                    val (name, prompt) = analyzeStyleFromImages(bytesList, onProgress)
-                    parsed = name to prompt
-                    onNotify("解析完成（${bytesList.size} 张图），请确认后应用")
-                }
+                // 对齐 web /styles/analyze-style：一次最多解析 6 张图片，超出丢弃并提示
+                val before = pendingImages.size
+                val combined = (pendingImages + bytesList).take(6)
+                pendingImages = combined
+                onNotify(if (before + bytesList.size > 6)
+                    "已选 ${combined.size} 张（最多 6 张），可点「开始解析」" else "已选 ${combined.size} 张，可继续添加或开始解析")
             } catch (e: Exception) {
-                onNotify("画风解析失败：${e.message?.take(120)}")
+                onNotify("选图失败：${e.message?.take(120)}")
             }
         }
     }
@@ -123,6 +141,20 @@ fun StylesTab(
                         Text("图解析")
                     }
                     Button(onClick = { startNew() }, modifier = Modifier.weight(1f)) { Text("新建") }
+                }
+                if (pendingImages.isNotEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("已选 ${pendingImages.size}/6 张", fontSize = 12.sp, color = AppColors.accentLight)
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { pickImage.launch(albumPickIntent(context, multiple = true)) },
+                            contentPadding = PaddingValues(horizontal = 6.dp)) { Text("继续添加", fontSize = 12.sp) }
+                        TextButton(onClick = { pendingImages = emptyList() },
+                            contentPadding = PaddingValues(horizontal = 6.dp)) { Text("清空", fontSize = 12.sp) }
+                        Button(onClick = { startStyleAnalysis() }, enabled = !analyzing,
+                            contentPadding = PaddingValues(horizontal = 10.dp)) {
+                            Text(if (analyzing) "解析中…" else "开始解析", fontSize = 12.sp)
+                        }
+                    }
                 }
                 // 对齐 web StylesPage「生图模型（留空 = 使用模型设置中的默认生图模型）」
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -20,6 +20,7 @@ fun albumPickIntent(context: Context, multiple: Boolean): Intent {
         addCategory(Intent.CATEGORY_OPENABLE)
         type = "image/*"
         putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
+        putExtra(Intent.EXTRA_LOCAL_ONLY, true)
     }
 }
 

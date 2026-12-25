@@ -461,3 +461,10 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **修复**：`Prompts.splitSentenceLines` 拆句后增加纯标点行合并——`isPunctuationOnly`（无字母/数字/汉字）的行并入紧邻下一行行首，末尾无下一行时并入上一行行尾；逐字不丢、不单独占格。如「……\n完了。」→「……完了。」（1 格）
 - **联动**：`autoPagePrompt` 的权威文字提取补上引号前前缀（如合并成「……「别叫我儿子。」」时，省略号作为旁白一起画出，不丢原文）
 - **生效方式**：需重新解析才改变格数；已解析项目可在分镜页逐页调整或重新解析
+
+### 六十、拆句逐字校验、图解析多图累积、递归删目录与并发时间格式
+
+- **拆句逐字一致校验**：`Prompts.splitSentenceLines` 拆句/补引号/纯标点合并后，用 `normalizeSentenceChars`（忽略空白与「」『』【】）比对原始行与结果字符序列；不一致则回退原始行，从根上守住「逐字保留原文」
+- **图解析多图累积**：`ACTION_PICK` 在部分相册忽略 `EXTRA_ALLOW_MULTIPLE`，`StylesTab` 改为先暂存已选 `ByteArray`，显示「已选 N/6 张」，支持「继续添加 / 清空 / 开始解析」，最多 6 张；解析在 `runTask` 之外的 `scope` 中带 `analyzing` 状态执行
+- **递归删导出目录**：`AlbumExporter.deleteProjectFolder` 改为 `deleteRecursive` 先删子文件与子目录再删项目文件夹，兼容不允许直接删非空目录的 SAF 供应商
+- **时间格式线程安全**：`TaskMonitor` 的 `SimpleDateFormat` ThreadLocal 改 `DateTimeFormatter`（不可变、线程安全），消除可空告警；`AlbumPicker` 回退分支补 `EXTRA_LOCAL_ONLY`

@@ -256,7 +256,16 @@ object AlbumExporter {
         deleted
     }
 
-    /** 删除项目时连同导出目录下「项目名」子文件夹一起删除（含其中全部文件，不留空目录）。
+    /** 先递归删除子项再删目录，兼容部分 SAF 供应商不允许直接删除非空目录的情况 */
+    private fun deleteRecursive(context: Context, treeUri: Uri, uri: Uri): Boolean {
+        val children = runCatching { listChildren(context, uri) }.getOrDefault(emptyList())
+        if (children.isNotEmpty()) {
+            if (children.any { !deleteRecursive(context, treeUri, docUri(treeUri, it.docId)) }) return false
+        }
+        return runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }.isSuccess
+    }
+
+    /** 删除项目时连同导出目录下「项目名」子文件夹一起删除（含其中全部文件与子目录，不留空目录）。
      *  SAF 权限失效或目录不存在时返回 false，不影响项目数据删除。 */
     suspend fun deleteProjectFolder(
         context: Context,
@@ -268,7 +277,7 @@ object AlbumExporter {
             val dir = listChildren(context, root).firstOrNull {
                 it.mime == DocumentsContract.Document.MIME_TYPE_DIR && it.name == projectName
             } ?: return@runCatching false
-            DocumentsContract.deleteDocument(context.contentResolver, docUri(treeUri, dir.docId))
+            deleteRecursive(context, treeUri, docUri(treeUri, dir.docId))
         }.getOrDefault(false)
     }
 }
