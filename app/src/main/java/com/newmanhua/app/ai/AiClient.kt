@@ -50,6 +50,12 @@ private fun isPreSendError(e: Throwable): Boolean =
         (e is IOException && Regex("EAI_AGAIN|ENOTFOUND|ECONNREFUSED", RegexOption.IGNORE_CASE)
             .containsMatchIn(e.message.orEmpty()))
 
+/** 网关层瞬时拒绝（502/503/504 通常未到达模型）可安全重试；超时/EOF/连接重置及 500 仍不重试，
+ *  避免服务端已接收请求时的重复生成与重复计费。 */
+fun isTransientError(e: Throwable): Boolean =
+    Regex("HTTP 50[234]|Bad Gateway|Service Unavailable|Gateway Timeout|服务暂时不可用|网关超时", RegexOption.IGNORE_CASE)
+        .containsMatchIn(e.message.orEmpty())
+
 /** 统一 fetch：发送前连接抖动退避重试 2 次（0.8s / 1.6s）；仍失败则给出含 URL 与原因的可操作中文诊断
  *  （对齐 web ai.ts doFetch）：长时间无响应提示换非推理模型，连接失败提示检查 Base URL / 网络 / 代理。 */
 private suspend fun <T> doFetch(url: String, block: () -> T): T {

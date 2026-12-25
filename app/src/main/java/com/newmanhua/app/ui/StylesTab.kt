@@ -53,7 +53,7 @@ fun StylesTab(
     var refBusy by remember { mutableStateOf<String?>(null) }
     var refError by remember { mutableStateOf<Pair<String, String>?>(null) }
     // 对齐 web StylesPage analyzed：图解析结果先确认，再「应用到当前编辑」或「新建为画风」
-    var parsed by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var parsed by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     // 相册多选在部分机型会退化为单选，先暂存已选图片，支持多次「继续添加」累积到 6 张
     var pendingImages by remember { mutableStateOf<List<ByteArray>>(emptyList()) }
     var analyzing by remember { mutableStateOf(false) }
@@ -71,8 +71,8 @@ fun StylesTab(
         runTask("图解析画风") { _ ->
             try {
                 onProgress(if (imgs.size > 1) "综合解析 ${imgs.size} 张参考图画风" else "解析参考图画风")
-                val (name, prompt) = analyzeStyleFromImages(imgs, onProgress)
-                parsed = name to prompt
+                val (name, prompt, negative) = analyzeStyleFromImages(imgs, onProgress)
+                parsed = Triple(name, prompt, negative)
                 pendingImages = emptyList()
                 onNotify("解析完成（${imgs.size} 张图），请确认后应用")
             } finally {
@@ -367,7 +367,7 @@ fun StylesTab(
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("取消") } },
         )
     }
-    parsed?.let { (name, prompt) ->
+    parsed?.let { (name, prompt, negative) ->
         AlertDialog(
             onDismissRequest = { parsed = null },
             title = { Text("解析结果") },
@@ -376,13 +376,17 @@ fun StylesTab(
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("名称：$name", fontWeight = FontWeight.Medium)
                     Text(prompt, fontSize = 12.sp)
+                    if (negative.isNotBlank()) {
+                        Text("负面约束：$negative", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     Text("提示：新建画风默认不直传参考图（与 Web 一致），可在画风卡片开启「直传」提升还原度。",
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    editing = Style(id = "st_${System.currentTimeMillis()}", name = name, category = "用户", prompt = prompt)
+                    editing = Style(id = "st_${System.currentTimeMillis()}", name = name, category = "用户",
+                        prompt = prompt, negative = negative.ifEmpty { null })
                     parsed = null; showEdit = true
                 }) { Text("应用到当前编辑") }
             },
@@ -390,7 +394,8 @@ fun StylesTab(
                 TextButton(onClick = {
                     scope.launch {
                         Store.update { d ->
-                            d.styles.add(Style(id = "st_${System.currentTimeMillis()}", name = name, category = "用户", prompt = prompt, enabled = true))
+                            d.styles.add(Style(id = "st_${System.currentTimeMillis()}", name = name, category = "用户",
+                                prompt = prompt, negative = negative.ifEmpty { null }, enabled = true))
                         }
                         parsed = null; onRefresh(); onNotify("已新建画风：$name")
                     }

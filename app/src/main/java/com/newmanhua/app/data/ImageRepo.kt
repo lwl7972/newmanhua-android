@@ -96,6 +96,36 @@ object ImageRepo {
         return "data:$mime;base64,$b64"
     }
 
+    /** 生图传参专用参考图 data URI：长边缩至 1024、JPEG q85（PNG 保留透明通道），
+     *  大幅减小多参考图时的请求体，降低超时/413 概率；不影响输出分辨率 */
+    fun dataUriForRef(ref: String?): String? {
+        val f = abs(ref) ?: return null
+        val keepPng = f.extension.equals("png", ignoreCase = true)
+        val mime = if (keepPng) "image/png" else "image/jpeg"
+        val bytes = try {
+            val bmp = android.graphics.BitmapFactory.decodeFile(f.absolutePath)
+            if (bmp != null) {
+                val maxSide = maxOf(bmp.width, bmp.height)
+                val scale = if (maxSide <= 1024) 1f else 1024f / maxSide
+                val scaled = if (scale < 1f)
+                    android.graphics.Bitmap.createScaledBitmap(
+                        bmp, maxOf(1, (bmp.width * scale).toInt()), maxOf(1, (bmp.height * scale).toInt()), true)
+                else bmp
+                val out = java.io.ByteArrayOutputStream()
+                val ok = scaled.compress(
+                    if (keepPng) android.graphics.Bitmap.CompressFormat.PNG else android.graphics.Bitmap.CompressFormat.JPEG,
+                    if (keepPng) 100 else 85, out,
+                )
+                if (scaled !== bmp) scaled.recycle()
+                bmp.recycle()
+                if (ok) out.toByteArray() else f.readBytes()
+            } else f.readBytes()
+        } catch (e: Exception) {
+            runCatching { f.readBytes() }.getOrDefault(ByteArray(0))
+        }
+        return "data:$mime;base64,${Base64.getEncoder().encodeToString(bytes)}"
+    }
+
     /** 增强版引用（_hd）→ 增强前原图引用；非增强版返回 null */
     fun originalOf(ref: String?): String? {
         if (ref == null) return null

@@ -371,6 +371,7 @@ object Prompts {
         if (lines.size <= 1) return desc
         val norm = { s: String -> Regex("[「」『』【】“”‘’\"。！？!?，,、；;：:…·—～~\\s]").replace(s, "") }
         val re = Regex("第[一二三四五六七八九1-9]格[：:]")
+        val renumberRe = Regex("^第[一二三四五六七八九1-9]格[：:]")
         val matches = re.findAll(desc).toList()
         if (matches.size != lines.size) return desc
         val blocks = matches.mapIndexed { i, m ->
@@ -392,10 +393,10 @@ object Prompts {
         }
         if (order.any { it == null }) return desc
         if (order.withIndex().all { (i, v) -> v == i }) return desc
-        val cn = listOf("一", "二", "三", "四")
+        val cn = listOf("一", "二", "三", "四", "五", "六", "七", "八", "九")
         val rebuilt = lines.indices.joinToString("") { j ->
             val bi = order.indexOf(j)
-            Regex("^第[一二三四1-4]格[：:]").replace(blocks[bi], "第${cn.getOrNull(j) ?: (j + 1)}格：")
+            renumberRe.replace(blocks[bi], "第${cn.getOrNull(j) ?: (j + 1).toString()}格：")
         }
         return prefix + rebuilt
     }
@@ -589,11 +590,18 @@ object Prompts {
             var kind = "narration"
             if (line.contains("「") || line.contains("『")) kind = "speech"
             else if (line.contains("【")) kind = "thought"
-            val speaker = if (kind == "narration") "" else (roleNames.getOrNull(i) ?: roleNames.firstOrNull() ?: "")
+            // 说话人按内容归属，不按格索引错位匹配：心声格按 S2C 规则取 role 第一位（心声发出者）；
+            // 台词格先看行内是否点名某角色，单角色时直接归属，多角色且未点名则不强行错配
+            val speaker = when {
+                kind == "narration" || roleNames.isEmpty() -> ""
+                kind == "thought" || roleNames.size == 1 -> roleNames.first()
+                else -> roleNames.firstOrNull { name -> line.contains(name) }.orEmpty()
+            }
             out.add(Bubble(
                 character = speaker.ifEmpty { null },
                 kind = kind,
-                text = stripTrailingPunctuation(applyBanned(line, bannedWords)),
+                // 原文唯一权威：逐字保留句末标点，只做违禁词 ~~ 标记
+                text = applyBanned(line, bannedWords),
                 position = posCycle[out.size % posCycle.size],
             ))
         }
@@ -601,7 +609,10 @@ object Prompts {
     }
 
     /** 分镜页生图提示词（对齐 web autoPagePrompt：参考图序号映射 + anchor 外貌要点 + 无图文字兜底） */
-    fun autoPagePrompt(page: Page, data: ProjectData, styleText: String, settings: Settings): String {
+    fun autoPagePrompt(
+        page: Page, data: ProjectData, styleText: String, settings: Settings,
+        orderedRefAssets: List<Asset> = emptyList(),
+    ): String {
         val charMap = data.characters.associateBy { it.id }
         val chars = page.panels.flatMap { it.characters }.mapNotNull { charMap[it] }.distinctBy { it.id }
         val scenes = page.panels.map { it.scene }.filter { it.isNotBlank() }
@@ -609,17 +620,27 @@ object Prompts {
         val refParts = mutableListOf<String>()
         val refChars = chars.filter { !it.image.isNullOrBlank() }
         val refScenes = scenes.filter { !it.image.isNullOrBlank() }
-        var refNo = 1
-        if (refChars.isNotEmpty()) refParts.add(
-            "角色参考图（按传参图片顺序一一对应）：" +
-                refChars.joinToString("、") { "第${refNo++}张=角色「${it.name}」" } +
-                "——每个角色的人物形象以对应序号参考图为准"
-        )
-        if (refScenes.isNotEmpty()) refParts.add(
-            "场景参考图：" +
-                refScenes.joinToString("、") { "第${refNo++}张=场景「${it.name}」" } +
-                "——环境以对应参考图为准"
-        )
+        if (orderedRefAssets.isNotEmpty()) {
+            // 严格按实际传参顺序生成序号映射，避免 maxRefs 截断或道具追加导致序号错位
+            val labels = orderedRefAssets.mapIndexed { idx, a ->
+                val type = when (a.type) { "character" -> "角色"; "scene" -> "场景"; else -> "道具" }
+                "第${idx + 1}张=$type「${a.name}」"
+            }
+            refParts.add("参考图（按实际传参顺序一一对应，共 ${orderedRefAssets.size} 张）：" +
+                labels.joinToString("、") + "——每个形象以对应序号参考图为准")
+        } else {
+            var refNo = 1
+            if (refChars.isNotEmpty()) refParts.add(
+                "角色参考图（按传参图片顺序一一对应）：" +
+                    refChars.joinToString("、") { "第${refNo++}张=角色「${it.name}」" } +
+                    "——每个角色的人物形象以对应序号参考图为准"
+            )
+            if (refScenes.isNotEmpty()) refParts.add(
+                "场景参考图：" +
+                    refScenes.joinToString("、") { "第${refNo++}张=场景「${it.name}」" } +
+                    "——环境以对应参考图为准"
+            )
+        }
         if (chars.isNotEmpty()) refParts.add(
             "【在场角色·外貌要点（最高优先级）】" +
                 chars.joinToString("；") { "「${it.name}」=${it.anchor.trim().ifEmpty { "（无描述）" }}" } +

@@ -38,6 +38,7 @@ suspend fun <T> retryRateLimit(
     attempts: Int,
     onProgress: (String) -> Unit,
     retryNonRateLimit: Boolean = false,
+    retryTransient: Boolean = false,
     providerId: String? = null,
     block: suspend () -> T,
 ): T {
@@ -53,7 +54,7 @@ suspend fun <T> retryRateLimit(
                 providerId?.let { providerCooldownUntil[it] = System.currentTimeMillis() + wait }
                 onProgress("触发限流，等待 ${wait / 1000} 秒后重试（${attempt + 1}/$attempts）")
                 delay(wait)
-            } else if (retryNonRateLimit && attempt < attempts - 1) {
+            } else if ((retryNonRateLimit || (retryTransient && isTransientError(e))) && attempt < attempts - 1) {
                 onProgress("请求失败，重试 ${attempt + 1}/$attempts：${e.message?.take(80)}")
                 delay(1000L * (attempt + 1))
             } else throw e
@@ -139,7 +140,22 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
             val info = str(item["information"])
             val prev = roles[nm]
             if (prev == null) roles[nm] = occ to info
-            else roles[nm] = (prev.first.ifEmpty { occ }) to (prev.second.ifEmpty { info })
+            else {
+                // 跨块角色信息合并：后续块新出现的描写（换装、配饰等）按片段去重追加，不丢新细节
+                val mergedInfo = when {
+                    info.isBlank() || info == prev.second -> prev.second
+                    prev.second.isBlank() -> info
+                    else -> {
+                        val existing = prev.second
+                        val added = info.split(Regex("[、，,；;。\\n]+"))
+                            .map { it.trim() }.filter { it.isNotEmpty() && !existing.contains(it) }
+                            .distinct()
+                        if (added.isEmpty()) existing
+                        else (existing + "；" + added.joinToString("、")).take(1200)
+                    }
+                }
+                roles[nm] = (prev.first.ifEmpty { occ }) to mergedInfo
+            }
         }
         val cnameByNum = mutableMapOf<String, String>()
         for (e in (obj["environment"] as JsonArray)) {
@@ -194,17 +210,18 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     }
     fun rechunk(lines: List<String>): List<List<String>> {
         if (lines.size <= maxShotLines) return listOf(lines)
+        // 优先填满 maxShotLines 以减少碎片页；仅当该切点引号未闭合时向前回退到最近闭合点
         val parts = mutableListOf<List<String>>()
-        val cur = mutableListOf<String>()
-        for (l in lines) {
-            cur.add(l)
-            if (cur.size >= 2 && openCount(cur.joinToString("")) <= 0) {
-                parts.add(cur.toList()); cur.clear()
+        var start = 0
+        while (start < lines.size) {
+            if (lines.size - start <= maxShotLines) {
+                parts.add(lines.subList(start, lines.size))
+                break
             }
-        }
-        if (cur.isNotEmpty()) {
-            if (cur.size <= maxShotLines) parts.add(cur)
-            else for (i in cur.indices step maxShotLines) parts.add(cur.subList(i, minOf(i + maxShotLines, cur.size)))
+            var take = maxShotLines
+            while (take > 1 && openCount(lines.subList(start, start + take).joinToString("")) > 0) take--
+            parts.add(lines.subList(start, start + take))
+            start += take
         }
         return parts
     }
@@ -267,15 +284,26 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
             brief = v.first, anchor = v.second, prompt = v.second,
         )
     }.toMutableList()
-    val usedCnames = shots.map { it.third }.filter { it.isNotEmpty() }.toSet()
+    val normEnv = { s: String -> Regex("\\s+").replace(s, "").trim() }
+    val usedNorm = shots.map { normEnv(it.third) }.filter { it.isNotEmpty() }.toSet()
     val envNames = envs.keys.toList()
-    val scenes = envNames.filter { it in usedCnames }.mapIndexed { j, name ->
+    val scenes = envNames.filter { normEnv(it) in usedNorm }.mapIndexed { _, name ->
         val idx = envNames.indexOf(name)
         Asset(
             id = "sc_${String.format("%03d", idx + 1)}", type = "scene", name = name,
             anchor = envs[name].orEmpty(), prompt = envs[name].orEmpty(),
         )
     }.toMutableList()
+    // 兜底：分镜引用了但环境表未精确命中的场景名，补建资产，避免页面场景引用落空
+    val builtNorm = scenes.map { normEnv(it.name) }.toSet()
+    for (cname in shots.map { it.third }.distinct()) {
+        if (cname.isEmpty() || normEnv(cname) in builtNorm) continue
+        val desc = envs.entries.firstOrNull { normEnv(it.key) == normEnv(cname) }?.value.orEmpty()
+        scenes.add(Asset(
+            id = "sc_extra_${String.format("%03d", scenes.size + 1)}", type = "scene", name = cname,
+            anchor = desc, prompt = desc,
+        ))
+    }
     // 旧资产图迁移（对齐 web mkAsset）：同 id 优先、同 name 兜底，重复解析不丢已有图与参考
     val prevAssets = project.data?.let { it.characters + it.scenes + it.props } ?: emptyList()
     if (prevAssets.isNotEmpty()) {
@@ -383,7 +411,7 @@ suspend fun generateAssetImage(
     val refs = mutableListOf<String>()
     // 默认对齐 web：资产生图只传形象参考图与 refAssetIds，不传画风参考图（画风仅由提示词文字约束）
     // 形象参考图不受 maxRefs 配额限制，maxRefs 仅控制后续 refAssetIds 的追加数量
-    asset.refImage?.let { ImageRepo.dataUri(it) }?.let { refs.add(it) }
+    asset.refImage?.let { ImageRepo.dataUriForRef(it) }?.let { refs.add(it) }
     // 形象参考资产（对齐 web refAssetIds）：把这些资产的当前图一并作为参考传入
     if (!asset.refAssetIds.isNullOrEmpty()) {
         val all = d.project(projectId)?.data?.let { dd -> dd.characters + dd.scenes + dd.props } ?: emptyList()
@@ -392,20 +420,25 @@ suspend fun generateAssetImage(
             val ra = all.find { it.id == rid } ?: continue
             // 同一 identity 的不同造型之间不传图（对齐 web）：避免编辑通道整张复刻参考图把年长造型带回童年脸
             if (!asset.identity.isNullOrBlank() && ra.identity == asset.identity) continue
-            val uri = ra.image?.let { ImageRepo.dataUri(it) } ?: continue
+            val uri = ra.image?.let { ImageRepo.dataUriForRef(it) } ?: continue
             refs.add(uri)
         }
     }
+    val refPurpose = when (asset.type) {
+        "character" -> "仅用于保持人物长相与形象的一致性，脸型五官以参考图为准"
+        "scene" -> "仅用于保持场景环境与陈设布局的一致性"
+        else -> "仅用于保持道具造型与材质的一致性"
+    }
     var prompt = Prompts.buildAssetPrompt(asset, styleText, sheet) +
-        (if (refs.isNotEmpty()) "\n（附参考图：仅用于保持人物长相与形象的一致性，脸型五官以参考图为准；服装、画风与构图仍严格按上面的描述执行）" else "")
+        (if (refs.isNotEmpty()) "\n（附参考图：$refPurpose；其他细节、画风与构图仍严格按上面的描述执行）" else "")
     // 可选高还原模式：画风卡片开启「参考图直传」时，把画风参考图追加到 refs 末尾
     Store.styleRefDirectUri()?.let { styleUri ->
         refs.add(styleUri)
-        prompt += "\n【附加画风参考图·最高优先级】本次最后一张（第 ${refs.size} 张）为画风参考图，仅用于统一线条粗细、上色技法、配色、阴影与质感，严禁复刻其中的人物长相、服装、动作、场景或构图；前面的形象参考图仍用于保持角色一致性。画风文字中的最高优先级规则（如火柴肢、脸型基准）与参考图画风共同生效，冲突时以文字规则为准。"
+        prompt += "\n【附加画风参考图·最高优先级】本次最后一张（第 ${refs.size} 张）为画风参考图，仅用于统一线条粗细、上色技法、配色、阴影与质感，严禁复刻其中的人物长相、服装、动作、场景或构图；前面的参考图仍按上述用途保持形象/环境/道具一致性。画风文字中的最高优先级规则（如火柴肢、脸型基准）与参考图画风共同生效，冲突时以文字规则为准。"
     }
 
     onProgress("生成资产图「${asset.name}」")
-    val image = retryRateLimit(6, onProgress, providerId = provider.id) {
+    val image = retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
         generateImage(
             provider, imageModel, prompt, settings.imageSize, "3:2",
             refs, "assets", "${asset.type}_${asset.name}_${asset.id}",
@@ -471,13 +504,14 @@ suspend fun generatePageImage(
     // 参考图顺序 角色→场景→重要道具，序号从第 1 张开始映射，上限 assetMaxRefs
     for (a in boundAssets) {
         if (refs.size >= assetMaxRefs) break
-        val uri = a.image?.let { ImageRepo.dataUri(it) } ?: continue
+        val uri = a.image?.let { ImageRepo.dataUriForRef(it) } ?: continue
         refs.add(uri); refIds.add(a.id)
     }
     // 空白手动提示词视为未设置（对齐 web `||` 回退语义）
+    val refAssets = refIds.mapNotNull { id -> charMap[id] ?: propMap[id] ?: data.scenes.find { it.id == id } }
     val override = data.pages[pageIdx].promptOverride?.trim()?.takeIf { it.isNotBlank() }
     var prompt = override
-        ?: Prompts.autoPagePrompt(data.pages[pageIdx], data, Store.currentStyleText(), settings)
+        ?: Prompts.autoPagePrompt(data.pages[pageIdx], data, Store.currentStyleText(), settings, refAssets)
     if (styleUri != null) {
         refs.add(styleUri)
         prompt += "\n【附加画风参考图·最高优先级】本次最后一张（第 ${refs.size} 张）为画风参考图，仅用于统一线条粗细、上色技法、配色、阴影与质感，严禁复刻其中的人物长相、服装、动作、场景或构图；前面的第 1~${refs.size - 1} 张仍按上文序号映射作为角色/场景/道具形象参考。画风文字中的最高优先级规则（如火柴肢、脸型基准）与参考图画风共同生效，冲突时以文字规则为准。"
@@ -492,7 +526,7 @@ suspend fun generatePageImage(
         }
     }
     onProgress("生成第 ${pageIdx + 1} 页（参考图 ${refs.size} 张${if (styleUri != null) "，含画风参考" else ""}）")
-    val image = retryRateLimit(6, onProgress, providerId = provider.id) {
+    val image = retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
         generateImage(
             provider, imageModel, prompt, settings.imageSize, settings.imageRatio.ifEmpty { "3:2" },
             refs, "pages", "page_${String.format("%02d", pageIdx + 1)}_$pageId",

@@ -483,3 +483,12 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **老用户一次性迁移**：`Settings` 新增 `stylesPruned: Boolean = false`；`Store.mergeBuiltin` 在 `!stylesPruned` 时删除除目标画风外的所有系统/用户画风及其参考图（含 `_hd` 增强原图），强制目标画风启用并设为默认、清空项目级 `styleId`，打标后不再干预用户后续新建画风；`Store.init` 因 `migratedOnLoad` 立即写盘，避免重启重复迁移
 - **文案**：`StylesTab` 顶部说明改为当前仅保留目标画风；图解析与新建画风功能保留
 - **注意**：此举主动偏离 web 参照（web 仍有 13 条系统画风），「恢复内置配置」也会恢复到仅含目标画风的内置清单
+
+### 六十三、五环节全链路质量与稳定性优化（v0.1.171）
+
+- **分镜提示词**：`Prompts.fixFjcDescOrder` 中文数字与重排正则扩到 1~9 格（原仅 1~4）；`autoPagePrompt` 新增 `orderedRefAssets` 参数，按 `Parser.generatePageImage` 实际传参顺序生成「第N张=…」映射，消除 `maxRefs` 截断与道具追加导致的序号错位；`shotTextToBubbles` 不再 `stripTrailingPunctuation`（逐字保留原文标点），说话人改为按内容归属（心声取 role 第一位、台词按行内点名或单角色归属）
+- **分格**：`Parser.rechunk` 优先填满 `maxShotLines` 再切页，仅在引号未闭合时回退到最近闭合点，减少碎片页
+- **资产解析**：`ExtraTasks.reextractAsset` 增加 `numberedNovelCache`（key=项目/小说哈希/maxPanels，上限 8 项）避免逐资产重复格式化整本小说；`Parser.analyzeNovel` 跨块角色 `information` 按片段去重合并新描写（上限 1200 字）；场景名归一化（去空白）匹配并兜底补建 `sc_extra_*` 场景资产，避免页面场景引用落空
+- **画风解析**：`style_analyze.txt` 统一甲体系术语为「极简符号化五官」，输出新增 `negative` 画法禁忌；`analyzeStyleFromImages` 返回 `Triple(name, prompt, negative)` 并在疑似非视觉模型报错时给出明确模型切换提示；`StylesTab` 解析结果弹窗与新建/应用均带入 negative
+- **生图**：`ImageRepo.dataUriForRef` 长边缩至 1024、JPEG q85（PNG 保留透明），资产生图/分镜生图/画风直传参考图统一改用它，减小请求体；`Parser.generateAssetImage` 按资产类型区分参考图用途说明；`retryRateLimit` 新增 `retryTransient`，仅对网关层 502/503/504 重试（超时/EOF/500 仍不重试，避免重复生成与重复计费）
+- **口径**：跨块角色合并、场景兜底补建、negative 输出、网关重试为主动优化，与 web 存在细节差异；其余为纯质量修复

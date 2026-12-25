@@ -16,6 +16,9 @@ private fun jStr(s: String) = JsonPrimitive(s)
 private fun textOf(e: kotlinx.serialization.json.JsonElement?): String = (e as? JsonPrimitive)?.content?.trim() ?: ""
 private fun msg(role: String, content: String) = jObj("role" to jStr(role), "content" to jStr(content))
 
+/** 资产重提取的整本小说编号句子缓存：同一项目小说/maxPanels 未变时避免逐个资产重复全量格式化 */
+private val numberedNovelCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
+
 /** 按当前分镜重建 FJC 描述词（对齐 web /pages/descs/regenerate） */
 suspend fun regenerateDescs(projectId: String, clearOverride: Boolean, onProgress: (String) -> Unit): String =
     withContext(Dispatchers.IO) {
@@ -410,14 +413,19 @@ suspend fun reextractAsset(
     val settings = d.settings
     val styleText = Store.currentStyleText()
     val (provider, chatModel) = resolveModel(settings.chatModel, "chat")
-    val sentences = formatOneSentencePerLine(novel)
-    val numbered = sentences.lines().mapIndexed { i, s -> "${i + 1}|${s}" }.joinToString("\n")
     // 提取范围提示（逐字对齐 web pageRangeNoteOf）：只提取会画成分镜的前 100 页范围内的描写
     val mp = maxOf(1, settings.maxPanels)
-    val totalSentences = sentences.lines().size
-    val upper = minOf(totalSentences, 100 * mp)
-    val rangeNote = if (totalSentences <= upper) "" else
-        "\n\n【资产提取范围·最高优先级】输入文本每行开头的数字是句子编号。分页规则：每格对应 1 句、每页 1~$mp 格，前 100 页最远覆盖到前 $upper 句。只提取在这前 $upper 句范围内出现过的角色/场景/道具：范围内出现的（哪怕只出现一两次）都要列出，宁多勿漏；第 $upper 句之后才出现的资产一律不要提取——那之后的剧情不会生成分镜，其中的人和物不会被绘制。人物表 people、造型时间线与例外句也只描述范围内的出场与换装。主次（major/minor）由系统按原文出现次数统一判定，你无需判断。"
+    val cacheKey = "$projectId|${novel.length}|${novel.hashCode()}|$mp"
+    if (numberedNovelCache.size > 8) numberedNovelCache.clear()
+    val (numbered, rangeNote) = numberedNovelCache.getOrPut(cacheKey) {
+        val sentences = formatOneSentencePerLine(novel)
+        val numberedText = sentences.lines().mapIndexed { i, s -> "${i + 1}|${s}" }.joinToString("\n")
+        val totalSentences = sentences.lines().size
+        val upper = minOf(totalSentences, 100 * mp)
+        val note = if (totalSentences <= upper) "" else
+            "\n\n【资产提取范围·最高优先级】输入文本每行开头的数字是句子编号。分页规则：每格对应 1 句、每页 1~$mp 格，前 100 页最远覆盖到前 $upper 句。只提取在这前 $upper 句范围内出现过的角色/场景/道具：范围内出现的（哪怕只出现一两次）都要列出，宁多勿漏；第 $upper 句之后才出现的资产一律不要提取——那之后的剧情不会生成分镜，其中的人和物不会被绘制。人物表 people、造型时间线与例外句也只描述范围内的出场与换装。主次（major/minor）由系统按原文出现次数统一判定，你无需判断。"
+        numberedText to note
+    }
     val msgs = Prompts.buildAssetReextractMessages(numbered, asset, styleText, d.bannedWords, rangeNote)
     val obj = retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
         onProgress("重新提取「${asset.name}」设定")
@@ -498,21 +506,33 @@ fun isSupportedImage(buf: ByteArray): Boolean {
         (buf[0] == 0x42.toByte() && buf[1] == 0x4d.toByte())
 }
 
-suspend fun analyzeStyleFromImages(images: List<ByteArray>, onProgress: (String) -> Unit): Pair<String, String> =
+suspend fun analyzeStyleFromImages(images: List<ByteArray>, onProgress: (String) -> Unit): Triple<String, String, String> =
     withContext(Dispatchers.IO) {
         val d = Store.data
         val (provider, model) = resolveModel(d.settings.styleModel.ifEmpty { d.settings.chatModel }, "chat")
         val dataUris = images.take(6).map { "data:${imageMimeOf(it)};base64," + Base64.getEncoder().encodeToString(it) }
         val msgs = Prompts.buildStyleAnalyzeMessages(dataUris)
         onProgress(if (images.size > 1) "正在综合解析 ${images.size} 张参考图的画风" else "正在解析参考图画风")
-        val raw = retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
-            chat(provider, model, msgs, minOf(provider.maxTokens ?: d.settings.maxTokens, 4096))
+        val raw = try {
+            retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
+                chat(provider, model, msgs, minOf(provider.maxTokens ?: d.settings.maxTokens, 4096))
+            }
+        } catch (e: Exception) {
+            if (Regex("image_url|不支持图片| vision|multimodal|invalid image|图片输入|image input", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(e.message.orEmpty())) {
+                throw IllegalStateException(
+                    "画风解析模型「$model」可能不支持图片输入，请在「设置 → 画风解析模型」选择视觉模型（默认 lingke:gem-3.8-flash）",
+                    e,
+                )
+            }
+            throw e
         }
         val obj = Prompts.extractJson(raw)
         val name = textOf(obj["name"]).ifEmpty { "解析画风" }
         val prompt = textOf(obj["prompt"])
+        val negative = textOf(obj["negative"])
         if (prompt.isEmpty()) throw IllegalStateException("画风解析结果为空")
-        name to prompt
+        Triple(name, prompt, negative)
     }
 
 /** 生成画风参考图（对齐 web /styles/:id/generate-ref） */
@@ -530,7 +550,7 @@ suspend fun generateStyleRef(styleId: String, onProgress: (String) -> Unit): Str
     }
     onProgress("生成画风参考图「${style.name}」")
     val prompt = Prompts.buildStyleRefPrompt(style.name, style.prompt)
-    val ref = retryRateLimit(6, onProgress, providerId = provider.id) {
+    val ref = retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
         generateImage(provider, model, prompt, settings.imageSize, "3:4", emptyList(), "styles", "style_${style.id}_${style.name}")
     }
     Store.update { d ->

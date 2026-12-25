@@ -263,7 +263,7 @@ object Store {
 
     /** 高还原模式下追加到生图 refs 末尾的画风参考图 data URI；未开启或无图返回 null */
     fun styleRefDirectUri(): String? =
-        currentStyle()?.takeIf { it.useRefImage }?.refImage?.let { ImageRepo.dataUri(it) }
+        currentStyle()?.takeIf { it.useRefImage }?.refImage?.let { ImageRepo.dataUriForRef(it) }
 
     /** 持久化：内存修改与图片删除/GC 全部在 IO 线程持锁串行执行，避免删项目/清空/GC 阻塞主线程；
      *  整库写盘由 [schedulePersist] 合并防抖后执行，结构性关键改动传 immediate=true 立即落盘。 */
