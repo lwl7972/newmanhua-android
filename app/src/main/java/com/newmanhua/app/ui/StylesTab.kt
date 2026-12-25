@@ -131,7 +131,7 @@ fun StylesTab(
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         PageHeading(
             "画风库（${styles.size}）",
-            "管理全部画风资源，启用的排在前面。内置 ${styles.count { it.category == "系统" }} 个系统画风，可启用/停用，但不可修改或删除。支持上传图片（最多 6 张，建议包含全身/中远景和近景特写等不同景别的截图）解析画风；参考图生成可在「模型设置」分别指定模型，生成在后台队列执行；画风必须有画风要求才能生成。",
+            "管理全部画风资源，启用的排在前面。内置 ${styles.count { it.category == "系统" }} 个系统画风，可启用/停用，但不可修改或删除。支持上传图片（最多 6 张，建议包含全身/中远景和近景特写等不同景别的截图）解析画风；参考图生成可在「模型设置」分别指定模型，生成在后台队列执行；画风必须有画风要求才能生成。默认仅以文字提示词约束生图（与 Web 一致）；需要更高画风还原度时，可在画风卡片开启「参考图直传」，资产生图与分镜生图会额外附带该画风的参考图。",
         )
         Spacer(Modifier.height(10.dp))
         Card(Modifier.fillMaxWidth()) {
@@ -249,6 +249,18 @@ fun StylesTab(
                             TextButton(onClick = { uploadRefFor = s; pickRefImage.launch(albumPickIntent(context, multiple = false)) }) {
                                 Text(if (s.refImage == null) "上传参考图" else "换参考图")
                             }
+                            TextButton(onClick = {
+                                scope.launch {
+                                    Store.update { d ->
+                                        d.styles.find { it.id == s.id }?.let { it.useRefImage = !it.useRefImage }
+                                    }
+                                    onRefresh()
+                                    onNotify(if (!s.useRefImage)
+                                        "已开启参考图直传：${s.name}（需有参考图才生效）" else "已关闭参考图直传：${s.name}")
+                                }
+                            }, colors = ButtonDefaults.textButtonColors(
+                                contentColor = if (s.useRefImage) AppColors.accentLight else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )) { Text(if (s.useRefImage) "直传：开" else "直传：关") }
                             if (s.refImage != null) {
                                 TextButton(onClick = { confirmClearRef = s }) { Text("清空参考图") }
                             }
@@ -364,6 +376,8 @@ fun StylesTab(
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("名称：$name", fontWeight = FontWeight.Medium)
                     Text(prompt, fontSize = 12.sp)
+                    Text("提示：新建画风默认不直传参考图（与 Web 一致），可在画风卡片开启「直传」提升还原度。",
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
             confirmButton = {
@@ -395,6 +409,7 @@ private fun StyleEditDialog(draft: Style, onSave: (Style) -> Unit, onClose: () -
     var prompt by remember { mutableStateOf(draft.prompt) }
     var negative by remember { mutableStateOf(draft.negative.orEmpty()) }
     var enabled by remember { mutableStateOf(draft.enabled) }
+    var useRefImage by remember { mutableStateOf(draft.useRefImage) }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text(if (draft.id.startsWith("st_") && draft.prompt.isEmpty()) "新建画风" else "编辑画风") },
@@ -410,6 +425,15 @@ private fun StyleEditDialog(draft: Style, onSave: (Style) -> Unit, onClose: () -
                     Checkbox(checked = enabled, onCheckedChange = { enabled = it })
                     Text("启用该画风")
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = useRefImage, onCheckedChange = { useRefImage = it })
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("参考图直传（高还原模式）", fontSize = 13.sp)
+                        Text("开启后资产生图与分镜生图会额外附带本画风参考图，提升还原度；默认关闭，与 Web 一致。需先上传或生成参考图才生效。",
+                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
         },
         confirmButton = {
@@ -418,6 +442,7 @@ private fun StyleEditDialog(draft: Style, onSave: (Style) -> Unit, onClose: () -
                 onSave(draft.copy(
                     name = name.trim(), description = desc.trim(), prompt = prompt.trim(),
                     negative = negative.trim().ifEmpty { null }, enabled = enabled,
+                    useRefImage = useRefImage,
                 ))
             }) { Text("保存") }
         },

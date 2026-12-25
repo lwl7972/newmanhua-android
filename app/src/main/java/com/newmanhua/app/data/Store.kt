@@ -167,7 +167,7 @@ object Store {
                 // 系统画风缺失时插到最前（对齐 web migrate unshift）；用户画风缺失时追加尾部
                 if (bs.category == "系统") cur.styles.add(0, bs) else cur.styles.add(bs)
             } else if (bs.category == "系统") {
-                // 系统画风只读：内容强制以内置为准（对齐 web migrate），enabled/refImage 保留用户状态
+                // 系统画风只读：内容强制以内置为准（对齐 web migrate），enabled/refImage/useRefImage 保留用户状态
                 val cs = cur.styles[idx]
                 cs.name = bs.name; cs.prompt = bs.prompt; cs.description = bs.description
                 cs.negative = bs.negative; cs.category = bs.category
@@ -235,6 +235,14 @@ object Store {
         if (!neg.isNullOrBlank()) text += "。负面约束（画面中绝对不要出现）：$neg"
         return text
     }
+
+    /** 高还原模式（可选偏离 web）：当前生效画风开启参考图直传且已上传/生成参考图时为 true */
+    fun styleRefDirectEnabled(): Boolean =
+        currentStyle()?.let { it.useRefImage && !it.refImage.isNullOrBlank() } == true
+
+    /** 高还原模式下追加到生图 refs 末尾的画风参考图 data URI；未开启或无图返回 null */
+    fun styleRefDirectUri(): String? =
+        currentStyle()?.takeIf { it.useRefImage }?.refImage?.let { ImageRepo.dataUri(it) }
 
     /** 持久化：内存修改与图片删除/GC 全部在 IO 线程持锁串行执行，避免删项目/清空/GC 阻塞主线程；
      *  整库写盘由 [schedulePersist] 合并防抖后执行，结构性关键改动传 immediate=true 立即落盘。 */

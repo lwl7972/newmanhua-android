@@ -381,7 +381,7 @@ suspend fun generateAssetImage(
     val sheet = caps?.assetStyle?.let { it == "sheet" } ?: (provider.id != "agnes")
     val maxRefs = maxOf(0, caps?.maxRefs ?: 4)
     val refs = mutableListOf<String>()
-    // 对齐 web：资产生图只传形象参考图与 refAssetIds，不传画风参考图（画风仅由提示词文字约束）
+    // 默认对齐 web：资产生图只传形象参考图与 refAssetIds，不传画风参考图（画风仅由提示词文字约束）
     // 形象参考图不受 maxRefs 配额限制，maxRefs 仅控制后续 refAssetIds 的追加数量
     asset.refImage?.let { ImageRepo.dataUri(it) }?.let { refs.add(it) }
     // 形象参考资产（对齐 web refAssetIds）：把这些资产的当前图一并作为参考传入
@@ -396,8 +396,13 @@ suspend fun generateAssetImage(
             refs.add(uri)
         }
     }
-    val prompt = Prompts.buildAssetPrompt(asset, styleText, sheet) +
+    var prompt = Prompts.buildAssetPrompt(asset, styleText, sheet) +
         (if (refs.isNotEmpty()) "\n（附参考图：仅用于保持人物长相与形象的一致性，脸型五官以参考图为准；服装、画风与构图仍严格按上面的描述执行）" else "")
+    // 可选高还原模式：画风卡片开启「参考图直传」时，把画风参考图追加到 refs 末尾
+    Store.styleRefDirectUri()?.let { styleUri ->
+        refs.add(styleUri)
+        prompt += "\n【附加画风参考图·最高优先级】本次最后一张（第 ${refs.size} 张）为画风参考图，仅用于统一线条粗细、上色技法、配色、阴影与质感，严禁复刻其中的人物长相、服装、动作、场景或构图；前面的形象参考图仍用于保持角色一致性。画风文字中的最高优先级规则（如火柴肢、脸型基准）与参考图画风共同生效，冲突时以文字规则为准。"
+    }
 
     onProgress("生成资产图「${asset.name}」")
     val image = retryRateLimit(6, onProgress, providerId = provider.id) {
@@ -441,6 +446,9 @@ suspend fun generatePageImage(
     val settings = d.settings
     val (provider, imageModel) = resolveModel(settings.pageModel.ifBlank { settings.imageModel }, "image")
     val maxRefs = provider.modelCaps[imageModel]?.maxRefs ?: 4
+    // 可选高还原模式：为画风参考图预留 1 个名额，避免挤掉角色/场景形象参考
+    val styleUri = if (maxRefs > 0) Store.styleRefDirectUri() else null
+    val assetMaxRefs = if (styleUri != null) maxRefs - 1 else maxRefs
 
     val charMap = data.characters.associateBy { it.id }
     val propMap = data.props.associateBy { it.id }
@@ -459,17 +467,21 @@ suspend fun generatePageImage(
     }
     val refs = mutableListOf<String>()
     val refIds = mutableListOf<String>()
-    // 对齐 web：不传画风参考图（画风只通过提示词文字约束）；
-    // 参考图顺序 角色→场景→重要道具，序号从第 1 张开始映射，上限 maxRefs
+    // 默认对齐 web：不传画风参考图（画风只通过提示词文字约束）；
+    // 参考图顺序 角色→场景→重要道具，序号从第 1 张开始映射，上限 assetMaxRefs
     for (a in boundAssets) {
-        if (refs.size >= maxRefs) break
+        if (refs.size >= assetMaxRefs) break
         val uri = a.image?.let { ImageRepo.dataUri(it) } ?: continue
         refs.add(uri); refIds.add(a.id)
     }
     // 空白手动提示词视为未设置（对齐 web `||` 回退语义）
     val override = data.pages[pageIdx].promptOverride?.trim()?.takeIf { it.isNotBlank() }
-    val prompt = override
+    var prompt = override
         ?: Prompts.autoPagePrompt(data.pages[pageIdx], data, Store.currentStyleText(), settings)
+    if (styleUri != null) {
+        refs.add(styleUri)
+        prompt += "\n【附加画风参考图·最高优先级】本次最后一张（第 ${refs.size} 张）为画风参考图，仅用于统一线条粗细、上色技法、配色、阴影与质感，严禁复刻其中的人物长相、服装、动作、场景或构图；前面的第 1~${refs.size - 1} 张仍按上文序号映射作为角色/场景/道具形象参考。画风文字中的最高优先级规则（如火柴肢、脸型基准）与参考图画风共同生效，冲突时以文字规则为准。"
+    }
 
     // 删除旧图 + 清空引用
     Store.update { st ->
@@ -479,7 +491,7 @@ suspend fun generatePageImage(
             pg.image = null; pg.status = "generating"; pg.error = null
         }
     }
-    onProgress("生成第 ${pageIdx + 1} 页（参考图 ${refs.size} 张）")
+    onProgress("生成第 ${pageIdx + 1} 页（参考图 ${refs.size} 张${if (styleUri != null) "，含画风参考" else ""}）")
     val image = retryRateLimit(6, onProgress, providerId = provider.id) {
         generateImage(
             provider, imageModel, prompt, settings.imageSize, settings.imageRatio.ifEmpty { "3:2" },

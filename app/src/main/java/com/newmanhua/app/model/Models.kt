@@ -129,6 +129,9 @@ data class Style(
     var negative: String? = null,
     var enabled: Boolean = true,
     var refImage: String? = null,
+    /** 高还原模式：开启后资产生图与分镜生图会把本画风参考图一并直传生图模型；
+     *  默认关闭以对齐 web 口径（画风只由提示词文字约束） */
+    var useRefImage: Boolean = false,
 )
 
 @Serializable

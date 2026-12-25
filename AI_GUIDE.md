@@ -468,3 +468,11 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **图解析多图累积**：`ACTION_PICK` 在部分相册忽略 `EXTRA_ALLOW_MULTIPLE`，`StylesTab` 改为先暂存已选 `ByteArray`，显示「已选 N/6 张」，支持「继续添加 / 清空 / 开始解析」，最多 6 张；解析在 `runTask` 之外的 `scope` 中带 `analyzing` 状态执行
 - **递归删导出目录**：`AlbumExporter.deleteProjectFolder` 改为 `deleteRecursive` 先删子文件与子目录再删项目文件夹，兼容不允许直接删非空目录的 SAF 供应商
 - **时间格式线程安全**：`TaskMonitor` 的 `SimpleDateFormat` ThreadLocal 改 `DateTimeFormatter`（不可变、线程安全），消除可空告警；`AlbumPicker` 回退分支补 `EXTRA_LOCAL_ONLY`
+
+### 六十一、画风参考图直传开关（可选高还原模式，v0.1.169）
+
+- **背景**：图解析画风是「视觉模型 → 150~300 字通用画风规则 → 文生图」两段式链路，默认与 web 一致不把 `style.refImage` 传参给生图，文字规则无法完整还原笔触、色板与质感
+- **数据层**：`Style` 新增 `useRefImage: Boolean = false`（默认关闭，对齐 web）；`Store.mergeBuiltin` 保留系统画风的用户开关状态；`Store.styleRefDirectEnabled()` / `styleRefDirectUri()` 统一读取当前生效画风的直传参考图 data URI
+- **生图链路**：`Parser.generateAssetImage` 在 refs 末尾追加画风参考图（不占 `refAssetIds` 的 `maxRefs` 配额）；`Parser.generatePageImage` 为画风参考图预留 1 个名额（`assetMaxRefs = maxRefs - 1`），保证角色/场景形象参考不被挤掉，`refIds` 仍只记录资产 id；两处均在 prompt 末尾追加「最后一张为画风参考图，仅统一线条/上色/配色/质感，禁止复刻人物与构图，冲突时以文字最高优先级规则为准」；仅当 `maxRefs > 0` 才生效
+- **UI**：`StylesTab` 画风卡片提供「直传：开/关」一键切换（开启态高亮），编辑弹窗提供开关与说明，解析结果弹窗提示默认关闭；需先上传/生成参考图才实际生效
+- **口径**：默认行为与 web 完全一致；开启后为该画风下的资产生图与分镜生图额外附带画风参考图，属用户主动选择的可选偏离
