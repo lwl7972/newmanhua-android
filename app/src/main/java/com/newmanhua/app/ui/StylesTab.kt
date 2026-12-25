@@ -250,13 +250,20 @@ fun StylesTab(
                                 Text(if (s.refImage == null) "上传参考图" else "换参考图")
                             }
                             TextButton(onClick = {
+                                // s 与 Store.data.styles 中为同一可变对象，Store.update 会原地改写 useRefImage，
+                                // 因此必须在改前记录旧值，否则提示语的开/关语义会与按钮状态完全相反
+                                val wasOn = s.useRefImage
+                                val hasRef = !s.refImage.isNullOrBlank()
                                 scope.launch {
                                     Store.update { d ->
-                                        d.styles.find { it.id == s.id }?.let { it.useRefImage = !it.useRefImage }
+                                        d.styles.find { it.id == s.id }?.let { it.useRefImage = !wasOn }
                                     }
                                     onRefresh()
-                                    onNotify(if (!s.useRefImage)
-                                        "已开启参考图直传：${s.name}（需有参考图才生效）" else "已关闭参考图直传：${s.name}")
+                                    onNotify(when {
+                                        wasOn -> "已关闭参考图直传：${s.name}（恢复仅文字提示词约束）"
+                                        hasRef -> "已开启参考图直传：${s.name}（新生成的资产图/分镜图将附带该画风参考图）"
+                                        else -> "已开启参考图直传：${s.name}（当前无参考图，请先上传或生成参考图后生效）"
+                                    })
                                 }
                             }, colors = ButtonDefaults.textButtonColors(
                                 contentColor = if (s.useRefImage) AppColors.accentLight else MaterialTheme.colorScheme.onSurfaceVariant,

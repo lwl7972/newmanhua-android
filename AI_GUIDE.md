@@ -492,3 +492,8 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **画风解析**：`style_analyze.txt` 统一甲体系术语为「极简符号化五官」，输出新增 `negative` 画法禁忌；`analyzeStyleFromImages` 返回 `Triple(name, prompt, negative)` 并在疑似非视觉模型报错时给出明确模型切换提示；`StylesTab` 解析结果弹窗与新建/应用均带入 negative
 - **生图**：`ImageRepo.dataUriForRef` 长边缩至 1024、JPEG q85（PNG 保留透明），资产生图/分镜生图/画风直传参考图统一改用它，减小请求体；`Parser.generateAssetImage` 按资产类型区分参考图用途说明；`retryRateLimit` 新增 `retryTransient`，仅对网关层 502/503/504 重试（超时/EOF/500 仍不重试，避免重复生成与重复计费）
 - **口径**：跨块角色合并、场景兜底补建、negative 输出、网关重试为主动优化，与 web 存在细节差异；其余为纯质量修复
+
+### 六十四、修复「参考图直传」点击提示语开/关反置（v0.1.172）
+
+- **根因**：`StylesTab` 中 `styles = Store.data.styles.sortedBy { ... }` 与原列表共享同一可变 `Style` 对象；点击「直传：开/关」时 `Store.update` 会原地改写 `s.useRefImage`，随后 `onNotify(if (!s.useRefImage) "已开启…" else "已关闭…")` 读到的是改写后的新值，导致提示语义与按钮状态完全相反（点开提示「已关闭」，点关提示「已开启」）
+- **修复**：点击前先记录 `wasOn = s.useRefImage` 与 `hasRef = !s.refImage.isNullOrBlank()`，用 `!wasOn` 写入新状态，提示语按 `wasOn` 判定：关闭时明确「已关闭…（恢复仅文字提示词约束）」；开启且有参考图时「已开启…（新生成的资产图/分镜图将附带该画风参考图）」；开启但无参考图时「已开启…（当前无参考图，请先上传或生成参考图后生效）」
