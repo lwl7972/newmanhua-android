@@ -271,17 +271,26 @@ fun StylesTab(
                             if (s.refImage != null) {
                                 TextButton(onClick = { confirmClearRef = s }) { Text("清空参考图") }
                             }
+                            val refDirect = s.useRefImage && !s.refImage.isNullOrBlank()
                             TextButton(onClick = {
                                 if (s.prompt.isBlank()) {
                                     onNotify("该画风还没有描述提示词，请先编辑")
                                     return@TextButton
                                 }
-                                runTask("生成画风参考图") { p ->
+                                val direct = s.useRefImage && !s.refImage.isNullOrBlank()
+                                onNotify(when {
+                                    direct -> "将用该画风现有的旧参考图直传重绘「${s.name}」参考图（成功后替换旧图，失败保留）"
+                                    s.useRefImage -> "当前无旧参考图，将以纯文生图方式生成「${s.name}」；请先上传参考图才能用旧图直传"
+                                    else -> "将以纯文生图方式生成「${s.name}」；开启「直传：开」并上传参考图后可用旧参考图直传重绘"
+                                })
+                                runTask(if (direct) "用旧参考图直传重绘画风参考图" else "生成画风参考图") { p ->
                                     refBusy = s.id
                                     refError = null
                                     try {
                                         generateStyleRef(s.id, onProgress)
-                                        onRefresh(); onNotify("画风参考图已生成")
+                                        onRefresh()
+                                        onNotify(if (direct) "已用旧参考图直传重新生成参考图：${s.name}"
+                                            else "画风参考图已生成：${s.name}")
                                     } catch (e: Exception) {
                                         refError = s.id to (e.message?.take(120) ?: "未知错误")
                                         throw e
@@ -289,7 +298,9 @@ fun StylesTab(
                                         refBusy = null
                                     }
                                 }
-                            }, enabled = refBusy != s.id) { Text(if (refBusy == s.id) "生成中…" else "生成参考图") }
+                            }, enabled = refBusy != s.id, colors = ButtonDefaults.textButtonColors(
+                                contentColor = if (refDirect) AppColors.accentLight else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )) { Text(if (refBusy == s.id) "生成中…" else if (refDirect) "用旧图直传重绘" else "生成参考图") }
                             if (s.category != "系统") {
                                 TextButton(onClick = { confirmDelete = s }, colors = ButtonDefaults.textButtonColors(
                                     contentColor = MaterialTheme.colorScheme.error)) { Text("删除") }
