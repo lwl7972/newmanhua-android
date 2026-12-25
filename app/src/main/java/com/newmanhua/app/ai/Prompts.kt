@@ -533,8 +533,25 @@ object Prompts {
             }
             flushPlain()
         }
-        return out
+        // 省略号/破折号等纯标点行不单独成格：并入紧邻的下一行（末尾无下一行时并入上一行），逐字不丢
+        val merged = mutableListOf<String>()
+        var pendingPunct = ""
+        for (line in out) {
+            if (isPunctuationOnly(line)) {
+                pendingPunct += line
+            } else {
+                merged.add(pendingPunct + line)
+                pendingPunct = ""
+            }
+        }
+        if (pendingPunct.isNotEmpty()) {
+            if (merged.isNotEmpty()) merged[merged.lastIndex] += pendingPunct
+            else merged.add(pendingPunct)
+        }
+        return merged
     }
+
+    private fun isPunctuationOnly(s: String): Boolean = s.none { it.isLetterOrDigit() }
 
     private fun splitPlainSentences(s: String, ends: Set<Char>): List<String> {
         val res = mutableListOf<String>()
@@ -625,7 +642,12 @@ object Prompts {
             if (t.isEmpty()) return@flatMap emptyList()
             val quotes = Regex("[「『]([^」』]*)[」』]").findAll(t).toList()
             when {
-                quotes.isNotEmpty() -> quotes.map { "台词：${it.groupValues[1]}" }
+                quotes.isNotEmpty() -> {
+                    // 合并纯标点行（如「……」）到台词行时，引号前的停顿文字仍须作为旁白画出，不能丢失
+                    val prefix = t.substring(0, quotes.first().range.first).trim()
+                    (if (prefix.isNotEmpty()) listOf("旁白：$prefix") else emptyList()) +
+                        quotes.map { q -> "台词：${q.groupValues[1]}" }
+                }
                 b.kind == "thought" || (t.startsWith("【") && t.endsWith("】")) ->
                     listOf("心声：${if (t.startsWith("【") && t.endsWith("】")) t.substring(1, t.length - 1) else t}")
                 else -> listOf("旁白：$t")

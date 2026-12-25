@@ -454,3 +454,10 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 
 - **问题**：`PickVisualMedia` / `PickMultipleVisualMedia` 在部分机型（尤其国产 ROM 或 Google Play 系统模块缺失时）会回退到 `ACTION_GET_CONTENT`，打开的是文件管理器或「最近文件」，不是图片相册
 - **修复**：新增 `ui/AlbumPicker.kt` 的 `albumPickIntent(context, multiple)`，显式使用 `Intent(ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)` + `type="image/*"` + `EXTRA_ALLOW_MULTIPLE`，直达系统图片库；仅当机型未注册 ACTION_PICK 图片库时才回退 GET_CONTENT。图解析（多选）、画风参考图与资产参考图/设定图（单选）统一接入
+
+### 五十九、纯省略号/标点行不单独成格
+
+- **问题**：原文里独立成行的「……」在「一句一格」拆句后仍独占一行，被算成单独一格（如「……」+「完了。」= 2 格，第 1 格只有一个省略号字幕框）
+- **修复**：`Prompts.splitSentenceLines` 拆句后增加纯标点行合并——`isPunctuationOnly`（无字母/数字/汉字）的行并入紧邻下一行行首，末尾无下一行时并入上一行行尾；逐字不丢、不单独占格。如「……\n完了。」→「……完了。」（1 格）
+- **联动**：`autoPagePrompt` 的权威文字提取补上引号前前缀（如合并成「……「别叫我儿子。」」时，省略号作为旁白一起画出，不丢原文）
+- **生效方式**：需重新解析才改变格数；已解析项目可在分镜页逐页调整或重新解析
