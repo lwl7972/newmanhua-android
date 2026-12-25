@@ -19,7 +19,7 @@
 - Project { id, name, data }: data = { pages, characters, scenes, props }；Asset { id, name, category, prompt, anchor(外貌要点), identity(造型区分，同 identity 的资产互不传参考图), importance, image, refImage, refAssetIds, imagePrompt… }
 - Page { id, panels[] }；Panel { characters[](id 列表), scene(场景名), props[](id 列表), bubbles[{kind, text}], imagePrompt }
 - Settings 默认值（勿改）：maxPanels=3, imageSize="2K", imageRatio="3:4", maxTokens=65536, taskConcurrent=2, dialogueStyle="有花纹", layoutStyle="适当斜切"；水印 wmPosition="right", wmFontSize=14, wmOpacity=0.8
-- Style（画风）{ id, name, prompt, description, negative, enabled, refImage, category("系统"/"用户") }；内置系统画风 14 条，默认画风「高质量漫画风格」(st_mxtv44972r370)
+- Style（画风）{ id, name, prompt, description, negative, enabled, refImage, useRefImage, category("系统"/"用户") }；画风库仅保留「华丽厚涂火柴肢漫风」(st_mxtv44972r370，用户画风)，同时为默认画风
 
 ## 三、解析链路（S2C：小说块 → 角色+场景+分镜一体）
 
@@ -476,3 +476,10 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **生图链路**：`Parser.generateAssetImage` 在 refs 末尾追加画风参考图（不占 `refAssetIds` 的 `maxRefs` 配额）；`Parser.generatePageImage` 为画风参考图预留 1 个名额（`assetMaxRefs = maxRefs - 1`），保证角色/场景形象参考不被挤掉，`refIds` 仍只记录资产 id；两处均在 prompt 末尾追加「最后一张为画风参考图，仅统一线条/上色/配色/质感，禁止复刻人物与构图，冲突时以文字最高优先级规则为准」；仅当 `maxRefs > 0` 才生效
 - **UI**：`StylesTab` 画风卡片提供「直传：开/关」一键切换（开启态高亮），编辑弹窗提供开关与说明，解析结果弹窗提示默认关闭；需先上传/生成参考图才实际生效
 - **口径**：默认行为与 web 完全一致；开启后为该画风下的资产生图与分镜生图额外附带画风参考图，属用户主动选择的可选偏离
+
+### 六十二、画风库精简为仅保留「华丽厚涂火柴肢漫风」（v0.1.170）
+
+- **内置清单**：`default-store.json` 删除全部 13 条系统画风，仅保留 `st_mxtv44972r370`「华丽厚涂火柴肢漫风」（用户画风）；`settings.style` 同步为该画风 prompt，`settings.styleId` 不变，`settings.stylesPruned = true`
+- **老用户一次性迁移**：`Settings` 新增 `stylesPruned: Boolean = false`；`Store.mergeBuiltin` 在 `!stylesPruned` 时删除除目标画风外的所有系统/用户画风及其参考图（含 `_hd` 增强原图），强制目标画风启用并设为默认、清空项目级 `styleId`，打标后不再干预用户后续新建画风；`Store.init` 因 `migratedOnLoad` 立即写盘，避免重启重复迁移
+- **文案**：`StylesTab` 顶部说明改为当前仅保留目标画风；图解析与新建画风功能保留
+- **注意**：此举主动偏离 web 参照（web 仍有 13 条系统画风），「恢复内置配置」也会恢复到仅含目标画风的内置清单

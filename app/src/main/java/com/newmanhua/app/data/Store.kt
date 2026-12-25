@@ -36,6 +36,8 @@ object Store {
     val version = mutableIntStateOf(0)
     /** 初始化就绪标记：全库反序列化、自愈与孤儿图 GC 均在 IO 线程完成，UI 需等 ready 为 true 后再访问 data */
     val ready = mutableStateOf(false)
+    /** 启动合并是否执行了需要立即落盘的一次性迁移 */
+    private var migratedOnLoad = false
 
     /** 主线程仅做轻量准备，重活（读盘/反序列化/写盘/GC）全部移入 IO，避免冷启动卡顿与 ANR */
     fun init(ctx: Context) {
@@ -75,9 +77,10 @@ object Store {
                 }
             }
             if (stuck > 0) android.util.Log.i("Store", "启动清理：重置 $stuck 个遗留的 generating 状态为 error")
-            // 仅首次安装/损坏回退/有自愈变更时写盘，避免每次冷启动都全库序列化写盘
-            if (corrupt || stuck > 0 || !file.exists()) {
+            // 仅首次安装/损坏回退/有自愈变更/一次性迁移时写盘，避免每次冷启动都全库序列化写盘
+            if (corrupt || stuck > 0 || !file.exists() || migratedOnLoad) {
                 persistTextLocked(AppJson.encodeToString(StoreData.serializer(), data))
+                migratedOnLoad = false
             }
             version.intValue++
             // 启动时清理孤儿图片（例如上次生成中途进程被杀）
@@ -190,6 +193,24 @@ object Store {
         if (s.imageModel.isBlank()) s.imageModel = b.imageModel
         if (s.styleId.isBlank()) s.styleId = b.styleId
         if (s.style.isBlank()) s.style = b.style
+        // 一次性迁移：画风库只保留「华丽厚涂火柴肢漫风」（st_mxtv44972r370），
+        // 清理其余系统/用户画风及其参考图文件；打标后不再干预用户后续新建的画风
+        if (!s.stylesPruned) {
+            val keepId = "st_mxtv44972r370"
+            val keep = cur.styles.find { it.id == keepId }
+            if (keep != null) {
+                for (st in cur.styles) if (st.id != keepId) {
+                    st.refImage?.let { ref -> ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(ref))) }
+                }
+                cur.styles.removeAll { it.id != keepId }
+                keep.enabled = true
+                s.styleId = keepId
+                s.style = keep.prompt
+                for (p in cur.projects) if (p.styleId != keepId) p.styleId = ""
+            }
+            s.stylesPruned = true
+            migratedOnLoad = true
+        }
         // 默认画风失效（被停用/已删除）时写回第一个启用的画风（对齐 web migrate）
         val enabledIds = cur.styles.filter { it.enabled }.map { it.id }.toSet()
         if (s.styleId !in enabledIds)

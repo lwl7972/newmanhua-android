@@ -166,6 +166,8 @@ data class Settings(
     var wmTo: Int = 7,
     /** 上次导出选择的文件夹（SAF tree uri），下次导出默认使用 */
     var exportDirUri: String = "",
+    /** 一次性画风精简迁移标记：已把画风库清理为仅保留「华丽厚涂火柴肢漫风」，之后不再干预用户新建画风 */
+    var stylesPruned: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_STYLE =
