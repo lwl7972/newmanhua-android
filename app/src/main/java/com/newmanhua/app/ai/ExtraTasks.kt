@@ -541,20 +541,21 @@ suspend fun generateStyleRef(styleId: String, onProgress: (String) -> Unit): Str
     if (style.prompt.isBlank()) throw IllegalStateException("该画风还没有描述提示词，请先编辑")
     val settings = Store.data.settings
     val (provider, model) = resolveModel(settings.refModel.ifBlank { settings.imageModel }, "image")
-    // 对齐 web /styles/:id/generate-ref：生成前同步删旧图并清空引用（失败不恢复）
-    Store.update { d ->
-        d.styles.find { it.id == styleId }?.let { s ->
-            s.refImage?.let { ImageRepo.delete(it) }
-            s.refImage = null
-        }
-    }
-    onProgress("生成画风参考图「${style.name}」")
-    val prompt = Prompts.buildStyleRefPrompt(style.name, style.prompt)
+    // 可选高还原模式：开启「直传：开」且已有参考图时，以旧参考图作为 refs 重绘；
+    // 默认关闭时与 web /styles/:id/generate-ref 一致（纯文生图）
+    val oldRef = style.refImage
+    val directRef = if (style.useRefImage) oldRef?.let { ImageRepo.dataUriForRef(it) } else null
+    onProgress(if (directRef != null)
+        "以旧参考图直传生成画风参考图「${style.name}」" else "生成画风参考图「${style.name}」")
+    val prompt = Prompts.buildStyleRefPrompt(style.name, style.prompt, withRef = directRef != null)
     val ref = retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
-        generateImage(provider, model, prompt, settings.imageSize, "3:4", emptyList(), "styles", "style_${style.id}_${style.name}")
+        generateImage(provider, model, prompt, settings.imageSize, "3:4",
+            listOfNotNull(directRef), "styles", "style_${style.id}_${style.name}")
     }
+    // 生成成功后才替换引用并删除旧图（含 _hd 增强原图）；失败时保留旧图不丢失
     Store.update { d ->
         d.styles.find { it.id == styleId }?.let { s -> s.refImage = ref }
     }
+    if (oldRef != null && oldRef != ref) ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(oldRef)))
     ref
 }

@@ -497,3 +497,10 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 
 - **根因**：`StylesTab` 中 `styles = Store.data.styles.sortedBy { ... }` 与原列表共享同一可变 `Style` 对象；点击「直传：开/关」时 `Store.update` 会原地改写 `s.useRefImage`，随后 `onNotify(if (!s.useRefImage) "已开启…" else "已关闭…")` 读到的是改写后的新值，导致提示语义与按钮状态完全相反（点开提示「已关闭」，点关提示「已开启」）
 - **修复**：点击前先记录 `wasOn = s.useRefImage` 与 `hasRef = !s.refImage.isNullOrBlank()`，用 `!wasOn` 写入新状态，提示语按 `wasOn` 判定：关闭时明确「已关闭…（恢复仅文字提示词约束）」；开启且有参考图时「已开启…（新生成的资产图/分镜图将附带该画风参考图）」；开启但无参考图时「已开启…（当前无参考图，请先上传或生成参考图后生效）」
+
+### 六十五、「生成参考图」支持以旧参考图直传重绘（v0.1.173）
+
+- **开关**：复用画风级 `useRefImage`（「直传：开」）；开启且该画风已有 `refImage` 时，点「生成参考图」把旧参考图按 `ImageRepo.dataUriForRef`（长边 1024 / JPEG q85）作为 `refs` 传入 `generateImage`，走 `images/edits`（或 generations 带图降级）；关闭时仍为纯文生图，与 web 一致
+- **提示词**：`Prompts.buildStyleRefPrompt` 新增 `withRef` 参数，直传时追加「附参考图仅统一线条/上色/配色/阴影/质感，严禁复刻人物长相/服装/动作/构图，冲突时以文字最高优先级规则为准，重新绘制典型角色全身立绘」
+- **替换策略**：由「生成前删旧图（失败即丢失）」改为「生成成功后替换引用并 `ImageRepo.deleteAll(ImageRepo.withOriginals(...))` 删除旧图及其 `_hd` 增强原图」，失败保留旧图；进度文案区分「以旧参考图直传生成」与「生成画风参考图」
+- **UI**：`StylesTab` 顶部说明与编辑弹窗开关说明同步
