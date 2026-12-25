@@ -115,23 +115,61 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     val roles = LinkedHashMap<String, Pair<String, String>>() // name -> occupation to information
     val envs = LinkedHashMap<String, String>()
     val shots = mutableListOf<Triple<String, List<String>, String>>() // text, role, cname
+    // 原文唯一权威：逐块核对原文行是否全部进入 storyboard，避免输出截断被 repairTruncatedJson 静默补全后丢内容
+    var totalSourceLines = 0
+    var totalCoveredLines = 0
+    var totalPatchedLines = 0
+    fun normLine(s: String): String = Regex("\\s+").replace(s.replace("~~", ""), "").trim()
 
     for (ci in chunks.indices) {
         checkCancel()
+        val chunkLines = chunks[ci].split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+        totalSourceLines += chunkLines.size
+        fun missingLines(parsed: JsonObject): List<String> {
+            val arr = parsed["storyboard"] as? JsonArray ?: return chunkLines
+            val covered = HashSet<String>()
+            for (sb in arr) {
+                val o = sb as? JsonObject ?: continue
+                for (l in str(o["text"]).split("\n")) {
+                    val n = normLine(l)
+                    if (n.isNotEmpty()) covered.add(n)
+                }
+            }
+            return chunkLines.filter { normLine(it) !in covered }
+        }
         val known = roles.map { (name, v) -> Prompts.S2CKnownRole(name, v.first, v.second) }
         val knownEnvs = envs.map { it.key to it.value }
         val msgs = Prompts.buildS2CMessages(
             ci, chunks[ci], known, styleText, d.bannedWords, maxShotLines, knownEnvs,
         )
-        val obj = retryRateLimit(5, onProgress, retryNonRateLimit = true, providerId = provider.id) {
-            onProgress("S2C 解析第 ${ci + 1}/${chunks.size} 块")
-            val raw = chat(provider, chatModel, msgs, provider.maxTokens ?: settings.maxTokens, temperature = 0.0)
-            val parsed = Prompts.extractJson(raw)
-            if (parsed["roles"] !is JsonArray || parsed["environment"] !is JsonArray || parsed["storyboard"] !is JsonArray) {
-                throw IllegalStateException("S2C 返回缺少 roles/environment/storyboard 字段（疑似截断）")
+        var lastParsed: JsonObject? = null
+        var missRetry = 0
+        val obj = try {
+            retryRateLimit(5, onProgress, retryNonRateLimit = true, providerId = provider.id) {
+                onProgress("S2C 解析第 ${ci + 1}/${chunks.size} 块")
+                val raw = chat(provider, chatModel, msgs, provider.maxTokens ?: settings.maxTokens, temperature = 0.0)
+                val parsed = Prompts.extractJson(raw)
+                if (parsed["roles"] !is JsonArray || parsed["environment"] !is JsonArray || parsed["storyboard"] !is JsonArray) {
+                    throw IllegalStateException("S2C 返回缺少 roles/environment/storyboard 字段（疑似截断）")
+                }
+                lastParsed = parsed
+                val missing = missingLines(parsed)
+                if (missing.isNotEmpty() && missRetry < 2) {
+                    missRetry++
+                    throw IllegalStateException("S2C 第 ${ci + 1} 块漏原文 ${missing.size} 行（疑似输出截断），重试补齐")
+                }
+                parsed
             }
-            parsed
+        } catch (e: Exception) {
+            val partial = lastParsed
+            if (partial == null || !e.message.orEmpty().contains("漏原文")) throw e
+            // 多次重试仍缺行时不再中断整本解析，保留模型已返回部分并在下方按原文补建缺行
+            partial
         }
+        val missing = missingLines(obj)
+        totalCoveredLines += chunkLines.size - missing.size
+        totalPatchedLines += missing.size
+        if (missing.isNotEmpty()) onProgress("S2C 第 ${ci + 1}/${chunks.size} 块按原文补建 ${missing.size} 行")
         for (r in (obj["roles"] as JsonArray)) {
             val item = r as? JsonObject ?: continue
             val nm = str(item["role"])
@@ -167,10 +205,30 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
             val prev = envs[nm]
             if (prev == null || prev.length < text.length) envs[nm] = text
         }
+        val fallbackCnum = cnameByNum.keys.firstOrNull().orEmpty()
+        fun firstLineIndex(o: JsonObject): Int {
+            val first = str(o["text"]).split("\n").map { normLine(it) }.firstOrNull { it.isNotEmpty() }
+                ?: return Int.MAX_VALUE
+            val idx = chunkLines.indexOfFirst { normLine(it) == first }
+            return if (idx < 0) Int.MAX_VALUE else idx
+        }
+        val orderedItems = mutableListOf<Pair<Int, JsonObject>>()
         for (sb in (obj["storyboard"] as JsonArray)) {
             val item = sb as? JsonObject ?: continue
+            if (str(item["text"]).isEmpty()) continue
+            orderedItems += firstLineIndex(item) to item
+        }
+        for (ln in missing) {
+            val idx = chunkLines.indexOfFirst { normLine(it) == normLine(ln) }
+            if (idx < 0) continue
+            orderedItems += idx to JsonObject(mapOf(
+                "text" to JsonPrimitive(ln),
+                "role" to JsonArray(emptyList()),
+                "cnum" to JsonPrimitive(fallbackCnum),
+            ))
+        }
+        for ((_, item) in orderedItems.sortedWith(compareBy<Pair<Int, JsonObject>> { it.first })) {
             val text = str(item["text"])
-            if (text.isEmpty()) continue
             val roleList = strList(item["role"])
             val key = str(item["cnum"])
             shots.add(Triple(text, roleList, cnameByNum[key] ?: key))
@@ -345,6 +403,8 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         val panelCount = pages.sumOf { it.panels.size }
         val avgLines = if (shots.isNotEmpty()) "%.1f".format(panelCount.toDouble() / shots.size) else "0"
         append("分镜规模：${pages.size} 页 / $panelCount 格（桌面端 S2C：一页=一镜，原文行成格，均 $avgLines 格/页）\n")
+        append("原文行覆盖：$totalCoveredLines/$totalSourceLines 行" +
+            (if (totalPatchedLines > 0) "（自动补建 $totalPatchedLines 行，原文一行不丢）" else "（逐行完整）") + "\n")
         append("角色资产 ${characters.size} 个、场景资产 ${scenes.size} 个（桌面端流程无道具资产）\n")
         val assetIds = (characters + scenes).map { it.id }.toSet()
         val badRefs = pages.sumOf { pg -> pg.panels.sumOf { pn -> pn.characters.count { it !in assetIds } } }
