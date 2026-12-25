@@ -405,6 +405,12 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         append("分镜规模：${pages.size} 页 / $panelCount 格（桌面端 S2C：一页=一镜，原文行成格，均 $avgLines 格/页）\n")
         append("原文行覆盖：$totalCoveredLines/$totalSourceLines 行" +
             (if (totalPatchedLines > 0) "（自动补建 $totalPatchedLines 行，原文一行不丢）" else "（逐行完整）") + "\n")
+        val firstSrcLine = novel.split("\n").map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+        val firstShotLine = shots.firstOrNull()?.first?.split("\n")?.map { it.trim() }
+            ?.firstOrNull { it.isNotEmpty() }.orEmpty()
+        val headOk = normLine(firstSrcLine) == normLine(firstShotLine)
+        append("开头锚点：原文「${firstSrcLine.take(36)}」→ 分镜「${firstShotLine.take(36)}」" +
+            (if (headOk) "（一致）" else "（不一致，开头疑似缺失）") + "\n")
         append("角色资产 ${characters.size} 个、场景资产 ${scenes.size} 个（桌面端流程无道具资产）\n")
         val assetIds = (characters + scenes).map { it.id }.toSet()
         val badRefs = pages.sumOf { pg -> pg.panels.sumOf { pn -> pn.characters.count { it !in assetIds } } }
