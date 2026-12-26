@@ -63,7 +63,7 @@ suspend fun <T> retryRateLimit(
     throw last ?: IllegalStateException("重试耗尽")
 }
 
-/** 小说解析：S2C 分块 → 后校验 → FJC 描述词 → 资产/页面构建 → 清理旧图 */
+/** 小说解析：入口先清空旧图与旧解析数据 → S2C 分块 → 后校验 → FJC 描述词 → 资产/页面构建 → GC 兜底 */
 suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): String = withContext(Dispatchers.IO) {
     val d = Store.data
     val project = d.projects.find { it.id == projectId } ?: throw IllegalStateException("项目不存在")
@@ -103,6 +103,11 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         return chunks
     }
 
+    // 重新解析一开始就立即删除该项目此前的全部旧图与解析数据（资产图、形象参考、页图/格图、
+    // 增强原图与孤儿图），不沿用旧资产图；失败或取消后不残留旧图混用
+    if (GenQueue.cancelRequested) throw IllegalStateException("已取消解析")
+    onProgress("正在清除旧分镜与旧图片…")
+    Store.clearProjectData(projectId)
     // 分块参数与 web 一致：固定 2400 字 / 48 行软切、3600 字 / 72 行硬切（不用 provider 自定义值）
     val chunks = s2cChunkLines(novel.split(Regex("\r?\n")))
     onProgress("S2C 分块解析（共 ${chunks.size} 块）")
@@ -362,19 +367,8 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
             anchor = desc, prompt = desc,
         ))
     }
-    // 旧资产图迁移（对齐 web mkAsset）：同 id 优先、同 name 兜底，重复解析不丢已有图与参考
-    val prevAssets = project.data?.let { it.characters + it.scenes + it.props } ?: emptyList()
-    if (prevAssets.isNotEmpty()) {
-        val prevById = prevAssets.associateBy { it.id }
-        val prevByName = prevAssets.associateBy { it.name }
-        for (a in characters + scenes) {
-            val prev = prevById[a.id] ?: prevByName[a.name] ?: continue
-            if (!prev.image.isNullOrBlank()) { a.image = prev.image; a.status = "done" }
-            if (!prev.refImage.isNullOrBlank()) a.refImage = prev.refImage
-            if (!prev.identity.isNullOrBlank()) a.identity = prev.identity
-            if (prev.refAssetIds != null) a.refAssetIds = prev.refAssetIds!!.toMutableList()
-        }
-    }
+    // 重新解析不沿用旧资产图/旧参考：入口已清空项目数据并删除全部旧图，
+    // 新解析出的角色与场景一律无图（status=idle），需重新按新设定生成资产图与分镜图
     val name2id = (characters + scenes).associate { it.name to it.id }
 
     // 对齐 web：一镜一页、原文每行一格一气泡（不是整镜塞进一个 panel）；
@@ -402,6 +396,7 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     val report = buildString {
         val panelCount = pages.sumOf { it.panels.size }
         val avgLines = if (shots.isNotEmpty()) "%.1f".format(panelCount.toDouble() / shots.size) else "0"
+        append("旧图清理：已删除该项目此前的全部资产图、分镜图与增强原图（不沿用旧图）\n")
         append("分镜规模：${pages.size} 页 / $panelCount 格（桌面端 S2C：一页=一镜，原文行成格，均 $avgLines 格/页）\n")
         append("原文行覆盖：$totalCoveredLines/$totalSourceLines 行" +
             (if (totalPatchedLines > 0) "（自动补建 $totalPatchedLines 行，原文一行不丢）" else "（逐行完整）") + "\n")
@@ -429,7 +424,6 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     checkCancel()
     Store.update { st ->
         val p = st.project(projectId) ?: return@update
-        val oldRefs = st.collectRefs()
         p.data = ProjectData(
             title = p.name,
             characters = characters,
@@ -440,8 +434,8 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
             report = report,
         )
         p.updatedAt = System.currentTimeMillis()
-        // 重新解析后清理不再被引用的旧图
-        ImageRepo.deleteAll(oldRefs - st.collectRefs())
+        // 兜底 GC：清掉解析期间可能残留的孤儿图（旧图已在入口全清）
+        ImageRepo.gc(st.collectRefs())
     }
     onProgress("解析完成：$report")
     report

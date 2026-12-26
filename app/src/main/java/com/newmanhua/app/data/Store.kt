@@ -441,10 +441,10 @@ object Store {
         return cleared
     }
 
-    /** 清空当前项目解析数据并彻底释放所有图片（资产图/参考图/页图/格图/增强图及原图），
+    /** 清空指定项目（默认当前项目）解析数据并彻底释放所有图片（资产图/参考图/页图/格图/增强图及原图），
      *  同时 GC 该项目残留的孤儿图片；其他项目与画风参考图不受影响（对齐 web /project/clear） */
-    suspend fun clearProjectData() = update(immediate = true) { d ->
-        val p = d.activeProject() ?: return@update
+    suspend fun clearProjectData(projectId: String? = null) = update(immediate = true) { d ->
+        val p = (if (projectId != null) d.project(projectId) else d.activeProject()) ?: return@update
         val victims = mutableSetOf<String>()
         p.data?.let { dd ->
             for (a in dd.characters + dd.scenes + dd.props) {

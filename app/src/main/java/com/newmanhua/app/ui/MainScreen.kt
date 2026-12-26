@@ -1098,7 +1098,7 @@ private fun NovelTab(
         AlertDialog(
             onDismissRequest = { confirmAnalyze = false },
             title = { Text("解析生成分镜") },
-            text = { Text("重新解析会先移除之前的分镜、资产与已生成图片（小说文本保留），确定继续？") },
+            text = { Text("重新解析会立即删除该项目此前的所有分镜、资产与已生成图片（含增强原图与形象参考），不沿用旧图；小说文本保留。确定继续？") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmAnalyze = false
@@ -1111,7 +1111,10 @@ private fun NovelTab(
                                 c.name = name; c.novelText = novel
                             }
                         }
+                        coil.ImageLoader(context).memoryCache?.clear()
+                        coil.ImageLoader(context).diskCache?.clear()
                         val report = analyzeNovel(cur.id) { onProgress(it) }
+                        coil.ImageLoader(context).memoryCache?.clear()
                         onNotify("解析完成：${report.take(60)}")
                     }
                 }) { Text("确定") }

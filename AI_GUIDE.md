@@ -534,3 +534,12 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **口径**：仅改 `assets/prompts/style_analyze.txt`（c 方案），不动已有画风 prompt、不动 `HAIR_FACE_OWNERSHIP_RULE` 与老用户迁移
 - **改动**：头身比不再要求「全画风所有人物统一一个数」，改为逐角色判断并写出分档规律（如幼儿 2.5~3、儿童 3~3.5、成年人 4~4.5 头身）；被裁切/坐姿/遮挡看不到脚时按可见躯干比例、同框相对身高与年龄推算，禁止只凭最显眼的幼态角色概括全图；正反例与严格禁止项同步，输出字数上限放宽到 340 字以容纳多档描述
 - **生效范围**：仅影响之后「图解析画风」新产出的画风 prompt；现有「华丽厚涂火柴肢漫风」仍含「人物为约3~4头身萌系比例」，如需分档可在画风编辑里手动把该句改成「头身比随角色年龄与身高设定变化（幼儿约2.5~3头身、儿童约3~3.5头身、成年人约4~4.5头身）」
+
+### 七十一、重新解析时立即删除全部旧图且不沿用旧资产图（v0.1.179）
+
+- **根因**：`Parser.analyzeNovel` 此前有「旧资产图迁移（对齐 web mkAsset）」，按同 id/同 name 把旧 `image`、`refImage`、`identity`、`refAssetIds` 继承到新资产；且旧图只在解析全部完成入库时用 `oldRefs - collectRefs()` 清理，导致解析期间旧图一直显示、失败时残留，重新解析后仍继续沿用旧发型/旧头身比的资产图
+- **改动**：
+  - `Store.clearProjectData(projectId: String? = null)` 支持按项目清空，立即删除资产图/形象参考/页图/格图及其全部 `_hd` 增强原图并 GC 孤儿图
+  - `Parser.analyzeNovel` 入口（S2C 分块前）立即调用 `Store.clearProjectData(projectId)`；移除旧资产图迁移逻辑，新资产一律无图（status=idle）；入库时改 `ImageRepo.gc(st.collectRefs())` 兜底；解析报告新增「旧图清理」行
+  - `MainScreen` 重新解析确认弹窗文案同步为「立即删除…不沿用旧图」，解析前后清理 Coil 内存/磁盘缓存避免旧图闪现
+- **口径**：主动偏离 web（web `mkAsset` 会沿用在库资产图）；导出的 SAF 文件夹图片不受影响，仍用分镜页「一键删除导出图片」处理
