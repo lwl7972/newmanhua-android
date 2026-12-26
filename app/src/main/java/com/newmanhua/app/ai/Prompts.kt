@@ -372,6 +372,9 @@ object Prompts {
             "- 拟声词写「拟声：词」\n" +
             "- 本条没有的类别写「无旁白」「无台词」「无拟声」；描述词里禁止英文\n" +
             "【版式】格子" + (if (skew) "适当斜切排布（错落有致）" else "完全正切排布（整齐网格）") + "；每条分镜的格数严格等于该条原文行数（一句一格），禁止多画或少画格子。" +
+            (if (isStickFigureStyle(styleText))
+                "\n【火柴肢动作写法·最高优先级】当前画风为火柴肢：绘图描述词中禁止写「手指、五指、指节、指尖、掌心、手掌、比 V、比剪刀手、竖起食指、摊开手、手语细节」等任何手指或手掌细节；遇到原文写「比划手语」「比手势」「伸手指向」「握住」「摊手」等动作时，只写「抬起黑圆球手朝对方比划/示意」「黑细线手臂抬起」等用黑细线手臂角度与实心黑圆球手位置表达的动作，绝不描写手指形态。"
+            else "") +
             (if (styleText.isNotBlank()) "\n【画风】$styleText" else "") +
             "\n只输出 JSON：{\"desc\":[{\"num\":编号,\"desc\":\"描述词\"}]}——禁止 markdown、禁止解释。"
         val user = (if (context.isNotEmpty())
@@ -745,7 +748,7 @@ object Prompts {
 
     private fun shotStickLimbRule(style: String): String {
         if (!isStickFigureStyle(style)) return ""
-        return "【火柴肢铁律】每人袖口裤脚下伸出的四肢都是单根等粗纯黑细线，无体积、无肌肉、无肤色、无关节；手与脚一律是肢端实心纯黑圆球，绝不画手指、手掌、五指、肉色手、肉色脚掌、脚踝或脚趾；即使剧情写「光脚」「赤脚」「低头看脚」「光着的脚」，脚也仍是黑圆球脚，绝不据此画肉色写实脚与脚趾。仅当角色设定明确要求穿鞋时，才可把黑圆球脚画成简化纯黑鞋形接在黑细线腿末端，且绝不露出肉色脚踝与脚趾。即使动作描述或参考图里画了五指手、肉色手臂或肉色写实脚，也必须改画成黑细线＋黑圆球手与黑圆球脚。\n"
+        return "【火柴肢铁律】每人袖口裤脚下伸出的四肢都是单根等粗纯黑细线，无体积、无肌肉、无肤色、无关节；手与脚一律是肢端实心纯黑圆球，绝不画手指、手掌、五指、肉色手、肉色脚掌、脚踝或脚趾；实心黑圆球就是整只手，不是掌心、手背或握拳，绝不允许从黑圆球上长出任何肉色/浅色/白色/黑色细棍状手指、指头、指节、指甲或火柴棍指头，严禁「黑圆球＋几根手指」的半黑半肉混合怪手；即使剧情写「光脚」「赤脚」「低头看脚」「光着的脚」，脚也仍是黑圆球脚，绝不据此画肉色写实脚与脚趾。仅当角色设定明确要求穿鞋时，才可把黑圆球脚画成简化纯黑鞋形接在黑细线腿末端，且绝不露出肉色脚踝与脚趾。即使动作描述或参考图里画了五指手、肉色手臂或肉色写实脚，也必须改画成黑细线＋黑圆球手与黑圆球脚；剧情、旁白或台词写「比划手语」「比手势」「比 V」「伸出手指」「竖起食指」「指向」「摊开手掌」「握住」时，一律只用黑细线手臂的角度、抬手位置与一颗实心纯黑圆球表达动作，绝不据此画出任何手指或手掌细节。\n"
     }
 
     /** 发型与脸型归属：画风只统一画法体系，具体发型长短与脸型轮廓以角色设定为准 */
@@ -768,13 +771,13 @@ object Prompts {
      *  手臂、手、腿、脚一律严格锁定火柴肢，手脚同为实心黑圆球；仅明确穿鞋时画简化纯黑鞋形且不露肉色 */
     private fun stickLimbOverride(style: String): String {
         if (!isStickFigureStyle(style)) return ""
-        return "【最高优先级·火柴肢·覆盖下面一切角色设定、绘图描述词与参考图】当前画风为火柴肢：所有角色的手臂与腿一律是从袖口/裤脚直接长出的单根等粗纯黑细线（火柴棍），无体积、无厚度、无肌肉、无肤色、无关节球、无写实衣袖或裤管包裹四肢；手与脚一律是肢端一颗实心纯黑圆球，绝对不画手指、手掌、指节、五指张开、肉色手、肉色脚掌、肉色脚踝或脚趾。剧情写「光脚」「赤脚」「低头看脚」「光着的脚」时脚也仍画黑圆球脚，绝不据此画肉色写实脚；仅当角色设定明确要求穿鞋时，才可把黑圆球脚画成简化纯黑鞋形接在黑细线腿末端，且绝不露出肉色脚踝与脚趾。即使外貌设定、动作描述（如「伸手指向」「握住」「一脚踹翻」「五指」「手腕纹身」）、FJC 描述词或传参参考图里画了写实手臂、五指手或肉色腿脚，也必须改画成黑细线＋黑圆球手与黑圆球脚，不得照抄。\n\n"
+        return "【最高优先级·火柴肢·覆盖下面一切角色设定、绘图描述词与参考图】当前画风为火柴肢：所有角色的手臂与腿一律是从袖口/裤脚直接长出的单根等粗纯黑细线（火柴棍），无体积、无厚度、无肌肉、无肤色、无关节球、无写实衣袖或裤管包裹四肢；手与脚一律是肢端一颗实心纯黑圆球，绝对不画手指、手掌、指节、五指张开、肉色手、肉色脚掌、肉色脚踝或脚趾；实心黑圆球就是整只手而非掌心，严禁从黑圆球上长出任何细棍或肉色手指，严禁半黑半肉的混合手。剧情写「光脚」「赤脚」「低头看脚」「光着的脚」时脚也仍画黑圆球脚，绝不据此画肉色写实脚；仅当角色设定明确要求穿鞋时，才可把黑圆球脚画成简化纯黑鞋形接在黑细线腿末端，且绝不露出肉色脚踝与脚趾。即使外貌设定、动作描述（如「伸手指向」「握住」「比划手语」「比 V」「一脚踹翻」「五指」「手腕纹身」）、FJC 描述词或传参参考图里画了写实手臂、五指手或肉色腿脚，也必须改画成黑细线＋黑圆球手与黑圆球脚，用手臂角度与黑圆球位置表达手势，不得照抄。\n\n"
     }
 
     /** 画风参考图专用：火柴肢最高优先级覆盖（对齐 web STICK_OVERRIDE_STYLE_REF，放在提示词最前压过次要描述） */
     private const val STICK_OVERRIDE_STYLE_REF =
-        "【最高优先级·四肢形态，覆盖下面一切描述】本画风是火柴人：手臂和腿必须是单根等粗的纯黑细线（火柴棍），从袖口/裤脚边缘直接长出，没有体积、没有厚度、没有关节球、没有肤色、没有肌肉；手与脚一律是肢端一颗实心小黑圆点（无手指、无手掌、无手套、无脚趾、无肉色脚掌与脚踝）；即使剧情写「光脚」「赤脚」「低头看脚」，脚也仍是黑圆点，绝不画肉色写实脚。仅当设定明确要求穿鞋时，才可画简化纯黑鞋形接在黑细线腿末端、不露肉色脚踝脚趾。绝对不要画五指、肉色皮肤或肉色腿脚。即使下面的画风描述里写了服装、鞋子、头发或五官，四肢也必须严格按本条画。\n" +
-        "HIGHEST PRIORITY - STICK FIGURE LIMBS: Arms and legs must be single uniform-thickness pure black lines (matchsticks) emerging from the sleeve/hem edges, with no volume, no joints, no flesh, no muscle. Both hands AND feet are solid black dots (no fingers, no palms, no gloves, no toes, no flesh feet or ankles); even if the story mentions bare feet, feet remain solid black dots, never flesh-colored realistic feet. Simplified black shoes are allowed only when explicitly specified and must never expose flesh ankles or toes. Never draw five-finger hands or flesh-colored limbs. This rule overrides every other description below.\n\n"
+        "【最高优先级·四肢形态，覆盖下面一切描述】本画风是火柴人：手臂和腿必须是单根等粗的纯黑细线（火柴棍），从袖口/裤脚边缘直接长出，没有体积、没有厚度、没有关节球、没有肤色、没有肌肉；手与脚一律是肢端一颗实心小黑圆点（无手指、无手掌、无手套、无脚趾、无肉色脚掌与脚踝）；实心黑圆点就是整只手，不是掌心，严禁从圆点上长出任何手指或细棍，严禁半黑半肉混合手；即使剧情写「光脚」「赤脚」「低头看脚」，脚也仍是黑圆点，绝不画肉色写实脚。仅当设定明确要求穿鞋时，才可画简化纯黑鞋形接在黑细线腿末端、不露肉色脚踝脚趾。绝对不要画五指、肉色皮肤或肉色腿脚。即使下面的画风描述里写了服装、鞋子、头发或五官，四肢也必须严格按本条画。\n" +
+        "HIGHEST PRIORITY - STICK FIGURE LIMBS: Arms and legs must be single uniform-thickness pure black lines (matchsticks) emerging from the sleeve/hem edges, with no volume, no joints, no flesh, no muscle. Both hands AND feet are solid black dots (no fingers, no palms, no gloves, no toes, no flesh feet or ankles); the solid black dot IS the entire hand, never a palm with sticks or fingers growing out of it. Even if the story mentions bare feet, feet remain solid black dots, never flesh-colored realistic feet. Simplified black shoes are allowed only when explicitly specified and must never expose flesh ankles or toes. Never draw five-finger hands, half-black-half-flesh hybrid hands, or flesh-colored limbs. This rule overrides every other description below.\n\n"
 
     /** 画风解析提示词（逐字对齐 web buildStyleAnalyzeMessages：通用画风规则 / 体系判断 / 混合画风 / 火柴肢判定） */
     fun buildStyleAnalyzeMessages(images: List<String>): List<JsonObject> {
