@@ -583,7 +583,7 @@ suspend fun generateAssetImage(
     // 可选高还原模式：画风卡片开启「参考图直传」时，把画风参考图追加到 refs 末尾
     Store.styleRefDirectUri()?.let { styleUri ->
         refs.add(styleUri)
-        prompt += "\n【附加画风参考图·最高优先级】本次最后一张（第 ${refs.size} 张）为画风参考图，仅用于统一线条粗细、上色技法、配色、阴影与质感，严禁复刻其中的人物长相、发型长短、脸型轮廓、服装、动作、场景或构图；前面的参考图仍按上述用途保持形象/环境/道具一致性。画风文字中的最高优先级规则（如火柴肢、五官画法）与参考图画风共同生效，冲突时以文字规则为准。\n" + Prompts.HAIR_FACE_OWNERSHIP_RULE
+        prompt += "\n【附加画风参考图·最高优先级·画法以此为准】本次最后一张（第 ${refs.size} 张）为画风参考图，统一头身比、五官画法体系、四肢形态（含火柴肢/手脚画法）、线条粗细、上色技法、配色、阴影与画面质感；严禁复刻其中的人物长相、发型长短、脸型轮廓、服装、动作、场景或构图。前面的参考图只按上述用途提供形象/环境/道具的身份与内容特征，其自带画法（如写实人体、正常五指手、成人头身或不同上色质感）一律不作为画法依据，冲突时以画风文字与画风参考图为准。\n" + Prompts.STYLE_SUPREMACY_RULE + Prompts.HAIR_FACE_OWNERSHIP_RULE
         if (asset.type == "scene") {
             prompt += "\n【场景资产专用·纯空镜】本张为无人环境设定图，即使参考图里出现人物，也绝对不得把任何人物、人脸、背影、剪影或人影带入画面，只提取线条与上色技法。"
         }
@@ -631,9 +631,10 @@ suspend fun generatePageImage(
     val settings = d.settings
     val (provider, imageModel) = resolveModel(settings.pageModel.ifBlank { settings.imageModel }, "image")
     val maxRefs = provider.modelCaps[imageModel]?.maxRefs ?: 4
-    // 可选高还原模式：为画风参考图预留 1 个名额，避免挤掉角色/场景形象参考
+    // 可选高还原模式：为画风参考图预留 1 个名额；同时限制资产参考图数量（最多 3 张），
+    // 避免大量写实资产图在 edits 通道里稀释画风参考图、把分镜带偏成资产图的画法
     val styleUri = if (maxRefs > 0) Store.styleRefDirectUri() else null
-    val assetMaxRefs = if (styleUri != null) maxRefs - 1 else maxRefs
+    val assetMaxRefs = if (styleUri != null) minOf(maxRefs - 1, 3) else maxRefs
 
     val charMap = data.characters.associateBy { it.id }
     val propMap = data.props.associateBy { it.id }
@@ -666,7 +667,7 @@ suspend fun generatePageImage(
         ?: Prompts.autoPagePrompt(data.pages[pageIdx], data, Store.currentStyleText(), settings, refAssets)
     if (styleUri != null) {
         refs.add(styleUri)
-        prompt += "\n【附加画风参考图·最高优先级】本次最后一张（第 ${refs.size} 张）为画风参考图，仅用于统一线条粗细、上色技法、配色、阴影与质感，严禁复刻其中的人物长相、发型长短、脸型轮廓、服装、动作、场景或构图；前面的第 1~${refs.size - 1} 张仍按上文序号映射作为角色/场景/道具形象参考。画风文字中的最高优先级规则（如火柴肢、五官画法）与参考图画风共同生效，冲突时以文字规则为准。\n" + Prompts.HAIR_FACE_OWNERSHIP_RULE
+        prompt += "\n【附加画风参考图·最高优先级·画法以此为准】本次最后一张（第 ${refs.size} 张）为画风参考图，统一本页全部格子的头身比、五官画法体系（含逐格景别切换）、四肢形态（含火柴肢/手脚画法）、线条粗细、上色技法、配色、阴影与背景质感；严禁复刻其中的人物长相、发型长短、脸型轮廓、服装、动作、场景或构图。前面的第 1~${refs.size - 1} 张只按上文序号映射提供角色/场景/道具的身份与内容特征，其自带画法（如写实人体、正常五指手、成人头身或不同上色质感）一律不作为画法依据；冲突时以画风文字与画风参考图为准，必须按画风重绘。\n" + Prompts.STYLE_SUPREMACY_RULE + Prompts.HAIR_FACE_OWNERSHIP_RULE
     }
 
     // 删除旧图 + 清空引用

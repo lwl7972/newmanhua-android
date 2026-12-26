@@ -129,10 +129,7 @@ fun StylesTab(
     }
 
     Column(Modifier.fillMaxSize().padding(16.dp)) {
-        PageHeading(
-            "画风库（${styles.size}）",
-            "仅保留「华丽厚涂火柴肢漫风」；支持图解析新建、上传/生成参考图与「参考图直传」。",
-        )
+        PageHeading("画风库（${styles.size}）")
         Spacer(Modifier.height(10.dp))
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -184,20 +181,20 @@ fun StylesTab(
                         val file = s.refImage?.let { ImageRepo.abs(it) }
                         if (refBusy == s.id) {
                             Box(
-                                Modifier.size(56.dp).clip(RoundedCornerShape(6.dp))
+                                Modifier.size(84.dp).clip(RoundedCornerShape(6.dp))
                                     .background(MaterialTheme.colorScheme.surfaceVariant),
                                 contentAlignment = Alignment.Center,
                             ) { Text("生成中…", fontSize = 10.sp) }
                         } else if (file != null) {
                             AsyncImage(
-                                model = file, contentDescription = s.name, contentScale = ContentScale.Crop,
-                                modifier = Modifier.size(56.dp).clip(RoundedCornerShape(6.dp))
+                                model = file, contentDescription = s.name, contentScale = ContentScale.Fit,
+                                modifier = Modifier.size(84.dp).clip(RoundedCornerShape(6.dp))
                                     .background(MaterialTheme.colorScheme.surfaceVariant)
                                     .clickable { viewer = "画风参考图：${s.name}" to s.refImage },
                             )
                         } else {
                             Box(
-                                Modifier.size(56.dp).clip(RoundedCornerShape(6.dp))
+                                Modifier.size(84.dp).clip(RoundedCornerShape(6.dp))
                                     .background(MaterialTheme.colorScheme.surfaceVariant),
                                 contentAlignment = Alignment.Center,
                             ) { Text("无参考", fontSize = 10.sp) }
@@ -309,20 +306,24 @@ fun StylesTab(
                             }
                         }
                         }
-                        HorizontalDivider()
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("画风要求", fontWeight = FontWeight.Medium, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                            TextButton(onClick = { expanded = !expanded }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                                Text(if (expanded) "收起" else "展开全文", fontSize = 11.sp)
+                        if (expanded) {
+                            HorizontalDivider()
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("画风要求", fontWeight = FontWeight.Medium, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                TextButton(onClick = { expanded = false }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                    Text("收起", fontSize = 11.sp)
+                                }
                             }
-                        }
-                        Text(s.prompt.ifBlank { "（未填写画风要求）" }, fontSize = 11.sp,
-                            maxLines = if (expanded) Int.MAX_VALUE else 4,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (!s.negative.isNullOrBlank()) {
-                            Text("负面约束：${s.negative}", fontSize = 11.sp,
-                                maxLines = if (expanded) Int.MAX_VALUE else 2,
+                            Text(s.prompt.ifBlank { "（未填写画风要求）" }, fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (!s.negative.isNullOrBlank()) {
+                                Text("负面约束：${s.negative}", fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        } else {
+                            TextButton(onClick = { expanded = true }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                Text("查看画风要求", fontSize = 11.sp)
+                            }
                         }
                     }
                 }

@@ -457,8 +457,16 @@ object Prompts {
         else baseTpl
         // FJC 在「有花纹」风格下写出「带花纹边框的方框」，生图阶段覆盖为纯白简洁字幕框，避免花纹大框
         val cleanedDesc = stripBannedMarks(desc).replace("带花纹边框的方框", "纯白底简洁圆角矩形字幕框（细黑描边、无花纹装饰）")
-        // 火柴肢画风必须在提示词最前声明最高优先级，压过角色锚点、FJC 描述词与参考图中的写实手臂/五指手
-        return stickLimbOverride(styleText) + HAIR_FACE_OWNERSHIP_RULE + "\n" + tpl
+        // 通用画风优先级：参考图只提供身份/内容，画法一律以画风为准；
+        // 火柴肢画风再叠加肢体最高优先级覆盖，压过角色锚点、FJC 描述词与参考图中的写实手臂/五指手
+        val shotTpl = tpl.replace(
+            "输出结果图中的人物形象、着装、配饰须与【传参图片】上传的角色参考图完全一致，不得擅自改动发型、五官特征、服装款式、颜色、配饰种类及佩戴方式。",
+            "输出结果图中的角色身份特征（发型长短与发色、脸型轮廓、五官具体长相、服装款式、颜色、配饰种类及佩戴方式）须与【传参图片】上传的角色参考图一致；头身比、五官画法体系、四肢形态（是否火柴肢）、线条粗细、上色技法、配色与画面质感一律以【图片风格】与画风参考图为准，即使角色参考图为写实人体或不同画法也必须按画风重绘。",
+        )
+        val shotStyleRule = if (Regex("景别切换|按镜头景别|按画面景别").containsMatchIn(styleText))
+            "\n【画风景别规则·逐格执行·最高优先级】画风声明了五官画法按画面景别切换：每一格中，近景/特写脸部采用「近景特写」对应的那套五官画法，全身与中远景采用「全身/中远景」对应的那套；同一格以该格主要景别为准，严禁全页统一套用写实精细五官。\n"
+        else ""
+        return STYLE_SUPREMACY_RULE + shotStyleRule + stickLimbOverride(styleText) + HAIR_FACE_OWNERSHIP_RULE + "\n" + shotTpl
             .replace("[\$1]", styleText)
             .replace("[\$2]", refNote.ifEmpty { "（无传参图片，按描述词与画风直接绘制）" })
             .replace("[\$3]", cleanedDesc + layoutRule + cellCountRule + BUBBLE_STYLE_RULE + textRule + qualityRule + strikeRule)
@@ -650,24 +658,24 @@ object Prompts {
                 "第${idx + 1}张=$type「${a.name}」"
             }
             refParts.add("参考图（按实际传参顺序一一对应，共 ${orderedRefAssets.size} 张）：" +
-                labels.joinToString("、") + "——每个形象以对应序号参考图为准")
+                labels.joinToString("、") + "——每张参考图只提供对应形象的身份与内容特征（发型、脸型、五官长相、服装配饰、场景陈设、道具造型），画法一律以画风为准")
         } else {
             var refNo = 1
             if (refChars.isNotEmpty()) refParts.add(
                 "角色参考图（按传参图片顺序一一对应）：" +
                     refChars.joinToString("、") { "第${refNo++}张=角色「${it.name}」" } +
-                    "——每个角色的人物形象以对应序号参考图为准"
+                    "——只提供角色身份特征（发型、脸型、五官长相、服装配饰），画法以画风为准"
             )
             if (refScenes.isNotEmpty()) refParts.add(
                 "场景参考图：" +
                     refScenes.joinToString("、") { "第${refNo++}张=场景「${it.name}」" } +
-                    "——环境以对应参考图为准"
+                    "——只提供环境陈设与布局，画法以画风为准"
             )
         }
         if (chars.isNotEmpty()) refParts.add(
-            "【在场角色·外貌要点（最高优先级）】" +
+            "【在场角色·身份特征（最高优先级）】" +
                 chars.joinToString("；") { "「${it.name}」=${it.anchor.trim().ifEmpty { "（无描述）" }}" } +
-                "。每格画面中每个角色的发型发色、服装、配饰必须同时符合其参考图与本要点，重点核对配饰归属：要点写「无配饰」的角色画面中绝不能出现任何配饰，某角色独有的配饰（发卡、耳饰、眼镜等）只能戴在该角色身上，禁止串到其他角色"
+                "。每格画面中每个角色的发型发色、服装、配饰必须同时符合其参考图与本要点，重点核对配饰归属：要点写「无配饰」的角色画面中绝不能出现任何配饰，某角色独有的配饰（发卡、耳饰、眼镜等）只能戴在该角色身上，禁止串到其他角色；头身比、五官画法、四肢形态与上色质感不属本要点，一律以画风为准"
         )
         if (refScenes.isNotEmpty() && refChars.size >= 2) {
             refParts.add("【多角色区分（最高优先级）】多人同框时每人的发型发色、服装款式与颜色、配饰严格按各自参考图与外貌要点，禁止互相串用")
@@ -725,6 +733,10 @@ object Prompts {
     }
 
     private const val NO_TEXT = "画面中绝对不要出现任何文字、字母、数字或水印。"
+
+    /** 画风统一画法与参考图内容分工（资产图/分镜图共用）：压过参考图像素风格，避免资产图把画风带偏 */
+    const val STYLE_SUPREMACY_RULE =
+        "【画风统一画法·最高优先级·压过全部参考图】传参的角色/场景/道具参考图只提供「身份与内容信息」：角色的发型长短与发色、脸型轮廓、五官具体长相、服装款式与配饰，场景的陈设布局，道具的造型材质；绝不提供画法。画面中的头身比、五官画法体系（写实/极简符号化及按景别切换）、四肢形态（是否火柴肢、手脚画法）、线条粗细、上色技法、配色饱和度、光影与背景质感，一律严格按【图片风格】与画风参考图执行。即使角色资产参考图是写实人体、正常五指手、成人头身或不同上色质感，也必须按当前画风重绘为统一的头身比、五官画法与四肢形态，只保留该角色的身份特征；任何「人物形象须与参考图一致」的要求均只指身份特征，不涵盖画法。\n"
 
     /** 发型与脸型归属：画风只统一画法体系，具体发型长短与脸型轮廓以角色设定为准 */
     const val HAIR_FACE_OWNERSHIP_RULE =
@@ -832,7 +844,7 @@ object Prompts {
             "头身比与五官画法体系要逐字按画风画准——画风里写的头身比、眼睛与嘴巴画法具有最高优先级，不得自行套用萌系 Q 版或包子脸；但发型长短与脸型轮廓不受画风锁定，可自由呈现。\n" +
             "【画法与内容分离·服装性别多样化】上面的画风描述只定义「怎么画」（眼睛与五官画法、四肢形态、上色技法），这些必须严格画准、不受影响；而性别、年龄、发型（长短直卷）、脸型具体轮廓、服装属于「画什么内容」，画风描述里被刻意省略、并未指定——此时要自由发挥，且每次生成应有所不同：可以是男性或女性、少年少女或成年人，发型可短发可长发，服装可选现代便装/休闲装/衬衫长裤/正装/制服/运动装/奇幻服饰等，不要每次都固定画成「年轻少女＋裙子/洛丽塔裙/长发」。若画风描述里恰好写了发型发饰或服装，才按写的画；没写就按本条自由变化。服装、性别、发型、脸型轮廓的多样化绝不允许改变眼睛画法、火柴肢这两项画法特征。背景为纯色留白（浅米白或浅灰纯色），画面里只要角色这一个主体，绝对不要任何场景、环境、花草、建筑、家具、道具陈设或装饰元素。严禁添加背景内容、严禁只展示笔触/色块等技法而忽略人物长相。" +
             (if (withRef)
-                "\n【附加画风参考图·最高优先级】本次附带的参考图仅用于统一线条粗细、上色技法、配色、阴影与画面质感，严禁复刻其中的人物长相、发型长短、脸型轮廓、服装、动作、表情、场景或构图；上面的画风文字设定（含火柴肢、五官画法等最高优先级规则）与参考图画风共同生效，冲突时以文字规则为准，并按上文重新绘制一位典型角色全身立绘。"
+                "\n【附加画风参考图·最高优先级】本次附带的参考图仅用于统一头身比、五官画法体系、四肢形态（含火柴肢）、线条粗细、上色技法、配色、阴影与画面质感，严禁复刻其中的人物长相、发型长短、脸型轮廓、服装、动作、表情、场景或构图；上面的画风文字设定（含头身比、火柴肢、五官画法等最高优先级规则）与参考图画风共同生效，冲突时以文字规则为准，并按上文重新绘制一位典型角色全身立绘。"
             else "") + NO_TEXT
     }
 
@@ -862,8 +874,11 @@ object Prompts {
 
     private fun stripBannedMarks(s: String) = s.replace("~~", "")
 
-    /** 资产图提示词（对齐 web buildAssetPrompt） */
-    fun buildAssetPrompt(asset: Asset, style: String, sheet: Boolean): String {
+    /** 资产图提示词（对齐 web buildAssetPrompt，通用前置「画风统一画法」覆盖参考图像素风格） */
+    fun buildAssetPrompt(asset: Asset, style: String, sheet: Boolean): String =
+        STYLE_SUPREMACY_RULE + buildAssetPromptBody(asset, style, sheet)
+
+    private fun buildAssetPromptBody(asset: Asset, style: String, sheet: Boolean): String {
         val anchor = sanitizeForImage(stripBannedMarks(asset.anchor))
         val desc = sanitizeForImage(stripBannedMarks(asset.prompt))
         if (asset.type == "character") {
