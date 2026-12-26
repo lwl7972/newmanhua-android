@@ -598,7 +598,7 @@ suspend fun generateAssetImage(
         }
     }
 
-    onProgress("生成资产图「${asset.name}」")
+    onProgress("生成资产图「${asset.name}」（参考图 ${refs.size} 张${if (styleUri != null) "，含画风参考" else ""}）")
     val image = retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
         generateImage(
             provider, imageModel, prompt, settings.imageSize, "3:2",
@@ -646,6 +646,8 @@ suspend fun generatePageImage(
     // 可选高还原模式：仅为画风参考图预留 1 个名额，不能额外压缩资产参考图数量——
     // 否则本页多个角色资产图会被挤掉、被迫走文字兜底而画成写实人体，造成同页画风不一致
     val styleUri = if (maxRefs > 0) styleRefCandidate else null
+    if (styleRefCandidate != null && styleUri == null)
+        onProgress("该模型参考图上限为 $maxRefs，本次未附带画风参考图")
     val assetMaxRefs = if (styleUri != null) maxRefs - 1 else maxRefs
 
     val charMap = data.characters.associateBy { it.id }

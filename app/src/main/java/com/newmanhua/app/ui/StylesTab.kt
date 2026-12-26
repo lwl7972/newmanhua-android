@@ -472,7 +472,7 @@ private fun StyleEditDialog(draft: Style, onSave: (Style) -> Unit, onClose: () -
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
                         Text("参考图直传（高还原模式）", fontSize = 13.sp)
-                        Text("开启后资产生图、分镜生图与生成参考图附带本画风参考图（有旧图时直传重绘）；只取画法，发型与脸型仍按角色设定，场景只提取线条/上色/配色/光影/质感、绝不带入参考图里的人物或场景。",
+                        Text("开启后资产生图、分镜生图与生成参考图附带本画风参考图（有旧图时直传重绘）；生成的参考图为人物＋场景画法示例板，只取画法，发型与脸型仍按角色设定，场景只提取线条/上色/配色/光影/质感、绝不带入参考图里的人物或场景。",
                             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
