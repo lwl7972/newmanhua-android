@@ -451,11 +451,27 @@ object Prompts {
             "\n【画面】\n$cleanedDesc" + layoutRule + textRule + qualityRule + strikeRule
     }
 
-    fun buildDesktopScenePrompt(styleText: String, sceneName: String, envText: String): String =
-        asset("prompts/scene.txt")
+    fun buildDesktopScenePrompt(styleText: String, sceneName: String, envText: String): String {
+        // 中和模板里「明亮通透 / 色彩层次分明 / 过渡自然」等通用场景画法，避免与解析出的画风打架
+        val tpl = asset("prompts/scene.txt")
+            .replace("以 [\$1] 为整体艺术风格进行绘制，风格贯穿全图，保持统一不混杂。",
+                "场景的线条、上色方式、配色倾向、光影与质感一律以开头【画风全文】为唯一画法依据，风格贯穿全图、保持统一不混杂；禁止套用写实厚涂或「明亮通透」等通用默认场景画法。")
+            .replace("1. 整体色调清晰、明亮、通透，避免灰暗、浑浊、过曝或欠曝；",
+                "1. 整体色调、明暗与通透度严格按【画风要求】呈现，仅避免与画风不符的灰暗浑浊、过曝欠曝；")
+            .replace("2. 主色调与点缀色搭配和谐，冷暖平衡，色彩层次分明；",
+                "2. 主色调与点缀色的搭配、冷暖与饱和度严格按【画风要求】；")
+            .replace("3. 高光、阴影、反光过渡自然，保证画面干净不脏。",
+                "3. 高光、阴影与反光的处理方式严格按【画风要求】，保证画面干净不脏。")
+            .replace("高清细节、构图饱满、氛围沉浸，画面整洁且富有故事感。",
+                "高清细节、构图饱满，氛围、光影与质感严格按【画风要求】，画面整洁且富有故事感。")
             .replace("[\$1]", styleText)
             .replace("[\$2]", sceneName)
             .replace("[\$3]", envText)
+        val styleHead = if (styleText.isNotBlank())
+            "【唯一画法依据·画风全文】场景/背景的线条、上色、配色、光影与质感一律严格按下面这份画风全文执行；若画风全文未单独写明场景画法，则沿用与人物同一套线条、上色与质感体系，禁止套用写实厚涂默认风格。\n画风全文：\n$styleText\n\n"
+        else ""
+        return styleHead + tpl
+    }
 
     fun buildDesktopCharacterSheetPrompt(
         name: String, occupation: String, information: String, styleText: String, ratio: String,
@@ -718,7 +734,7 @@ object Prompts {
      *  故把画风全文、参考图分工、逐格景别与火柴肢铁律各写一次、集中在最前 */
     fun shotStyleEnforcementPrefix(styleText: String): String {
         val fullStyle = if (styleText.isNotBlank())
-            "【唯一画法依据·画风全文】本页全部格子的所有人物（含父母、配角）与背景一律严格按以下画风绘制，禁止写实人体、成人比例、正常五指手、肉色四肢：\n$styleText\n"
+            "【唯一画法依据·画风全文】本页全部格子的所有人物（含父母、配角）与背景一律严格按以下画风绘制，禁止写实人体、成人比例、正常五指手、肉色四肢；背景/场景画法未单独写明时，沿用与人物同一套线条、上色与质感体系，禁止套用写实厚涂默认风格：\n$styleText\n"
         else ""
         val refSplit = "【参考图分工】角色/场景/道具参考图只提供发型长短与发色、脸型轮廓、五官长相、服装配饰、场景陈设与道具造型；头身比、五官画法体系、四肢形态、线条、上色、配色与质感一律以画风全文与画风参考图（最后一张）为准，哪怕参考图是写实人体也必须按画风重绘。角色发型脸型以各自设定为准，不受画风参考图锁定；画风参考图严禁复刻人物、动作、场景或构图。\n"
         val shotRule = if (Regex("景别切换|按镜头景别|按画面景别").containsMatchIn(styleText))
@@ -886,8 +902,11 @@ object Prompts {
             return head + buildDesktopCharacterSheetPrompt(sanitizeForImage(asset.name), sanitizeForImage(asset.brief.orEmpty()), anchor, style, "3:2")
         }
         if (asset.type == "scene") {
+            val sceneStyleHead = if (style.isNotBlank())
+                "【唯一画法依据·画风全文】场景/背景的线条、上色、配色、光影与质感严格按下面画风全文执行；画风未单独写明场景画法时，沿用与人物同一套线条、上色与质感体系，禁止套用写实厚涂默认风格。\n画风全文：\n$style\n"
+            else ""
             if (!sheet) {
-                return "漫画场景空镜设定图。${SCENE_NO_PEOPLE}场景：$desc。统一画风：$style。${OBJECT_STYLE_NOTE}画面充满整张画布，边缘到边缘，上下左右不留白边、不加边框。构图完整、光照自然，高清细节。$NO_TEXT"
+                return "$SCENE_NO_PEOPLE${sceneStyleHead}漫画场景空镜设定图。场景：$desc。${OBJECT_STYLE_NOTE}画面充满整张画布，边缘到边缘，上下左右不留白边、不加边框。构图完整、光照自然，高清细节。$NO_TEXT"
             }
             // 最高优先级纯空镜规则前置，防止环境描述里的「学生/老师」或画风参考图带的人物被画进场景资产
             return "$SCENE_NO_PEOPLE\n" + buildDesktopScenePrompt(style, sanitizeForImage(asset.name), desc.ifBlank { anchor })
