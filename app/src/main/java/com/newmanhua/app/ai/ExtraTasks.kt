@@ -373,7 +373,14 @@ private val HIGH_RISK_NAMES = setOf(
     "繁花似锦", "白衣飘飘", "无敌至尊", "至尊战神", "重生逆袭",
     "两袖清风", "一帘幽梦", "半盏流年", "一叶知秋", "一鸣惊人", "心想事成",
     "风平浪静", "晴空万里", "山明水秀", "鸟语花香", "不见不散", "如愿以偿",
+    "青檐细雨", "晚风归渡", "残荷听雨", "孤灯古寺",
 )
+
+/** 禁止数字字：不要「三×× ×」「半×× ×」这类数字打头/带数字的模板名 */
+private val NUMERAL_CHARS = setOf('一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '两', '半', '几', '双', '单', '百', '千', '万')
+
+/** 禁止文艺量词套路字：不要「三寸××」「半盏××」「一窗××」「两笔××」「一痕××」「几度××」 */
+private val MEASURE_CHARS = setOf('寸', '盏', '笔', '页', '痕', '卷', '缕', '抹', '重', '度', '阕', '帧', '沓', '摞', '掬', '捧', '泓', '汪', '瓣', '叠', '番', '遭', '桩')
 
 /** 从小说原文提取章节/卷标题，用于避开「关键词不可包含章节名称」的审核失败 */
 private fun extractChapterTitles(novelText: String): List<String> {
@@ -402,25 +409,44 @@ suspend fun suggestNames(projectId: String? = null): List<String> = withContext(
     val chapterNote = if (chapters.isNotEmpty()) "本小说章节/卷名（名字中不得包含其中任意一个连续子串）：${chapters.joinToString("、")}。" else ""
     val takenNote = if (taken.size > 1) "禁止与以下已有名字重复：${taken.joinToString("、")}。"
         else "现名：${project.name}（不要与现名相同）。"
-    val prompt = "起 8 个「恰好四个汉字」的发布关键词/书名：不必与作品内容相关；必须简单、常见字、易记、朗朗上口、无生僻字、无标点，风格自然克制；每个名字都必须是「临时拼出的少见搭配」（如数量词/单字＋寻常名词的错觉式组合），绝不能是现成四字词。\n" +
+    val forbidden = taken + HIGH_RISK_NAMES
+    val fourHan = Regex("^[\\u4e00-\\u9fa5]{4}$")
+    fun buildPrompt(extraBan: String = "") = "起 8 个（必须恰好 8 个，不能少）「恰好四个汉字」的发布关键词/书名：不必与作品内容相关；必须简单、常见字、易记、朗朗上口、无生僻字、无标点；用平实寻常的实词直接拼成少见但自然的四字搭配，不要对仗工整、一眼像成语或诗句的现成词组。\n" +
+        "【严禁数字与量词套路】\n" +
+        "名字中绝对不能出现任何数字字（一、二、三、四、五、六、七、八、九、十、两、半、几、双、单、百、千、万），也不要「三寸××」「半盏××」「一窗××」「两笔××」「一痕××」「几度××」「半卷××」这类「数词＋量词＋两字」的模板化组合；不要「三什么四什么」这种数字打头的句式感；同时也不要用「痕、重、盏、寸、笔、页、卷、缕、抹、度、阕、帧、沓、摞、掬、捧、泓、汪、瓣、叠、番、遭、桩」这些量词字。\n" +
+        "只用寻常景物、器物、时令、颜色、动作等实词平直组合，例如「院墙」「石阶」「茶烟」「灯影」这类平实词两两拼接（仅示意用词，不得照抄拼出的名字）。\n" +
         "【必须避开的审核失败情况】\n" +
-        "1. 不可与平台已占用关键词重名：禁止一切成语、四字固定词组、诗词原句、俗语、知名作品名、网文套路词（如「无敌/至尊/战神/修罗/霸总/重生/逆袭」）以及「一枕星河」「雾失楼台」「两袖清风」这类已被占用的成套意象；\n" +
+        "1. 不可与平台已占用关键词重名：禁止一切成语、四字固定词组、诗词原句、俗语、知名作品名、网文套路词（如「无敌/至尊/战神/修罗/霸总/重生/逆袭」）以及「一枕星河」「雾失楼台」「两袖清风」「残荷听雨」「孤灯古寺」这类已被占用的成套意象；\n" +
         "2. 不可包含章节名称：名字中绝对不能把下面任一章节/卷名作为连续子串出现（例如章节名「枕星河」时，「一枕星河」不合格）：${chapterNote}\n" +
         "3. 不可为专栏名称：禁止照搬常见专栏名，避开「XX楼台」「XX星河」「XX人间」「XX浅夏」这类专栏高频模板；\n" +
         "4. 不与本地已有项目名重复：$takenNote\n" +
-        "输出前逐个自检：是否恰好 4 个常用汉字？是否不含任何章节名子串？是否不是成语、诗词原句、固定搭配或专栏名？任一不过关就换掉。\n" +
+        "输出前逐个自检：是否输出了 8 个？每个是否恰好 4 个常用汉字？是否完全不含数字字和量词字？是否不含任何章节名子串？是否不是成语、诗词原句、固定搭配或专栏名？任一不过关就换掉。\n" +
+        extraBan +
         "\n只输出 JSON 数组，格式如 [\"名字一\",\"名字二\"]，不要任何解释。"
-    val raw = chat(provider, model, listOf(
-        msg("system", "你是网文发布关键词起名专家，熟悉平台关键词审核规则。"), msg("user", prompt),
-    ), minOf(provider.maxTokens ?: d.settings.maxTokens, 1024))
-    val m = Regex("\\[[\\s\\S]*\\]").find(raw) ?: throw IllegalStateException("模型未返回有效名称")
-    val arr = Prompts.extractJson("{\"r\":${m.value}}")["r"] as? JsonArray ?: throw IllegalStateException("模型未返回有效名称")
-    val fourHan = Regex("^[\\u4e00-\\u9fa5]{4}$")
-    val forbidden = taken + HIGH_RISK_NAMES
+    fun parseNames(raw: String): List<String> {
+        val m = Regex("\\[[\\s\\S]*\\]").find(raw) ?: return emptyList()
+        val arr = Prompts.extractJson("{\"r\":${m.value}}")["r"] as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { (it as? JsonPrimitive)?.content?.trim() }
+    }
+    fun ok(it: String) =
+        fourHan.matches(it) && it !in forbidden &&
+            it.none { c -> c in NUMERAL_CHARS || c in MEASURE_CHARS } &&
+            chapters.none { ch -> it.contains(ch) }
+
     val seen = mutableSetOf<String>()
-    arr.mapNotNull { (it as? JsonPrimitive)?.content?.trim() }
-        .filter { fourHan.matches(it) && it !in forbidden && chapters.none { ch -> it.contains(ch) } && seen.add(it) }
-        .take(8)
+    val out = mutableListOf<String>()
+    var rejected = emptyList<String>()
+    for (attempt in 0..1) {
+        val extraBan = if (rejected.isEmpty()) "" else "\n上一轮以下候选不合格，本轮不得再给出：${rejected.take(20).joinToString("、")}。"
+        val raw = chat(provider, model, listOf(
+            msg("system", "你是网文发布关键词起名专家，熟悉平台关键词审核规则。"), msg("user", buildPrompt(extraBan)),
+        ), minOf(provider.maxTokens ?: d.settings.maxTokens, 1024))
+        val parsed = parseNames(raw)
+        rejected = parsed.filter { !ok(it) || it in seen }
+        parsed.forEach { if (out.size < 8 && ok(it) && seen.add(it)) out.add(it) }
+        if (out.size >= 8) break
+    }
+    return@withContext out.take(8)
 }
 
 /** 资产重新提取：依据小说原文重设 anchor/brief/prompt（对齐 web /assets/:id/reextract） */
