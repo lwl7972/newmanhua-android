@@ -684,7 +684,8 @@ suspend fun generatePageImage(
     val styleText = Store.styleTextOf(activeStyle, d)
     val override = data.pages[pageIdx].promptOverride?.trim()?.takeIf { it.isNotBlank() }
     // 手改提示词也必须前置画风强制规则，避免手改词绕过画风统一导致分镜与画风脱节
-    var prompt = if (override != null) Prompts.shotStyleEnforcementPrefix(styleText) + override
+    var prompt = if (override != null)
+        Prompts.shotStyleEnforcementPrefix(styleText) + Prompts.normalizeStickHandGestures(override, styleText)
     else Prompts.autoPagePrompt(data.pages[pageIdx], data, styleText, settings, refAssets)
     // 画风参考图分工已在 shotStyleEnforcementPrefix 中写明，末尾不再追加段落以免稀释画法铁律
     if (styleUri != null) refs.add(styleUri)
