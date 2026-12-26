@@ -736,7 +736,7 @@ object Prompts {
         val fullStyle = if (styleText.isNotBlank())
             "【唯一画法依据·画风全文】本页全部格子的所有人物（含父母、配角）与背景一律严格按以下画风绘制，禁止写实人体、成人比例、正常五指手、肉色四肢；背景/场景画法未单独写明时，沿用与人物同一套线条、上色与质感体系，禁止套用写实厚涂默认风格：\n$styleText\n"
         else ""
-        val refSplit = "【参考图分工】角色/场景/道具参考图只提供发型长短与发色、脸型轮廓、五官长相、服装配饰、场景陈设与道具造型；头身比、五官画法体系、四肢形态、线条、上色、配色与质感一律以画风全文为最高依据、画风参考图（最后一张）为画法样本，两者冲突时以画风文字为准，参考图仅补充文字未写明的线条、上色、配色、光影与质感细节；忽略参考图中的文字、水印、对话框、UI 边框与分格线，哪怕参考图是写实人体也必须按画风重绘。画风参考图即使只有人物，也只用于统一这套画法，背景一律按画风文字的「场景/背景」句绘制，严禁复刻人物、动作、场景或构图；参考图里反复出现的场景类型（如校园走廊、木门、栏杆）只作画法样本，绝不锁定本页背景题材，每格背景一律按该格剧情与环境描述绘制；画风参考图里的人物长相、发型长短、发饰、脸型轮廓与服装一律只作画法示例、绝不构成身份约束，本页每个角色的身份、发型、发饰与服装一律以各自角色资产参考图与设定为准。\n"
+        val refSplit = "【参考图分工】角色/场景/道具参考图只提供发型长短与发色、脸型轮廓、五官长相、服装配饰、场景陈设与道具造型；头身比、五官画法体系、四肢形态、线条、上色、配色与质感一律以画风全文为最高依据、画风参考图（最后一张）为画法样本，两者冲突时以画风文字为准，参考图仅补充文字未写明的线条、上色、配色、光影与质感细节；忽略参考图中的文字、水印、对话框、UI 边框与分格线，哪怕参考图是写实人体也必须按画风重绘。画风参考图即使只有人物，也只用于统一这套画法，背景一律按画风文字的「场景/背景」句绘制，严禁复刻人物、动作、场景或构图；参考图里反复出现的场景类型（如校园走廊、木门、栏杆）只作画法样本，绝不锁定本页背景题材，每格背景一律按该格剧情与环境描述独立绘制；场景资产参考图只对应本页引用它的那一格或那几格，绝不把同一场景复制到其他格子，所有场景图与场景参考一律只作参考、不固定为某类场景；画风参考图里的人物长相、发型长短、发饰、脸型轮廓与服装一律只作画法示例、绝不构成身份约束，本页每个角色的身份、发型、发饰与服装一律以各自角色资产参考图与设定为准。\n"
         val shotRule = if (Regex("景别切换|按镜头景别|按画面景别").containsMatchIn(styleText))
             "【逐格景别】五官按景别切换：近景特写用精致虹膜睫毛高光，全身与中远景为极简符号化、不画鼻子、眼睛随表情呈黑圆点或粗线条。\n"
         else ""
@@ -896,9 +896,13 @@ object Prompts {
     private const val SCENE_ASSET_SUPREMACY_RULE =
         "【参考图只给内容·不给画法】传参的场景/道具参考图只提供陈设布局、道具造型与材质等身份与内容特征，绝不提供画法；画面画法一律以画风文字为最高依据、画风参考图（如有）为画法样本，冲突时以画风文字为准。"
 
+    /** 角色资产专用·禁场景：角色图只给人物身份与画法，不承载任何场景内容 */
+    private const val CHARACTER_NO_SCENE_RULE =
+        "【角色资产专用·禁场景·最高优先级】这是单人角色设定图，不是场景图：画面中只允许出现这一个角色，绝对禁止任何场景、环境、建筑、室内外陈设、家具、道具、植被、风景、地平线、窗景、地面透视线，也不得出现第二个人物、旁观者、人影或镜像分身；背景一律为纯色留白（浅灰或纯白），光线均匀，不画任何具体环境。"
+
     /** 资产图提示词：角色走完整「画风统一画法」，场景/道具走精简版避免人物论述稀释纯空镜与画法 */
     fun buildAssetPrompt(asset: Asset, style: String, sheet: Boolean): String =
-        (if (asset.type == "character") STYLE_SUPREMACY_RULE else SCENE_ASSET_SUPREMACY_RULE) +
+        (if (asset.type == "character") CHARACTER_NO_SCENE_RULE + STYLE_SUPREMACY_RULE else SCENE_ASSET_SUPREMACY_RULE) +
             buildAssetPromptBody(asset, style, sheet)
 
     private fun buildAssetPromptBody(asset: Asset, style: String, sheet: Boolean): String {
@@ -907,7 +911,7 @@ object Prompts {
         if (asset.type == "character") {
             val stick = stickLimbOverride(style)
             if (!sheet) {
-                return "${stick}${mixedStyleRule(style, "全身")}角色设定立绘，全身正面站姿，自然放松。画面中只允许出现这一个角色（单人），绝对不要画第二个人物、旁观者或镜像分身。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}浅灰纯色背景，光线均匀，高清细节。$NO_TEXT"
+                return "${stick}${mixedStyleRule(style, "全身")}角色设定立绘，全身正面站姿，自然放松。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}浅灰纯色背景，光线均匀，高清细节。$NO_TEXT"
             }
             val extraRules = listOf(mixedSheetRule(style), faceConsistencyRule(style)).filter { it.isNotBlank() }.joinToString("\n")
             val head = if (stick.isNotBlank() || extraRules.isNotBlank()) "$stick$extraRules\n\n" else ""
