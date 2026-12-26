@@ -82,6 +82,8 @@ data class Project(
     var data: ProjectData? = null,
     /** 项目级画风覆盖（对齐 web NovelProject.styleId，空 = 跟随全局） */
     var styleId: String = "",
+    /** 项目级整页画幅锁定（空 = 跟随全局；改全局不串改已锁定的旧项目） */
+    var imageRatio: String = "",
     /** 项目级分镜描述词样式（对齐 web NovelProject.dialogueStyle/layoutStyle） */
     var dialogueStyle: String = "有花纹",
     var layoutStyle: String = "适当斜切",

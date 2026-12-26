@@ -699,7 +699,14 @@ suspend fun generatePageImage(
         }
     }
     onProgress("生成第 ${pageIdx + 1} 页（参考图 ${refs.size} 张${if (styleUri != null) "，含画风参考" else ""}）")
-    val pageRatio = settings.imageRatio.ifEmpty { "3:4" }
+    // 项目级画幅优先，空则跟随全局，最后兜底 3:4；只接受设置页允许的 5 项比例
+    val validRatios = setOf("9:16", "3:4", "1:1", "4:3", "16:9")
+    val projRatio = d.project(projectId)?.imageRatio.orEmpty()
+    val pageRatio = when {
+        projRatio in validRatios -> projRatio
+        settings.imageRatio in validRatios -> settings.imageRatio
+        else -> "3:4"
+    }
     val image = retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
         generateImage(
             provider, imageModel, prompt, settings.imageSize, pageRatio,

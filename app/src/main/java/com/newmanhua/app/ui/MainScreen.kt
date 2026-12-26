@@ -1686,9 +1686,24 @@ private fun StoryboardTab(
         }
     }
     val doneCount = pages.count { !it.image.isNullOrBlank() }
+    // 项目级画幅优先，空则跟随全局；检测历史页或改设置造成的混幅，仅提示与重生成，绝不裁切
+    val ratioOptions = listOf("9:16", "3:4", "1:1", "4:3", "16:9")
+    val currentRatio = Store.data.project(tabProjectId)?.imageRatio
+        ?.takeIf { it in ratioOptions }
+        ?: Store.data.settings.imageRatio.takeIf { it in ratioOptions }
+        ?: "3:4"
+    val targetRatio = ImageRepo.ratioOf(currentRatio) ?: 0.75f
+    val mismatchPages = remember(sv, currentRatio) {
+        pages.filter { pg ->
+            val bytes = pg.image?.let { ImageRepo.readBytes(it) } ?: return@filter false
+            val r = ImageRepo.ratioOf(bytes) ?: return@filter false
+            kotlin.math.abs(r - targetRatio) / targetRatio > 0.015f
+        }
+    }
     val hasAnyImage = pages.any { pg -> !pg.image.isNullOrBlank() || pg.panels.any { !it.image.isNullOrBlank() } }
     val enhancedCount = pages.count { !it.image.isNullOrBlank() && Enhancer.isEnhanced(it.image) }
     var confirmBatch by remember { mutableStateOf(false) }
+    var confirmRatioFix by remember { mutableStateOf(false) }
     var confirmExport by remember { mutableStateOf(false) }
     var confirmEnhance by remember { mutableStateOf(false) }
     var confirmRegenDesc by remember { mutableStateOf(false) }
@@ -1797,6 +1812,18 @@ private fun StoryboardTab(
                     enabled = pages.isNotEmpty(),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 ) { Text("批量生图${if (selectedPages.isNotEmpty()) "（已选 ${selectedPages.size} 行）" else "（全部未完成）"}", fontSize = 13.sp) }
+                if (mismatchPages.isNotEmpty()) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(
+                            "检测到 ${mismatchPages.size} 页画幅与当前设置 $currentRatio 不一致（旧设置或旧模型生成）。不裁切原图，可按当前画幅重生成这些页统一。",
+                            fontSize = 11.sp, color = AppColors.sub,
+                        )
+                        TextButton(
+                            onClick = { confirmRatioFix = true },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                        ) { Text("按 $currentRatio 重生成不一致页（${mismatchPages.size}）", fontSize = 12.sp) }
+                    }
+                }
                 // 画风 / 本模块生图模型 / 并发 / 队列控制折叠为一行摘要，默认收起
                 Column {
                     val curModel = Store.data.settings.pageModel.ifBlank { "默认（跟随上方）" }
@@ -1836,6 +1863,22 @@ private fun StoryboardTab(
                                         scope.launch {
                                             Store.update { it.settings.pageModel = if (selected.startsWith("默认")) "" else selected }
                                             onRefresh(); onNotify("分镜模块生图模型已保存")
+                                        }
+                                    }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        // 项目级画幅：默认跟随全局，锁定后改全局设置不串改本项目
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("本项目画幅", fontSize = 12.sp, color = AppColors.sub)
+                            Box(Modifier.weight(1f)) {
+                                val projRatio = Store.data.project(tabProjectId)?.imageRatio.orEmpty()
+                                val followLabel = "跟随全局（${Store.data.settings.imageRatio}）"
+                                ModelSelect("", if (projRatio.isBlank()) followLabel else projRatio,
+                                    listOf(followLabel) + ratioOptions, compact = true) { selected ->
+                                        scope.launch {
+                                            Store.update { st -> st.project(tabProjectId)?.imageRatio = if (selected.startsWith("跟随")) "" else selected }
+                                            onRefresh(); onNotify("本项目画幅已设为 $selected")
                                         }
                                     }
                             }
@@ -1998,6 +2041,38 @@ private fun StoryboardTab(
                 }) { Text("确定") }
             },
             dismissButton = { TextButton(onClick = { confirmBatch = false }) { Text("取消") } },
+        )
+    }
+    if (confirmRatioFix) {
+        val ids = mismatchPages.map { it.id }
+        AlertDialog(
+            onDismissRequest = { confirmRatioFix = false },
+            title = { Text("重生成不一致画幅页") },
+            text = {
+                Text("共 ${ids.size} 页画幅与当前设置 $currentRatio 不一致。将按当前画幅逐页重新生成（不裁切原图、不改动其余页），费用随页数增加，确认开始？")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRatioFix = false
+                    runTask("重生成不一致页") { _ ->
+                        GenQueue.reset()
+                        logs.clear()
+                        val indexOfId = ids.mapIndexed { i, id -> id to i }.toMap()
+                        batchTracker.start("gen", ids.mapIndexed { i, id -> "第 ${pages.indexOfFirst { it.id == id } + 1} 页" })
+                        generatePagesBatch(ids, { onProgress(it) }, { id, ok, msg ->
+                            val no = pages.indexOfFirst { it.id == id } + 1
+                            logs.add(0, LogRow(System.currentTimeMillis(), "第 $no 页", ok, msg))
+                            indexOfId[id]?.let { batchTracker.mark("gen", it, ok, msg) }
+                        }, tabProjectId)
+                        val okCount = logs.count { it.ok }
+                        batchTracker.finish("gen")
+                        logs.add(0, LogRow(System.currentTimeMillis(), "重生成不一致画幅页完成", true, "成功 $okCount / ${ids.size}"))
+                        onRefresh()
+                        onNotify("已重生成 ${ids.size} 页不一致画幅，成功 $okCount；未裁切任何原图")
+                    }
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRatioFix = false }) { Text("取消") } },
         )
     }
     if (confirmExport) {
