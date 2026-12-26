@@ -631,10 +631,10 @@ suspend fun generatePageImage(
     val settings = d.settings
     val (provider, imageModel) = resolveModel(settings.pageModel.ifBlank { settings.imageModel }, "image")
     val maxRefs = provider.modelCaps[imageModel]?.maxRefs ?: 4
-    // 可选高还原模式：为画风参考图预留 1 个名额；同时限制资产参考图数量（最多 3 张），
-    // 避免大量写实资产图在 edits 通道里稀释画风参考图、把分镜带偏成资产图的画法
+    // 可选高还原模式：仅为画风参考图预留 1 个名额，不能额外压缩资产参考图数量——
+    // 否则本页多个角色资产图会被挤掉、被迫走文字兜底而画成写实人体，造成同页画风不一致
     val styleUri = if (maxRefs > 0) Store.styleRefDirectUri() else null
-    val assetMaxRefs = if (styleUri != null) minOf(maxRefs - 1, 3) else maxRefs
+    val assetMaxRefs = if (styleUri != null) maxRefs - 1 else maxRefs
 
     val charMap = data.characters.associateBy { it.id }
     val propMap = data.props.associateBy { it.id }
