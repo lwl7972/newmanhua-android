@@ -601,3 +601,14 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
   - `Parser.generatePageImage`：画风参考图直传时把资产参考图上限压到 3 张（原为 maxRefs-1，最高 9 张），提升画风参考图在 edits 通道的权重；画风参考图附加说明覆盖头身比、五官画法体系（含逐格景别切换）、四肢形态与背景质感
   - `buildStyleRefPrompt` 与 `generateAssetImage` 的画风参考图说明同步补齐头身比/五官画法体系/四肢形态
 - **生效方式**：无需重新解析；需重新生成资产图（尤其旧画风遗留的写实角色资产图）后再重新生成分镜页，并确认画风卡片为「★默认」且「直传：开」、已有画风参考图
+
+### 七十八、分镜与资产设定板画风强制口径拉齐（v0.1.186）
+
+- **用户实测澄清**：原有角色资产设定板（「我 · 角色资产」）本身已完全符合画风——Q 版 3~4 头身、大眼、火柴肢黑细线手臂与黑圆球手、穿球鞋、低饱和厚涂；因此问题不在资产图，而在分镜生图链路
+- **资产图准确而分镜图跑偏的结构性原因**：角色设定板走 `buildDesktopCharacterSheetPrompt`，前置了「【画风全文·最高优先级·唯一画法依据】」，并把 `character_sheet.txt` 里所有默认画风描述（韩系平涂、人物比例标准无变形、写实质感、手指/骨节等）逐条中和为「按画风要求」；而分镜图走 `shot.txt`，画风全文只出现在 `[$1]`、排在「人物形象须与参考图完全一致」与大量描述词之后，且没有同等的模板默认画风中和与画风全文前置
+- **补充发现的漏洞**：`generatePageImage` 在 `promptOverride`（手改提示词）非空时直接拿手改词生图，绕过 `buildDesktopShotImagePrompt`，导致所有画风统一规则与火柴肢覆盖全部失效
+- **修复**：
+  - 新增 `Prompts.styleEnforcementPrefix(styleText)`：把 `STYLE_SUPREMACY_RULE`、「【画风全文·最高优先级·唯一画法依据】+ 画风全文」、`stickLimbOverride`、`HAIR_FACE_OWNERSHIP_RULE` 打包为统一强制前缀，与角色设定板同口径
+  - `buildDesktopShotImagePrompt` 改用该前缀（替换原先只前置 STYLE_SUPREMACY_RULE 与肢体覆盖的写法）
+  - `generatePageImage` 的手改提示词分支同样前置 `styleEnforcementPrefix`，手改词不再能绕过画风规则
+- **生效方式**：无需重新解析、无需重生成资产图；直接对分镜页点「重生成」即可按新口径出图（若此前保存过手改提示词，其画风规则也会被强制补齐）

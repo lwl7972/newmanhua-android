@@ -466,7 +466,7 @@ object Prompts {
         val shotStyleRule = if (Regex("景别切换|按镜头景别|按画面景别").containsMatchIn(styleText))
             "\n【画风景别规则·逐格执行·最高优先级】画风声明了五官画法按画面景别切换：每一格中，近景/特写脸部采用「近景特写」对应的那套五官画法，全身与中远景采用「全身/中远景」对应的那套；同一格以该格主要景别为准，严禁全页统一套用写实精细五官。\n"
         else ""
-        return STYLE_SUPREMACY_RULE + shotStyleRule + stickLimbOverride(styleText) + HAIR_FACE_OWNERSHIP_RULE + "\n" + shotTpl
+        return styleEnforcementPrefix(styleText) + shotStyleRule + "\n" + shotTpl
             .replace("[\$1]", styleText)
             .replace("[\$2]", refNote.ifEmpty { "（无传参图片，按描述词与画风直接绘制）" })
             .replace("[\$3]", cleanedDesc + layoutRule + cellCountRule + BUBBLE_STYLE_RULE + textRule + qualityRule + strikeRule)
@@ -737,6 +737,15 @@ object Prompts {
     /** 画风统一画法与参考图内容分工（资产图/分镜图共用）：压过参考图像素风格，避免资产图把画风带偏 */
     const val STYLE_SUPREMACY_RULE =
         "【画风统一画法·最高优先级·压过全部参考图】传参的角色/场景/道具参考图只提供「身份与内容信息」：角色的发型长短与发色、脸型轮廓、五官具体长相、服装款式与配饰，场景的陈设布局，道具的造型材质；绝不提供画法。画面中的头身比、五官画法体系（写实/极简符号化及按景别切换）、四肢形态（是否火柴肢、手脚画法）、线条粗细、上色技法、配色饱和度、光影与背景质感，一律严格按【图片风格】与画风参考图执行。即使角色资产参考图是写实人体、正常五指手、成人头身或不同上色质感，也必须按当前画风重绘为统一的头身比、五官画法与四肢形态，只保留该角色的身份特征；任何「人物形象须与参考图一致」的要求均只指身份特征，不涵盖画法。\n"
+
+    /** 画风强制前缀：资产设定板与分镜生图共用，与角色设定板同口径把画风全文前置为唯一画法依据；
+     *  也用于手改提示词分支，避免手改词绕过画风规则导致分镜画风漂移 */
+    fun styleEnforcementPrefix(styleText: String): String {
+        val fullStyle = if (styleText.isNotBlank())
+            "【画风全文·最高优先级·唯一画法依据】画面中全部人物与背景的画法一律按下面这份画风全文执行，模板正文、角色外貌设定、剧情描述与参考图均只提供身份和内容，不提供画法；任何与画风冲突的默认画风描述一律无效。\n画风全文：\n$styleText\n\n"
+        else ""
+        return STYLE_SUPREMACY_RULE + fullStyle + stickLimbOverride(styleText) + HAIR_FACE_OWNERSHIP_RULE
+    }
 
     /** 发型与脸型归属：画风只统一画法体系，具体发型长短与脸型轮廓以角色设定为准 */
     const val HAIR_FACE_OWNERSHIP_RULE =
