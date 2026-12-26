@@ -491,7 +491,7 @@ suspend fun generateAssetImage(
         }
     }
     val refPurpose = when (asset.type) {
-        "character" -> "仅用于保持人物长相与形象的一致性，脸型五官以参考图为准"
+        "character" -> "仅用于保持人物长相与形象的一致性，发型长短、脸型轮廓与五官以该角色参考图及设定为准，不受画风参考图发型影响"
         "scene" -> "仅用于保持场景环境与陈设布局的一致性"
         else -> "仅用于保持道具造型与材质的一致性"
     }
@@ -500,7 +500,7 @@ suspend fun generateAssetImage(
     // 可选高还原模式：画风卡片开启「参考图直传」时，把画风参考图追加到 refs 末尾
     Store.styleRefDirectUri()?.let { styleUri ->
         refs.add(styleUri)
-        prompt += "\n【附加画风参考图·最高优先级】本次最后一张（第 ${refs.size} 张）为画风参考图，仅用于统一线条粗细、上色技法、配色、阴影与质感，严禁复刻其中的人物长相、服装、动作、场景或构图；前面的参考图仍按上述用途保持形象/环境/道具一致性。画风文字中的最高优先级规则（如火柴肢、脸型基准）与参考图画风共同生效，冲突时以文字规则为准。"
+        prompt += "\n【附加画风参考图·最高优先级】本次最后一张（第 ${refs.size} 张）为画风参考图，仅用于统一线条粗细、上色技法、配色、阴影与质感，严禁复刻其中的人物长相、发型长短、脸型轮廓、服装、动作、场景或构图；前面的参考图仍按上述用途保持形象/环境/道具一致性。画风文字中的最高优先级规则（如火柴肢、五官画法）与参考图画风共同生效，冲突时以文字规则为准。\n" + Prompts.HAIR_FACE_OWNERSHIP_RULE
     }
 
     onProgress("生成资产图「${asset.name}」")
@@ -580,7 +580,7 @@ suspend fun generatePageImage(
         ?: Prompts.autoPagePrompt(data.pages[pageIdx], data, Store.currentStyleText(), settings, refAssets)
     if (styleUri != null) {
         refs.add(styleUri)
-        prompt += "\n【附加画风参考图·最高优先级】本次最后一张（第 ${refs.size} 张）为画风参考图，仅用于统一线条粗细、上色技法、配色、阴影与质感，严禁复刻其中的人物长相、服装、动作、场景或构图；前面的第 1~${refs.size - 1} 张仍按上文序号映射作为角色/场景/道具形象参考。画风文字中的最高优先级规则（如火柴肢、脸型基准）与参考图画风共同生效，冲突时以文字规则为准。"
+        prompt += "\n【附加画风参考图·最高优先级】本次最后一张（第 ${refs.size} 张）为画风参考图，仅用于统一线条粗细、上色技法、配色、阴影与质感，严禁复刻其中的人物长相、发型长短、脸型轮廓、服装、动作、场景或构图；前面的第 1~${refs.size - 1} 张仍按上文序号映射作为角色/场景/道具形象参考。画风文字中的最高优先级规则（如火柴肢、五官画法）与参考图画风共同生效，冲突时以文字规则为准。\n" + Prompts.HAIR_FACE_OWNERSHIP_RULE
     }
 
     // 删除旧图 + 清空引用

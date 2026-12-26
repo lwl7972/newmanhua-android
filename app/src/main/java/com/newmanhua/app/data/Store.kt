@@ -211,6 +211,23 @@ object Store {
             s.stylesPruned = true
             migratedOnLoad = true
         }
+        // 一次性口径迁移：画风只统一画法，不再锁定脸型与发型；仅替换已知旧文案，幂等且不覆盖用户其余自定义内容
+        val hairFaceReplacements = listOf(
+            "脸型基准：圆润饱满的幼态脸，面部扁平化处理、弱化立体明暗。" to
+                "面部处理：扁平化、弱化立体明暗，轮廓线条柔和；具体脸型轮廓随角色设定，不统一锁定为某一种脸型。",
+            "头发为分层细发丝。" to
+                "头发为分层细发丝（仅限画法，具体发型长短随角色设定，不按本画风锁定）。",
+        )
+        for (st in cur.styles) {
+            var p = st.prompt
+            for ((old, new) in hairFaceReplacements) p = p.replace(old, new)
+            if (p != st.prompt) { st.prompt = p; migratedOnLoad = true }
+        }
+        if (s.style.isNotBlank()) {
+            var p = s.style
+            for ((old, new) in hairFaceReplacements) p = p.replace(old, new)
+            if (p != s.style) { s.style = p; migratedOnLoad = true }
+        }
         // 默认画风失效（被停用/已删除）时写回第一个启用的画风（对齐 web migrate）
         val enabledIds = cur.styles.filter { it.enabled }.map { it.id }.toSet()
         if (s.styleId !in enabledIds)
