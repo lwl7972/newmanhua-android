@@ -2035,7 +2035,7 @@ private fun StoryboardTab(
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text("导出到指定文件夹（按项目名）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    Text("所选文件夹下自动创建「$projName」子文件夹；全部图片加水印后以 PNG 保存，文件名与创建/更新时间均按页码递增（「$projName 001」最早），便于按时间排序浏览。",
+                    Text("所选文件夹下自动创建「$projName」子文件夹；全部图片加水印后以 PNG 保存，文件名与创建/更新时间均按页码递增（「$projName 001」最早），便于按时间排序浏览。导出时除下方设置的项目名水印外，固定附带「${AlbumExporter.DISCLAIMER_TEXT}」声明水印。",
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(if (dirLabel.isEmpty()) "未选择导出文件夹" else "目标：$dirLabel",
@@ -2088,7 +2088,7 @@ private fun StoryboardTab(
                     }
                     Text("背景不透明度 $wmOpacPct%", fontSize = 13.sp)
                     Slider(value = wmOpacPct.toFloat(), valueRange = 0f..100f, steps = 19, onValueChange = { wmOpacPct = it.toInt() })
-                    Text("水印：${wmNameLocal.trim().ifEmpty { "$projName 001" }} · 背景不透明度 $wmOpacPct%",
+                    Text("项目名水印：${wmNameLocal.trim().ifEmpty { "$projName 001" }} · 声明水印：${AlbumExporter.DISCLAIMER_TEXT} · 背景不透明度 $wmOpacPct%",
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
@@ -2601,7 +2601,7 @@ private fun SettingsTab(
         }
         item {
             Text("导出水印", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            Text("水印名称/位置/导出范围在「导出到文件夹」时设置；此处为字号与不透明度默认值。导出时在所选文件夹下按项目名建子文件夹，全部图片加水印后以 PNG 保存。",
+            Text("水印名称/位置/导出范围在「导出到文件夹」时设置；此处为字号与不透明度默认值。导出时在所选文件夹下按项目名建子文件夹，全部图片加「项目名 001」水印＋固定声明「${AlbumExporter.DISCLAIMER_TEXT}」后以 PNG 保存。",
                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("字号", fontSize = 13.sp)

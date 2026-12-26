@@ -28,6 +28,8 @@ import java.io.File
 object AlbumExporter {
 
     private const val WM_BG_RGB = "0A0E1C"
+    /** 导出时固定附带的虚构声明水印（与项目名水印并存，参考线稿底部声明样式） */
+    const val DISCLAIMER_TEXT = "本故事为虚构原创漫画，仅供娱乐"
     /** 相邻页码的时间戳间隔（毫秒）：1 秒可兼容秒级精度的文件系统与 DocumentsProvider */
     private const val TIME_STEP_MS = 1000L
 
@@ -41,46 +43,69 @@ object AlbumExporter {
         val to: Int = Int.MAX_VALUE,     // to 省略 = 到最后一页
     )
 
-    private fun drawWmText(canvas: Canvas, w: Int, h: Int, text: String, o: WmOptions) {
+    private data class WmBox(val x: Float, val top: Float, val right: Float, val bottom: Float, val px: Float) {
+        val width: Float get() = right - x
+        val height: Float get() = bottom - top
+    }
+
+    private fun wmBoxOf(w: Int, h: Int, text: String, o: WmOptions, fontScale: Float): WmBox {
         val scale = w / 1080f
-        val px = (o.fontSize * scale * 1.6f).coerceAtLeast(12f)
+        val px = (o.fontSize * scale * fontScale).coerceAtLeast(12f)
         val padX = px * 0.8f
         val padY = px * 0.45f
         val margin = px * 0.7f
         val baseline = h - margin - padY
-
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.DEFAULT_BOLD
             textSize = px
         }
-        val tw = paint.measureText(text)
-        val boxW = tw + padX * 2
+        val boxW = paint.measureText(text) + padX * 2
         val boxH = px + padY * 2
         val x = when (o.position) {
             "left" -> margin
             "center" -> (w - boxW) / 2f
             else -> w - boxW - margin // 默认右下角 right
         }
+        return WmBox(x, baseline - boxH, x + boxW, baseline, px)
+    }
+
+    private fun drawWmBox(canvas: Canvas, b: WmBox, text: String, o: WmOptions, dark: Boolean, alphaScale: Float = 1f) {
         val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#$WM_BG_RGB")
-            alpha = (o.opacity.coerceIn(0f, 1f) * 255).toInt()
+            color = Color.parseColor(if (dark) "#$WM_BG_RGB" else "#FFFFFF")
+            alpha = (o.opacity.coerceIn(0f, 1f) * alphaScale * 255).toInt()
         }
-        val r = minOf(px * 0.4f, 14f)
+        val r = minOf(b.px * 0.4f, 14f)
         val path = Path().apply {
-            addRoundRect(RectF(x, baseline - boxH, x + boxW, baseline), r, r, Path.Direction.CW)
+            addRoundRect(RectF(b.x, b.top, b.right, b.bottom), r, r, Path.Direction.CW)
         }
         canvas.drawPath(path, bg)
 
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.DEFAULT_BOLD
-            textSize = px
-            color = Color.argb(235, 255, 255, 255)
+            typeface = if (dark) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            textSize = b.px
+            color = if (dark) Color.argb(235, 255, 255, 255) else Color.argb(230, 45, 51, 64)
             textAlign = Paint.Align.CENTER
         }
-        // 文字画在背景条垂直中心（baseline 是条的底边，中心需上移 boxH/2）
         val fm = textPaint.fontMetrics
-        val cy = baseline - boxH / 2f - (fm.ascent + fm.descent) / 2f
-        canvas.drawText(text, x + boxW / 2f, cy, textPaint)
+        val cy = (b.top + b.bottom) / 2f - (fm.ascent + fm.descent) / 2f
+        canvas.drawText(text, (b.x + b.right) / 2f, cy, textPaint)
+    }
+
+    /** 导出双水印：保留原有项目名水印，并固定附加「本故事为虚构原创漫画，仅供娱乐」声明水印；
+     *  声明固定底部居中、字号略小，若与项目名水印水平重叠则自动上移一行，避免遮挡。 */
+    private fun drawExportWatermarks(canvas: Canvas, w: Int, h: Int, wmText: String, o: WmOptions) {
+        val main = wmBoxOf(w, h, wmText, o, 1.6f)
+        val dOpts = o.copy(fontSize = (o.fontSize * 0.75f).toInt().coerceAtLeast(10))
+        val centered = wmBoxOf(w, h, DISCLAIMER_TEXT, dOpts, 1.05f).let { b ->
+            b.copy(x = (w - b.width) / 2f, right = (w + b.width) / 2f)
+        }
+        val overlapX = centered.x < main.right && main.x < centered.right
+        val disclaimer = if (overlapX) {
+            val shiftedTop = main.top - centered.px * 0.5f - centered.height
+            centered.copy(top = shiftedTop, bottom = shiftedTop + centered.height)
+        } else centered
+        drawWmBox(canvas, disclaimer, DISCLAIMER_TEXT, dOpts, dark = false, alphaScale = 0.85f)
+        drawWmBox(canvas, main, wmText, o, dark = true)
     }
 
     private data class Child(val docId: String, val name: String, val mime: String)
@@ -212,7 +237,7 @@ object AlbumExporter {
             val out = try {
                 val target = if (bmp.isMutable) bmp else bmp.copy(Bitmap.Config.ARGB_8888, true)
                 try {
-                    drawWmText(Canvas(target), target.width, target.height, wmText, o)
+                    drawExportWatermarks(Canvas(target), target.width, target.height, wmText, o)
                     java.io.ByteArrayOutputStream().also { bos ->
                         if (!target.compress(Bitmap.CompressFormat.PNG, 100, bos)) throw IllegalStateException("导出编码失败")
                     }.toByteArray()
