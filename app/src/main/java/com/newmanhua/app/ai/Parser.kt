@@ -665,12 +665,10 @@ suspend fun generatePageImage(
     val styleText = Store.currentStyleText()
     val override = data.pages[pageIdx].promptOverride?.trim()?.takeIf { it.isNotBlank() }
     // 手改提示词也必须前置画风强制规则，避免手改词绕过画风统一导致分镜与画风脱节
-    var prompt = if (override != null) Prompts.styleEnforcementPrefix(styleText) + override
+    var prompt = if (override != null) Prompts.shotStyleEnforcementPrefix(styleText) + override
     else Prompts.autoPagePrompt(data.pages[pageIdx], data, styleText, settings, refAssets)
-    if (styleUri != null) {
-        refs.add(styleUri)
-        prompt += "\n【附加画风参考图·最高优先级·画法以此为准】本次最后一张（第 ${refs.size} 张）为画风参考图，统一本页全部格子的头身比、五官画法体系（含逐格景别切换）、四肢形态（含火柴肢/手脚画法）、线条粗细、上色技法、配色、阴影与背景质感；严禁复刻其中的人物长相、发型长短、脸型轮廓、服装、动作、场景或构图。前面的第 1~${refs.size - 1} 张只按上文序号映射提供角色/场景/道具的身份与内容特征，其自带画法（如写实人体、正常五指手、成人头身或不同上色质感）一律不作为画法依据；冲突时以画风文字与画风参考图为准，必须按画风重绘。\n" + Prompts.STYLE_SUPREMACY_RULE + Prompts.HAIR_FACE_OWNERSHIP_RULE
-    }
+    // 画风参考图分工已在 shotStyleEnforcementPrefix 中写明，末尾不再追加段落以免稀释画法铁律
+    if (styleUri != null) refs.add(styleUri)
 
     // 删除旧图 + 清空引用
     Store.update { st ->

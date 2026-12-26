@@ -427,50 +427,28 @@ object Prompts {
     // ---------- 生图提示词 ----------
     /** 单格页专用：消除「漫画页必然多格」先验（取自 Web prompts.ts buildSinglePanelPrompt） */
     private const val SINGLE_PANEL_RULE =
-        "\n【单幅插画·最高优先级】这是一幅完整的单场景插画，不是多格漫画页：一个场景、一个视角、一个画面，铺满整张画布并直接顶到四条边缘。画布四条边缘的每一处像素都必须是场景内容，禁止纯白背景带或空白区域。绝对禁止出现：分格线、格子边框、多格并排、四宫格、上下分栏、多场景拼接、漫画页边框、页边距、纸张效果或外圈留白；整页只允许一个场景与一组连续的人物动作，画面像一张独立插画，格子数量必须恰好 1 个（即不分格）。" +
-        "\n【边缘像素·正面指定】画布最上面一行、最下面一行、最左一列、最右一列的每一个像素都必须是场景画面内容（人物、建筑、天空、地面等），像照片被裁切到边缘一样自然延伸出去；边缘处是天空就继续画天空到边缘、是墙就继续画墙到边缘，绝不能突然变成纯白停止。"
+        "\n【单幅插画·最高优先级】整张画布是一幅完整的单场景插画（恰好 1 格），一个场景、一个视角、一组连续动作，画面直接顶到画布四条边缘，边缘每一行每一列都必须是场景内容并自然延伸出去；绝对禁止分格线、格子边框、多格并排、四宫格、上下分栏、多场景拼接、白边、页边距、纸张效果或外圈留白。"
 
-    /** 白底黑描边气泡与数值安全区（取自 Web prompts.ts buildPagePrompt / BUBBLE_SAFE_ZONE_RULE） */
-    private const val BUBBLE_STYLE_RULE =
-        "\n【气泡样式·纯白底·尺寸（最高优先级）】人物对话一律画纯白底椭圆或圆角对话气泡 + 清晰黑色描边，尾巴指向说话角色；感叹喊叫（台词含！）画纯白底爆裂星形气泡；思考画纯白底云朵形思考气泡（虚线黑边）；旁白画纯白底圆角矩形字幕框（细黑描边、无尾巴、无花纹、无装饰花边），悬浮在画面正中略偏下、上沿距顶边至少留 30% 的场景画面，不横贯整幅画面。严禁米黄色/奶油色/带花纹边框/花边装饰/大号标题牌/横幅/广告牌样式。所有气泡与字幕框内文字为清晰工整可读的简体中文白底黑字、字号一致、每行不超过 10 个字；气泡尺寸刚好包住文字并留适度内边距，气泡宽度不得超过画面宽度的 40%，宁可缩小气泡、增加行数，也绝不贴边、越界、遮挡人物面部或裁切文字；包括描边、尾巴与文字在内，气泡整体必须完全落在画面横向 8%~92%、纵向 8%~92% 的矩形安全区内，中心横向位置在 35%~65% 之间，画布四角不放置气泡。严禁留空气泡；除气泡与旁白框内的对白文字外，画面中不得出现任何其他文字、标题、水印或分格编号。"
-
+    /** 分镜生图提示词：实测长模板（≥1350 字多段堆砌）会让图像编辑模型退回写实先验或直接照抄参考图，
+     *  故压缩为「画风全文 + 参考图分工 + 火柴肢铁律 + 景别 + 画面/原文 + 格数/文字/画质」紧凑结构 */
     fun buildDesktopShotImagePrompt(
         styleText: String, refNote: String, desc: String, ratio: String, hasMark: Boolean,
         panelCount: Int = 0,
     ): String {
         val strikeRule = if (hasMark)
-            "\n【违禁词·删除线（最高优先级，样式参照示例：白色粗直线横穿文字中部）】仅对【本页需画删除线的词】列出的每个词保留原字并画删除线：① 删除线是一条笔直的白色水平粗实线，粗细约等于汉字笔画（明显可见，不要细若发丝），从该词第一个字的中部一直横穿到最后一个字的中部（穿过字身中间，不画在字的上方或下方）；白色线直接压在黑色文字上，若该词位于纯白底气泡或浅色底上，给这条白线加一圈极细的深色轮廓以保证清晰可辨（轮廓仅贴着白线本身，不算第二条线）；② 只画这一条、只贯穿该词本身，长度不超过该词首尾字宽度，绝不能延伸或搭接到相邻文字，也不要把文字涂黑或糊成一团，原字仍清晰可读；③ 画面与气泡文字中绝对不能出现波浪线、波纹、锯齿、星号、斜杠、括号、双线、虚线等任何标记符号或变形线，除那条贯穿被标记词的白色水平直线外，画面不允许有任何其他装饰线或符号；④ 未列入的词必须干净清晰，禁止画任何删除线、划痕、横线或杂线。"
+            "\n【违禁词·白色粗删除线】仅对【本页需画删除线的词】每个词保留原字并画一条笔直的白色水平粗实线（粗细约等于汉字笔画），从首字中部横穿到末字中部，只贯穿该词、不延伸、原字仍清晰可读；白线压在浅色底上加一圈极细深色轮廓保证可辨。禁止波浪线、波纹、锯齿、星号、斜杠、双线、虚线等任何标记符号，未列入的词不得有任何删除线或杂线。"
         else ""
-        val textRule = "\n【文字标注·原文唯一权威（最高优先级）】画面中只允许出现【本页原文文字】中列出的台词/旁白/心声，每条逐字、完整、清晰画入，一条不落、一条不多：旁白文字画入纯白底圆角矩形字幕框（细黑描边、无花纹装饰）、台词文字画入纯白底气泡（黑描边）、心声文字画入纯白底云朵状或虚线气泡的内心气泡（从该角色头部上方冒出）。【绘图描述词】里若出现与【本页原文文字】不一致的旁白、台词、拟声或总结性句子，一律视为无效，绝对禁止画入画面，也不得画空白框、气泡或装饰框占位；原文没有旁白时，整幅画面不得出现任何字幕框。"
         val single = panelCount == 1 || (panelCount <= 0 && !Regex("第\\s*[2-9一二三四]\\s*格").containsMatchIn(desc))
         val layoutRule = if (single) SINGLE_PANEL_RULE
-        else if (panelCount > 1)
-            "\n【画面构成·最高优先级】本页共 $panelCount 格，画面中的格子数量必须恰好 $panelCount 个，绝对禁止多画或少画格子。所有格子从上到下竖向排列、每格占满画布左右宽度，禁止左右并排的双格或多格、禁止双列布局；格子顺序必须与描述词编号一致。格与格之间用极细深色描边线分隔（宽度不超过画布短边的 0.5%），禁止使用白色、浅色或留白作为分隔；最外圈格子的画面直接顶到画布四边，全画面禁止白边、白框、页边距、纸张效果或外圈留白。"
-        else ""
-        val cellCountRule = if (single)
-            "\n【格数·单格铁律（最高优先级）】本页只有 1 格：整张画布就是一幅完整的大画面，画面中不得出现任何分格线、格子边框或多格布局。"
-        else "\n【格数·与描述词一致（最高优先级）】画面格数必须严格按【绘图描述词】的规定：描述词写「单格」就只画一格；描述词按「第1格…第2格…」列举几格就画几格，每格承载对应格的文字标注（旁白/台词/心声），禁止自行增加或减少格数、禁止画没有文字标注的空格。"
-        val qualityRule = "\n【画质要求（最高优先级）】高清输出：线稿锐利干净、边缘清晰无毛边，所有画面文字（旁白框、气泡、心声内的字）笔画锐利可读、无模糊无重影，细节丰富但画面干净，无噪点、无摩尔纹、无低分辨率放大感。"
-        val baseTpl = asset("prompts/shot.txt")
-        // 中和模板开头「多镜头多格（1-4格左右）」对单格页的诱导（模板原件保持与 web 逐字一致）
-        val tpl = if (single) baseTpl.replace("多镜头多格（1-4格左右）", "单幅完整画面（仅 1 格、严禁分格）")
-        else baseTpl
+        else "\n【格数】恰好 ${panelCount.coerceAtLeast(1)} 格，从上到下竖排，格间极细深色线分隔，无白边、页边距或分格框增减，顺序与描述词一致。"
+        val textRule = "\n【文字】只画【本页原文文字】的旁白/台词/心声，逐字完整、一条不落不多；旁白入纯白底黑描边圆角矩形字幕框、台词入纯白底黑描边气泡、心声入纯白云朵虚线气泡；白底黑字每行≤10字、不遮挡面部、不越界，整体在横向8%~92%、纵向8%~92%安全区内；禁止米黄底、花纹框、其他文字、标题、水印、英文日文韩文。"
+        val qualityRule = "\n【画质】高清，线稿锐利、文字清晰。"
         // FJC 在「有花纹」风格下写出「带花纹边框的方框」，生图阶段覆盖为纯白简洁字幕框，避免花纹大框
         val cleanedDesc = stripBannedMarks(desc).replace("带花纹边框的方框", "纯白底简洁圆角矩形字幕框（细黑描边、无花纹装饰）")
-        // 通用画风优先级：参考图只提供身份/内容，画法一律以画风为准；
-        // 火柴肢画风再叠加肢体最高优先级覆盖，压过角色锚点、FJC 描述词与参考图中的写实手臂/五指手
-        val shotTpl = tpl.replace(
-            "输出结果图中的人物形象、着装、配饰须与【传参图片】上传的角色参考图完全一致，不得擅自改动发型、五官特征、服装款式、颜色、配饰种类及佩戴方式。",
-            "输出结果图中的角色身份特征（发型长短与发色、脸型轮廓、五官具体长相、服装款式、颜色、配饰种类及佩戴方式）须与【传参图片】上传的角色参考图一致；头身比、五官画法体系、四肢形态（是否火柴肢）、线条粗细、上色技法、配色与画面质感一律以【图片风格】与画风参考图为准，即使角色参考图为写实人体或不同画法也必须按画风重绘。",
-        )
-        val shotStyleRule = if (Regex("景别切换|按镜头景别|按画面景别").containsMatchIn(styleText))
-            "\n【画风景别规则·逐格执行·最高优先级】画风声明了五官画法按画面景别切换：每一格中，近景/特写脸部采用「近景特写」对应的那套五官画法，全身与中远景采用「全身/中远景」对应的那套；同一格以该格主要景别为准，严禁全页统一套用写实精细五官。\n"
-        else ""
-        return styleEnforcementPrefix(styleText) + shotStyleRule + "\n" + shotTpl
-            .replace("[\$1]", styleText)
-            .replace("[\$2]", refNote.ifEmpty { "（无传参图片，按描述词与画风直接绘制）" })
-            .replace("[\$3]", cleanedDesc + layoutRule + cellCountRule + BUBBLE_STYLE_RULE + textRule + qualityRule + strikeRule)
-            .replace("[\$4]", desktopSizeNote(ratio))
+        // 身份与参考图说明放最前且简短，画风全文＋火柴肢铁律紧贴【画面】，避免中间插入身份段稀释画法服从度
+        return (if (refNote.isNotBlank()) "$refNote\n" else "") +
+            shotStyleEnforcementPrefix(styleText) +
+            "\n【画面】\n$cleanedDesc" + layoutRule + textRule + qualityRule + strikeRule
     }
 
     fun buildDesktopScenePrompt(styleText: String, sceneName: String, envText: String): String =
@@ -652,42 +630,31 @@ object Prompts {
         val refChars = chars.filter { !it.image.isNullOrBlank() }
         val refScenes = scenes.filter { !it.image.isNullOrBlank() }
         if (orderedRefAssets.isNotEmpty()) {
-            // 严格按实际传参顺序生成序号映射，避免 maxRefs 截断或道具追加导致序号错位
-            val labels = orderedRefAssets.mapIndexed { idx, a ->
-                val type = when (a.type) { "character" -> "角色"; "scene" -> "场景"; else -> "道具" }
-                "第${idx + 1}张=$type「${a.name}」"
-            }
-            refParts.add("参考图（按实际传参顺序一一对应，共 ${orderedRefAssets.size} 张）：" +
-                labels.joinToString("、") + "——每张参考图只提供对应形象的身份与内容特征（发型、脸型、五官长相、服装配饰、场景陈设、道具造型），画法一律以画风为准")
+            // 严格按实际传参顺序生成序号映射，避免 maxRefs 截断或道具追加导致序号错位；
+            // 身份段保持极简（实测冗长「按传参顺序=角色/场景/道具＋长锚点」会诱发模型照抄参考图画法画五指手）
+            val labels = orderedRefAssets.mapIndexed { idx, a -> "第${idx + 1}张=「${a.name}」" }
+            refParts.add("参考图：" + labels.joinToString("、"))
         } else {
             var refNo = 1
             if (refChars.isNotEmpty()) refParts.add(
-                "角色参考图（按传参图片顺序一一对应）：" +
-                    refChars.joinToString("、") { "第${refNo++}张=角色「${it.name}」" } +
-                    "——只提供角色身份特征（发型、脸型、五官长相、服装配饰），画法以画风为准"
+                "参考图：" + refChars.joinToString("、") { "第${refNo++}张=「${it.name}」" }
             )
             if (refScenes.isNotEmpty()) refParts.add(
-                "场景参考图：" +
-                    refScenes.joinToString("、") { "第${refNo++}张=场景「${it.name}」" } +
-                    "——只提供环境陈设与布局，画法以画风为准"
+                "场景参考图：" + refScenes.joinToString("、") { "第${refNo++}张=「${it.name}」" }
             )
         }
         if (chars.isNotEmpty()) refParts.add(
-            "【在场角色·身份特征（最高优先级）】" +
-                chars.joinToString("；") { "「${it.name}」=${it.anchor.trim().ifEmpty { "（无描述）" }}" } +
-                "。每格画面中每个角色的发型发色、服装、配饰必须同时符合其参考图与本要点，重点核对配饰归属：要点写「无配饰」的角色画面中绝不能出现任何配饰，某角色独有的配饰（发卡、耳饰、眼镜等）只能戴在该角色身上，禁止串到其他角色；头身比、五官画法、四肢形态与上色质感不属本要点，一律以画风为准"
+            "【身份对应】" + chars.joinToString("；") { "「${it.name}」=${it.anchor.trim().take(40).ifEmpty { "见参考图" }}" } +
+                "；发型发色与服装按此，身体画法一律按画风铁律"
         )
-        if (refScenes.isNotEmpty() && refChars.size >= 2) {
-            refParts.add("【多角色区分（最高优先级）】多人同框时每人的发型发色、服装款式与颜色、配饰严格按各自参考图与外貌要点，禁止互相串用")
-        }
         val noImgNotes = mutableListOf<String>()
         for (c in chars.filter { it.image.isNullOrBlank() }) {
-            noImgNotes.add("角色「${c.name}」没有参考图，发型、脸型、五官长相与着装按此描述绘制：${c.prompt.ifBlank { c.anchor }.trim().ifEmpty { "（无描述，按剧情合理绘制）" }}；头身比、五官画法、四肢形态（是否火柴肢）与线条上色一律按当前画风，不得画成写实人体")
+            noImgNotes.add("「${c.name}」无参考图，发型五官着装按：${c.prompt.ifBlank { c.anchor }.trim().take(40).ifEmpty { "按剧情合理绘制" }}")
         }
         for (s in scenes.filter { it.image.isNullOrBlank() }) {
-            noImgNotes.add("场景「${s.name}」没有参考图，环境氛围严格按此描述绘制：${s.prompt.ifBlank { s.anchor }.trim().ifEmpty { "（无描述，按场景名与剧情合理绘制）" }}")
+            noImgNotes.add("场景「${s.name}」无参考图，环境按：${s.prompt.ifBlank { s.anchor }.trim().take(40).ifEmpty { "按场景名与剧情合理绘制" }}")
         }
-        if (noImgNotes.isNotEmpty()) refParts.add("【无图资产·文字兜底（最高优先级）】${noImgNotes.joinToString("；")}")
+        if (noImgNotes.isNotEmpty()) refParts.add("【无图资产】${noImgNotes.joinToString("；")}")
 
         val desc = page.description?.trim()
             ?: page.panels.map { it.imagePrompt }.filter { it.isNotBlank() }.joinToString("\n")
@@ -719,7 +686,7 @@ object Prompts {
             .let { Regex("~~([^~]+)~~").findAll(it).map { m -> m.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList() }
             .distinct()
         val finalDesc = stripBannedMarks(desc) +
-            "\n【本页原文文字·唯一权威（画面只画这些文字，描述词中其他文字一律不画）】\n" +
+            "\n【本页原文文字·唯一权威】\n" +
             authoritative.map(::stripBannedMarks).joinToString("\n") +
             (if (markedWords.isNotEmpty()) "\n【本页需画删除线的词】${markedWords.joinToString("、")}" else "")
         return buildDesktopShotImagePrompt(
@@ -745,6 +712,24 @@ object Prompts {
             "【画风全文·最高优先级·唯一画法依据】画面中全部人物与背景的画法一律按下面这份画风全文执行，模板正文、角色外貌设定、剧情描述与参考图均只提供身份和内容，不提供画法；任何与画风冲突的默认画风描述一律无效。\n画风全文：\n$styleText\n\n"
         else ""
         return STYLE_SUPREMACY_RULE + fullStyle + stickLimbOverride(styleText) + HAIR_FACE_OWNERSHIP_RULE
+    }
+
+    /** 分镜生图专用精简强制前缀：实测提示词过长、反复堆叠「最高优先级」会稀释画法规则，
+     *  故把画风全文、参考图分工、逐格景别与火柴肢铁律各写一次、集中在最前 */
+    fun shotStyleEnforcementPrefix(styleText: String): String {
+        val fullStyle = if (styleText.isNotBlank())
+            "【唯一画法依据·画风全文】本页全部格子的所有人物（含父母、配角）与背景一律严格按以下画风绘制，禁止写实人体、成人比例、正常五指手、肉色四肢：\n$styleText\n"
+        else ""
+        val refSplit = "【参考图分工】角色/场景/道具参考图只提供发型长短与发色、脸型轮廓、五官长相、服装配饰、场景陈设与道具造型；头身比、五官画法体系、四肢形态、线条、上色、配色与质感一律以画风全文与画风参考图（最后一张）为准，哪怕参考图是写实人体也必须按画风重绘。角色发型脸型以各自设定为准，不受画风参考图锁定；画风参考图严禁复刻人物、动作、场景或构图。\n"
+        val shotRule = if (Regex("景别切换|按镜头景别|按画面景别").containsMatchIn(styleText))
+            "【逐格景别】五官按景别切换：近景特写用精致虹膜睫毛高光，全身与中远景为极简符号化、不画鼻子、眼睛随表情呈黑圆点或粗线条。\n"
+        else ""
+        return fullStyle + refSplit + shotStickLimbRule(styleText) + shotRule
+    }
+
+    private fun shotStickLimbRule(style: String): String {
+        if (!isStickFigureStyle(style)) return ""
+        return "【火柴肢铁律】每人袖口裤脚下伸出的四肢都是单根等粗纯黑细线，无体积、无肌肉、无肤色、无关节；手一律是肢端实心黑圆球，绝不画手指、手掌、五指或肉色手；脚可穿鞋（款式颜色按角色设定、接在黑细线腿末端，不画肉色脚踝脚趾），未写鞋则画实心黑圆球。即使动作描述或参考图里画了五指手、肉色手臂、写实腿脚，也必须改画成黑细线加黑圆球手。\n"
     }
 
     /** 发型与脸型归属：画风只统一画法体系，具体发型长短与脸型轮廓以角色设定为准 */
