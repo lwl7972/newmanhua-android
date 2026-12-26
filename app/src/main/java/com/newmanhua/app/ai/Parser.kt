@@ -699,10 +699,12 @@ suspend fun generatePageImage(
         }
     }
     onProgress("生成第 ${pageIdx + 1} 页（参考图 ${refs.size} 张${if (styleUri != null) "，含画风参考" else ""}）")
+    val pageRatio = settings.imageRatio.ifEmpty { "3:4" }
     val image = retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
         generateImage(
-            provider, imageModel, prompt, settings.imageSize, settings.imageRatio.ifEmpty { "3:2" },
+            provider, imageModel, prompt, settings.imageSize, pageRatio,
             refs, "pages", "page_${String.format("%02d", pageIdx + 1)}_$pageId",
+            expectedRatio = pageRatio,
         )
     }
     Store.update { st ->

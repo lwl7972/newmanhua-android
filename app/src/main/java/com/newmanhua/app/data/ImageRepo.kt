@@ -17,6 +17,25 @@ object ImageRepo {
         root.mkdirs()
     }
 
+    /** 快速读取图片宽高比（只解边界，不解码整图），用于落盘前校验服务端画幅是否漂移 */
+    fun ratioOf(bytes: ByteArray): Float? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        return if (w > 0 && h > 0) w.toFloat() / h.toFloat() else null
+    }
+
+    /** 解析 "3:4" 之类的宽高比字符串 */
+    fun ratioOf(ratio: String?): Float? {
+        if (ratio.isNullOrBlank()) return null
+        val p = ratio.split(":")
+        if (p.size != 2) return null
+        val w = p[0].toFloatOrNull() ?: return null
+        val h = p[1].toFloatOrNull() ?: return null
+        return if (w > 0f && h > 0f) w / h else null
+    }
+
     /** AI 返回图片保真归一化：长边上限 2560；PNG 且含透明像素时保留 PNG 无损透明，
      *  其余统一转高质量 JPEG（q92），兼顾画质、体积与手机内存 */
     fun normalize(bytes: ByteArray): ByteArray {

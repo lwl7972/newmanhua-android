@@ -241,13 +241,13 @@ suspend fun chat(
 /** Agnes 官方档位尺寸表（仅用于诊断展示；实际请求传 size 档位 + ratio，不传精确像素） */
 private val TIER_PX = mapOf(
     "1K" to mapOf("1:1" to "1024x1024", "3:4" to "864x1152", "4:3" to "1152x864", "16:9" to "1312x736", "9:16" to "736x1312", "2:3" to "832x1248", "3:2" to "1248x832", "21:9" to "1568x672"),
-    "2K" to mapOf("1:1" to "2048x2048", "3:4" to "1728x2304", "4:3" to "2304x1728", "16:9" to "2624x1472", "9:16" to "1472x2624", "2:3" to "1664x2496", "3:2" to "2496x1664", "21:9" to "3136x1344"),
+    "2K" to mapOf("1:1" to "2048x2048", "3:4" to "2048x2730", "4:3" to "2304x1728", "16:9" to "2624x1472", "9:16" to "1472x2624", "2:3" to "1664x2496", "3:2" to "2496x1664", "21:9" to "3136x1344"),
     "3K" to mapOf("1:1" to "3072x3072", "3:4" to "2592x3456", "4:3" to "3456x2592", "16:9" to "3936x2208", "9:16" to "2208x3936", "2:3" to "2496x3744", "3:2" to "3744x2496", "21:9" to "4704x2016"),
     "4K" to mapOf("1:1" to "4096x4096", "3:4" to "3456x4608", "4:3" to "4608x3456", "16:9" to "5248x2944", "9:16" to "2944x5248", "2:3" to "3328x4992", "3:2" to "4992x3328", "21:9" to "6272x2688"),
 )
 private val PIXEL_SIZE_TABLE = mapOf(
     "1K" to mapOf("1:1" to "1024x1024", "3:4" to "864x1152", "4:3" to "1152x864", "16:9" to "1280x720", "9:16" to "720x1280", "2:3" to "832x1248", "3:2" to "1248x832", "21:9" to "1344x576"),
-    "2K" to mapOf("1:1" to "2048x2048", "3:4" to "1728x2304", "4:3" to "2304x1728", "16:9" to "2048x1152", "9:16" to "1152x2048", "2:3" to "1664x2496", "3:2" to "2496x1664", "21:9" to "3024x1296"),
+    "2K" to mapOf("1:1" to "2048x2048", "3:4" to "2048x2730", "4:3" to "2304x1728", "16:9" to "2048x1152", "9:16" to "1152x2048", "2:3" to "1664x2496", "3:2" to "2496x1664", "21:9" to "3024x1296"),
     "3K" to mapOf("1:1" to "2560x2560", "3:4" to "2208x2944", "4:3" to "2944x2208", "16:9" to "3328x1872", "9:16" to "1872x3328", "2:3" to "2080x3120", "3:2" to "3120x2080", "21:9" to "3696x1584"),
     "4K" to mapOf("1:1" to "2880x2880", "3:4" to "2448x3264", "4:3" to "3264x2448", "16:9" to "3840x2160", "9:16" to "2160x3840", "2:3" to "2336x3504", "3:2" to "3504x2336", "21:9" to "3696x1584"),
 )
@@ -266,7 +266,7 @@ private fun standardSize(ratio: String): String {
 private fun sizeStyleFor(provider: Provider, model: String, caps: ModelCaps): String {
     caps.imageSizeFormat?.let { return it }
     val m = model.lowercase()
-    if (provider.id == "agnes" && m.startsWith("agnes-image-")) return "tier"
+    if (provider.id == "agnes" && (m.startsWith("agnes-image-") || m.startsWith("agnes:agnes-image-"))) return "tier"
     return "pixel"
 }
 
@@ -379,7 +379,9 @@ private suspend fun extractImage(data: JsonObject): ByteArray {
     throw IllegalStateException("图像模型未返回图片: ${data.toString().take(300)}")
 }
 
-/** 生图：对齐 web 的 generations / edits 自动切换与 response_format 标记降级 */
+/** 生图：对齐 web 的 generations / edits 自动切换与 response_format 标记降级。
+ *  expectedRatio 非空时做落盘前画幅校验：服务端偶发把 3:4 漂移成 2:3 / 3:2，
+ *  不符则自动重发（绝不裁切、绝不保存错误画幅），最多 4 次。 */
 suspend fun generateImage(
     provider: Provider,
     model: String,
@@ -389,6 +391,7 @@ suspend fun generateImage(
     refs: List<String>,
     category: String,
     prefix: String,
+    expectedRatio: String? = null,
 ): String {
     val caps = capsOf(provider, model)
     val style = sizeStyleFor(provider, model, caps)
@@ -412,40 +415,58 @@ suspend fun generateImage(
         )
     }
 
-    if (hasRefs && caps.refMode == "edits") {
+    suspend fun generateOnce(): ByteArray {
+        if (hasRefs && caps.refMode == "edits") {
+            return try {
+                callEdits()
+            } catch (e: Exception) {
+                val msg = e.message.orEmpty()
+                if (isImageSizeError(msg)) throw sizeReject("images/edits", msg)
+                throw e
+            }
+        }
+
         return try {
-            ImageRepo.save(callEdits(), category, prefix)
+            val data = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps, refs), 360_000)
+            extractImage(data)
         } catch (e: Exception) {
             val msg = e.message.orEmpty()
-            if (isImageSizeError(msg)) throw sizeReject("images/edits", msg)
+            // 降级顺序逐条对齐 web：参考图不被 generations 接受 → 改走 edits；不认标记 → 去掉；尺寸被拒 → 诊断文案
+            if (hasRefs && caps.refMode != "edits" && Regex("unexpected_image_input|不接受参考图|不接受.*蒙版|图片编辑接口", RegexOption.IGNORE_CASE).containsMatchIn(msg)) {
+                rememberProvider(provider) {
+                    it.modelCaps[model] = (it.modelCaps[model] ?: ModelCaps()).copy(refMode = "edits")
+                }
+                return callEdits()
+            }
+            val isParamFlag = Regex("unknown parameter|unexpected parameter|unsupported parameter|return_base64|response_format|extra_body", RegexOption.IGNORE_CASE).containsMatchIn(msg)
+                && !isImageSizeError(msg)
+            if (caps.noResponseFormatFlags != true && isParamFlag) {
+                rememberProvider(provider) {
+                    it.modelCaps[model] = (it.modelCaps[model] ?: ModelCaps()).copy(noResponseFormatFlags = true)
+                }
+                val data2 = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps.copy(noResponseFormatFlags = true), refs), 360_000)
+                return extractImage(data2)
+            }
+            if (isImageSizeError(msg)) throw sizeReject("images/generations", msg)
             throw e
         }
     }
 
-    return try {
-        val data = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps, refs), 360_000)
-        ImageRepo.save(extractImage(data), category, prefix)
-    } catch (e: Exception) {
-        val msg = e.message.orEmpty()
-        // 降级顺序逐条对齐 web：参考图不被 generations 接受 → 改走 edits；不认标记 → 去掉；尺寸被拒 → 诊断文案
-        if (hasRefs && caps.refMode != "edits" && Regex("unexpected_image_input|不接受参考图|不接受.*蒙版|图片编辑接口", RegexOption.IGNORE_CASE).containsMatchIn(msg)) {
-            rememberProvider(provider) {
-                it.modelCaps[model] = (it.modelCaps[model] ?: ModelCaps()).copy(refMode = "edits")
-            }
-            return ImageRepo.save(callEdits(), category, prefix)
+    val target = ImageRepo.ratioOf(expectedRatio)
+    var lastDrift = ""
+    val attempts = if (target != null) 4 else 1
+    for (attempt in 1..attempts) {
+        val bytes = generateOnce()
+        val actual = ImageRepo.ratioOf(bytes)
+        if (target == null || actual == null || kotlin.math.abs(actual - target) / target <= 0.015f) {
+            return ImageRepo.save(bytes, category, prefix)
         }
-        val isParamFlag = Regex("unknown parameter|unexpected parameter|unsupported parameter|return_base64|response_format|extra_body", RegexOption.IGNORE_CASE).containsMatchIn(msg)
-            && !isImageSizeError(msg)
-        if (caps.noResponseFormatFlags != true && isParamFlag) {
-            rememberProvider(provider) {
-                it.modelCaps[model] = (it.modelCaps[model] ?: ModelCaps()).copy(noResponseFormatFlags = true)
-            }
-            val data2 = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps.copy(noResponseFormatFlags = true), refs), 360_000)
-            return ImageRepo.save(extractImage(data2), category, prefix)
-        }
-        if (isImageSizeError(msg)) throw sizeReject("images/generations", msg)
-        throw e
+        lastDrift = "${bytes.size} 字节、实际宽高比 ${"%.3f".format(actual)}"
     }
+    throw IllegalStateException(
+        "[$model] 服务端连续 $attempts 次返回画幅与设置 $expectedRatio 不一致（最近一次 $lastDrift）。" +
+            "为避免相册画幅漂移，本次未裁切也未保存错误比例图片，请重试或切换页模型。",
+    )
 }
 
 private fun buildJsonObject(vararg pairs: Pair<String, kotlinx.serialization.json.JsonElement>): JsonObject = JsonObject(pairs.toMap())
