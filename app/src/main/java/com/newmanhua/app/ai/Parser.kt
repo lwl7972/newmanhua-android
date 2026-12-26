@@ -240,6 +240,94 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         }
     }
 
+    // ---------- 全局资产名称归一：消除逐块自由命名造成的资产数量波动 ----------
+    // 逐块 S2C 即使是 temperature=0，也会因各块上下文与 known 表级联产生「同人异名 / 同地异写」；
+    // 这里先做确定性名字归一化，再一次性全局校对合并，并把分镜引用同步改到规范名。
+    fun normAssetKey(s: String): String =
+        Regex("[\\s（）()【】\\[\\]「」『』·.,，、;；:：]+").replace(s, "")
+    val roleAlias = LinkedHashMap<String, String>() // 原始名 -> 规范名
+    val roleCanon = LinkedHashMap<String, String>() // 归一化 key -> 规范名
+    for (nm in roles.keys) {
+        val k = normAssetKey(nm)
+        if (k.isEmpty()) continue
+        roleAlias[nm] = roleCanon.getOrPut(k) { nm }
+    }
+    val envAlias = LinkedHashMap<String, String>()
+    val envCanon = LinkedHashMap<String, String>()
+    for (nm in envs.keys) {
+        val k = normAssetKey(nm)
+        if (k.isEmpty()) continue
+        envAlias[nm] = envCanon.getOrPut(k) { nm }
+    }
+    val roleNames0 = roles.keys.toList()
+    val envNames0 = envs.keys.toList()
+    if (roleNames0.size + envNames0.size > 1) {
+        try {
+            val msgs = Prompts.buildAssetNormalizeMessages(
+                roleNames0.map { "$it：${roles[it]?.second.orEmpty().take(60)}" },
+                envNames0.map { "$it：${envs[it].orEmpty().take(60)}" },
+            )
+            val raw = retryRateLimit(3, onProgress, retryNonRateLimit = true, providerId = provider.id) {
+                onProgress("全局核对角色与场景名称，稳定资产清单")
+                chat(provider, chatModel, msgs, 1024, temperature = 0.0)
+            }
+            val obj = Prompts.extractJson(raw)
+            fun applyMap(field: String, valid: Set<String>, alias: LinkedHashMap<String, String>) {
+                val m = obj[field] as? JsonObject ?: return
+                for ((k, v) in m) {
+                    val from = k.trim()
+                    val to = str(v)
+                    if (from.isEmpty() || to.isEmpty() || from == to) continue
+                    if (from !in valid || to !in valid) continue
+                    val finalTo = alias[to] ?: to
+                    alias[from] = finalTo
+                    for (key in alias.keys.toList()) if (alias[key] == from) alias[key] = finalTo
+                }
+            }
+            applyMap("roles", roleNames0.toSet(), roleAlias)
+            applyMap("environments", envNames0.toSet(), envAlias)
+        } catch (e: Exception) {
+            onProgress("资产名称全局归并未生效，沿用逐块命名：${e.message?.take(60)}")
+        }
+    }
+    val mergedRoles = LinkedHashMap<String, Pair<String, String>>()
+    for ((name, v) in roles) {
+        val canon = roleAlias[name] ?: name
+        val prev = mergedRoles[canon]
+        if (prev == null) mergedRoles[canon] = v
+        else {
+            val mergedInfo = when {
+                v.second.isBlank() || v.second == prev.second -> prev.second
+                prev.second.isBlank() -> v.second
+                else -> {
+                    val added = v.second.split(Regex("[、，,；;。\\n]+"))
+                        .map { it.trim() }.filter { it.isNotEmpty() && !prev.second.contains(it) }.distinct()
+                    if (added.isEmpty()) prev.second
+                    else (prev.second + "；" + added.joinToString("、")).take(1200)
+                }
+            }
+            mergedRoles[canon] = (prev.first.ifEmpty { v.first }) to mergedInfo
+        }
+    }
+    val mergedRoleGroups = roles.size - mergedRoles.size
+    roles.clear(); roles.putAll(mergedRoles)
+    val mergedEnvs = LinkedHashMap<String, String>()
+    for ((name, text) in envs) {
+        val canon = envAlias[name] ?: name
+        val prev = mergedEnvs[canon]
+        mergedEnvs[canon] = if (prev == null || prev.length < text.length) text else prev
+    }
+    val mergedEnvGroups = envs.size - mergedEnvs.size
+    envs.clear(); envs.putAll(mergedEnvs)
+    for (i in shots.indices) {
+        val s = shots[i]
+        shots[i] = Triple(
+            s.first,
+            s.second.map { roleAlias[it] ?: it }.distinct(),
+            envAlias[s.third] ?: s.third,
+        )
+    }
+
     // ---------- 后校验：引号闭合 / 跨条目续行 / 安全重切 ----------
     fun openCount(s: String): Int =
         Regex("[「『【]").findAll(s).count() - Regex("[」』】]").findAll(s).count()
@@ -407,6 +495,7 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         append("开头锚点：原文「${firstSrcLine.take(36)}」→ 分镜「${firstShotLine.take(36)}」" +
             (if (headOk) "（一致）" else "（不一致，开头疑似缺失）") + "\n")
         append("角色资产 ${characters.size} 个、场景资产 ${scenes.size} 个（桌面端流程无道具资产）\n")
+        append("资产名称归一：合并角色 $mergedRoleGroups 组、场景 $mergedEnvGroups 组（全局归并同人异名与同地异写，稳定资产数）\n")
         val assetIds = (characters + scenes).map { it.id }.toSet()
         val badRefs = pages.sumOf { pg -> pg.panels.sumOf { pn -> pn.characters.count { it !in assetIds } } }
         val noDesc = pages.count { it.description.isNullOrBlank() }

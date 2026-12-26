@@ -1264,6 +1264,9 @@ private fun AssetsTab(
     }
     // 批量生成资产图：已有设定图与生成中的资产自动跳过，只补生成未出图的资产（单卡片「重生成」仍可覆盖重做）
     val eligible = assets.filter { it.status != "generating" && it.image.isNullOrBlank() && assetGuard(it) == null }
+    val doneAll = assets.count { !it.image.isNullOrBlank() }
+    val generatingAll = assets.count { it.status == "generating" }
+    val blockedAll = (assets.size - doneAll - generatingAll - eligible.size).coerceAtLeast(0)
 
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val uri = result.pickedUris().firstOrNull()
@@ -1297,8 +1300,9 @@ private fun AssetsTab(
 
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         PageHeading(
-            "资产（$done/${shownAssets.size}）",
-            "角色 / 场景 / 道具的设定提示词与设定图，生成整页漫画时作为一致性参考。按引用页数降序排列。",
+            "资产（$done/${shownAssets.size}）· 需出图 ${eligible.size}",
+            "角色 / 场景 / 道具的设定提示词与设定图，生成整页漫画时作为一致性参考。按引用页数降序排列。" +
+                "需生成图片 ${eligible.size} 个（未出图且达门槛；全项目共 ${assets.size} 个资产，已出图 $doneAll、生成中 $generatingAll、未达门槛 $blockedAll）。",
         )
         Spacer(Modifier.height(10.dp))
         Card(Modifier.fillMaxWidth()) {

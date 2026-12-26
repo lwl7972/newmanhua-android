@@ -298,11 +298,13 @@ object Prompts {
         val ml = maxOf(1, minOf(9, maxLines))
         val knownBlock = if (knownRoles.isNotEmpty())
             "\n\n【已确立角色表·形象沿用】前文块已确立以下角色，本块再次出现时严禁改写其外貌形象（information 与表中一致，可补充本块新出现的细节）：\n" +
-                knownRoles.joinToString("\n") { "· ${it.name}（${it.occupation.ifEmpty { "职业未知" }}）：${it.information}" }
+                knownRoles.joinToString("\n") { "· ${it.name}（${it.occupation.ifEmpty { "职业未知" }}）：${it.information}" } +
+                "\n【禁止同人异名·严格控制角色总数】已确立角色表中的名字具有唯一性：本块再次出现时必须逐字沿用，不得另起绰号、称谓、代词指代或不同写法新建角色条目；拿不准是否为新角色时不要新建，沿用表中已有名字。"
         else ""
         val knownEnvsBlock = if (knownEnvs.isNotEmpty())
             "\n\n【已确立场景表·名称沿用】前文块已确立以下场景，本块出现相同地点时必须逐字沿用表中的 cname（含时段与内外），禁止另起叫法（如同一学校球场不许既叫「篮球场」又叫「球场边」）、禁止为它新建近似场景：\n" +
-                knownEnvs.joinToString("\n") { "· ${it.first}" }
+                knownEnvs.joinToString("\n") { "· ${it.first}" } +
+                "\n【禁止同地异名】同一地点即使换了时段或内外写法，也必须沿用已确立的 cname，不得再建第二个场景条目。"
         else ""
         val system = "你是漫画分镜解析引擎。把小说文本块转换为漫画分镜 JSON，只输出一个 JSON 对象——禁止解释、禁止 markdown 代码块、禁止多余文字。\n" +
             "输出结构：\n" +
@@ -325,6 +327,27 @@ object Prompts {
     }
 
     data class S2CKnownRole(val name: String, val occupation: String, val information: String)
+
+    /** 全局资产名称归一：把 S2C 逐块自由命名的角色/场景收束到稳定清单，消除同一小说多次解析资产数波动 */
+    fun buildAssetNormalizeMessages(
+        roleLines: List<String>,
+        envLines: List<String>,
+    ): List<JsonObject> {
+        val system = "你是小说漫画资产清单校对引擎。S2C 逐块解析会产生同一人物/同一地点的多种叫法，请只输出一个 JSON 对象，把确实同指的名称归并到标准名；禁止解释、禁止 markdown 代码块。\n" +
+            "输出结构：{\"roles\":{\"旧名\":\"标准名\"},\"environments\":{\"旧名\":\"标准名\"}}\n" +
+            "【roles 规则】标准名必须从输入角色清单里原样选取，不得新造名字；只合并明确是同一个人的叫法（如真名与同一人的绰号/称谓/代词指代、同一角色不同写法），拿不准是否同人时不合并。第一人称叙述者「我」若与某个真名明确同指可合并到真名，否则保留。\n" +
+            "【environments 规则】标准名必须从输入场景清单里原样选取，不得新造名字；只合并同一地点的不同叫法（含不同时段/内外写法的同一处），拿不准时不合并。\n" +
+            "若某类无需合并，输出空对象 {}。"
+        val user = buildString {
+            append("【角色清单】\n"); roleLines.forEach { append("$it\n") }
+            append("\n【场景清单】\n"); envLines.forEach { append("$it\n") }
+        }
+        return listOf(
+            JsonObject(mapOf("role" to JsonPrimitive("system"), "content" to JsonPrimitive(system))),
+            JsonObject(mapOf("role" to JsonPrimitive("user"), "content" to JsonPrimitive(user))),
+        )
+    }
+
     data class FjcShot(val num: Int, val text: String, val role: List<String>, val cname: String)
 
     // ---------- FJC（分镜描述词） ----------
