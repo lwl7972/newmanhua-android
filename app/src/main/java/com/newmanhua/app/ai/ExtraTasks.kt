@@ -412,8 +412,11 @@ private val SCENE_ROUND_WORDS = setOf(
 private fun isSearchableScenePhrase(s: String) =
     s.length == 4 && (s.substring(0, 2) in SCENE_ROUND_WORDS && s.substring(2, 4) in SCENE_ROUND_WORDS)
 
-/** 数字字：允许「一/三/半…」放在第 1 个字，但每个名字最多 1 个数字字，禁「三什么四什么」双数字呼应 */
-private val NUMERAL_CHARS = setOf('一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '两', '半', '几', '双', '单', '百', '千', '万')
+/** 唯一允许的数字字：仅「一」可放第 1 个字，且全名最多 1 个 */
+private val NUMERAL_CHARS = setOf('一')
+
+/** 其余数字字全禁：不要「三× ××」「半×× ×」「两×× ×」「几×× ×」等数字开头，也不要「三什么四什么」双数字呼应 */
+private val OTHER_NUMERAL_CHARS = setOf('二', '三', '四', '五', '六', '七', '八', '九', '十', '两', '半', '几', '双', '单', '百', '千', '万')
 
 /** 常见文艺量词字：允许「三寸××」「一痕××」这类搭配，但 8 个候选里不得集中堆同一模板 */
 private val MEASURE_CHARS = setOf('寸', '盏', '笔', '页', '痕', '卷', '缕', '抹', '重', '度', '阕', '帧', '沓', '摞', '掬', '捧', '泓', '汪', '瓣', '叠', '番', '遭', '桩')
@@ -453,16 +456,16 @@ suspend fun suggestNames(projectId: String? = null): List<String> = withContext(
     val fourHan = Regex("^[\\u4e00-\\u9fa5]{4}$")
     fun buildPrompt(extraBan: String = "") = "起 8 个（必须恰好 8 个，不能少）「恰好四个汉字」的发布关键词/书名：不必与作品内容相关；简单、常见字、易记、无生僻字无标点；必须像一个新造的短书名，自然克制，不要怪异或暴力。\n" +
         "【允许的两种构词法，混合使用、8 个之间用字与结构尽量分散】\n" +
-        "A 类（约一半，推荐）：「数字字开头（一、三、半、两、几等，只放第 1 个字）＋ 寻常量词或单字 ＋ 两个平实常见字」，如「三寸云深」「一痕浅夏」这类简单四字临时组合的结构（仅示意结构，严禁照抄这两个词，也严禁套用已被占用的成套意象）；\n" +
+        "A 类（约一半，推荐）：「只用『一』字开头（第 1 个字必须是『一』，其他数字字一律不许）＋ 寻常量词或单字 ＋ 两个平实常见字」，如「一痕浅夏」这类简单四字临时组合的结构（仅示意结构，严禁照抄具体词，也严禁套用已被占用的成套意象）；\n" +
         "B 类（约一半）：「非数字的寻常状态/动作字 ＋ 抽象或日常非景物对象」组成偏正或动宾式专名，例如「借、迟、忘、慢、钝、闲、剩、藏、空」这类字，配「回信、晴天、下午、名字、钟声」这类对象（仅示意字类，严禁照抄或套用这些具体组合）。\n" +
         "【四类硬禁区】\n" +
-        "1. 严禁一个名字里出现两个数字字：数字只能出现在第 1 个字且全名最多 1 个，绝对不要「三什么四什么」「三心二意」「三长两短」「一五一十」这类双数字呼应的成语/句式；\n" +
+        "1. 数字字只允许『一』且只能在第 1 个字、全名最多出现 1 次：绝对不要「三什么四什么」「三心二意」「三长两短」「一五一十」这类双数字呼应，也不要「三寸××」「半盏××」「两页××」「几度××」等用『一』以外数字开头的组合；\n" +
         "2. 严禁「景物词＋景物词」罗列，如「青石门槛」「灯影窗纱」「石阶落叶」「茶烟晚风」——易触发平台「Query不可干预」保护词拦截；\n" +
         "3. 严禁古风、成语、诗词原句、对仗工整的现成四字词，如「风止云开」「白鹿衔花」「铁马冰河」「雪落无声」——易「关键词已被占用」；禁用古风意象字：鹤鹿龙凤鲸雀衔栖唳啸吟穹霭岚汐阙槛帘纱檐瓦苔砚笺沧皓皎苍寥萧瑟翩袅缥缈卿辞赋缘劫渊冥玄韶霓裳；\n" +
         "4. 严禁「打/踢/捏/咬/拽/摔＋家具食物」等动作加实物的怪异组合，严禁动物，严禁写 5 字及以上；不可包含任一章节/卷名子串：${chapterNote}；不可与本地已有名重复：$takenNote。\n" +
         "8 个候选中同一「数字＋量词」组合最多 2 个，不要全用同一个数字或同一套模板。\n" +
         "平台「Query不可干预」属内部保护词/流量词随机拦截，事前无法自查，只能靠全新造词与候选分散降低命中率；失败后应直接换全新词，不要同义改写连投。\n" +
-        "输出前逐个自检：是否恰好 8 个、每个恰好 4 个常用汉字、数字是否只在第 1 个字且全名最多 1 个、符合上述构词法、不触四类禁区、8 个不同模板？任一不过关就换掉。\n" +
+        "输出前逐个自检：是否恰好 8 个、每个恰好 4 个常用汉字、是否完全不含『一』以外的数字字、『一』是否只在第 1 个字且全名最多 1 个、符合上述构词法、不触四类禁区、8 个不同模板？任一不过关就换掉。\n" +
         extraBan +
         "\n只输出 JSON 数组，格式如 [\"名字一\",\"名字二\"]，不要任何解释。"
     fun parseNames(raw: String): List<String> {
@@ -473,6 +476,7 @@ suspend fun suggestNames(projectId: String? = null): List<String> = withContext(
     fun ok(it: String): Boolean {
         val numerals = it.count { c -> c in NUMERAL_CHARS }
         return fourHan.matches(it) && it !in forbidden &&
+            it.none { c -> c in OTHER_NUMERAL_CHARS } &&
             numerals <= 1 && (numerals == 0 || it[0] in NUMERAL_CHARS) &&
             it.none { c -> c in POETIC_CHARS } &&
             !isSearchableScenePhrase(it) &&
@@ -493,7 +497,8 @@ suspend fun suggestNames(projectId: String? = null): List<String> = withContext(
         parseNames(raw).forEach { name ->
             val pair = name.take(2)
             val tooManyPairs = isNumeralMeasureName(name) && (pairCount[pair] ?: 0) >= 2
-            if (out.size < 8 && ok(name) && (headCount[name.first()] ?: 0) < 2 && !tooManyPairs && seen.add(name)) {
+            val headLimit = if (name.first() == '一') 4 else 2
+            if (out.size < 8 && ok(name) && (headCount[name.first()] ?: 0) < headLimit && !tooManyPairs && seen.add(name)) {
                 out.add(name)
                 headCount[name.first()] = (headCount[name.first()] ?: 0) + 1
                 if (isNumeralMeasureName(name)) pairCount[pair] = (pairCount[pair] ?: 0) + 1
