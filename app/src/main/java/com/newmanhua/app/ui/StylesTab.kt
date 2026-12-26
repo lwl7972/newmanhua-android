@@ -131,7 +131,7 @@ fun StylesTab(
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         PageHeading(
             "画风库（${styles.size}）",
-            "管理全部画风资源，启用的排在前面。当前画风库仅保留「华丽厚涂火柴肢漫风」，可编辑、上传参考图、设为默认或开启「参考图直传」；仍支持上传图片（最多 6 张，建议包含全身/中远景和近景特写等不同景别的截图）解析画风与新建画风；参考图生成可在「模型设置」分别指定模型，生成在后台队列执行；画风必须有画风要求才能生成。默认仅以文字提示词约束生图（与 Web 一致）；需要更高画风还原度时，可在画风卡片开启「参考图直传」，资产生图、分镜生图与「生成参考图」都会附带该画风的参考图（开启直传且已有参考图时，点「生成参考图」将以旧参考图直传重绘，成功后替换旧图、失败保留旧图）。画风只统一线条、上色、配色、质感、五官画法与四肢形态，发型长短与脸型轮廓以各角色设定为准，不受画风参考图（如短发）影响。",
+            "仅保留「华丽厚涂火柴肢漫风」；支持图解析新建、上传/生成参考图与「参考图直传」。",
         )
         Spacer(Modifier.height(10.dp))
         Card(Modifier.fillMaxWidth()) {
@@ -177,8 +177,10 @@ fun StylesTab(
             items(styles, key = { it.id }) { s ->
                 @Suppress("UNUSED_VARIABLE") val sv = Store.version.intValue
                 val isDefault = Store.data.settings.styleId == s.id
+                var expanded by remember { mutableStateOf(false) }
                 Card(Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                         val file = s.refImage?.let { ImageRepo.abs(it) }
                         if (refBusy == s.id) {
                             Box(
@@ -206,7 +208,7 @@ fun StylesTab(
                                 "${s.name}${if (isDefault) "  ★默认" else ""}${if (!s.enabled) "（已停用）" else ""}",
                                 fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
-                            Text("${s.category} · ${s.description.ifEmpty { s.prompt.take(40) }}",
+                            Text("${s.category}${if (s.description.isNotBlank()) " · ${s.description}" else ""}",
                                 fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             if (refError?.first == s.id) {
@@ -305,6 +307,22 @@ fun StylesTab(
                                 TextButton(onClick = { confirmDelete = s }, colors = ButtonDefaults.textButtonColors(
                                     contentColor = MaterialTheme.colorScheme.error)) { Text("删除") }
                             }
+                        }
+                        }
+                        HorizontalDivider()
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("画风要求", fontWeight = FontWeight.Medium, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { expanded = !expanded }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                Text(if (expanded) "收起" else "展开全文", fontSize = 11.sp)
+                            }
+                        }
+                        Text(s.prompt.ifBlank { "（未填写画风要求）" }, fontSize = 11.sp,
+                            maxLines = if (expanded) Int.MAX_VALUE else 4,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (!s.negative.isNullOrBlank()) {
+                            Text("负面约束：${s.negative}", fontSize = 11.sp,
+                                maxLines = if (expanded) Int.MAX_VALUE else 2,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -453,7 +471,7 @@ private fun StyleEditDialog(draft: Style, onSave: (Style) -> Unit, onClose: () -
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
                         Text("参考图直传（高还原模式）", fontSize = 13.sp)
-                        Text("开启后资产生图、分镜生图与「生成参考图」都会附带本画风参考图，提升还原度；已有参考图时点「生成参考图」将以旧图直传重绘（成功后替换、失败保留）。画风参考图只取画法，发型长短与脸型轮廓仍按角色设定。默认关闭，与 Web 一致，需先上传或生成参考图才生效。",
+                        Text("开启后资产生图、分镜生图与生成参考图附带本画风参考图（有旧图时直传重绘）；只取画法，发型与脸型仍按角色设定。",
                             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
