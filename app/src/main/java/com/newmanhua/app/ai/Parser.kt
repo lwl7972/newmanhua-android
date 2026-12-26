@@ -552,7 +552,10 @@ suspend fun generateAssetImage(
         (dd.characters + dd.scenes + dd.props).find { it.id == assetId }
     } ?: throw IllegalStateException("资产不存在")
     val settings = d.settings
-    val styleText = Store.currentStyleText()
+    // 画风文字与直传参考图取同一份快照，避免排队期间切换画风造成「A 文字 + B 参考图」错配
+    val activeStyle = Store.currentStyle(d)
+    val styleText = Store.styleTextOf(activeStyle, d)
+    val styleUri = Store.styleRefUriOf(activeStyle)
     val (provider, imageModel) = resolveModel(settings.assetModel.ifBlank { settings.imageModel }, "image")
     val caps = provider.modelCaps[imageModel]
     val sheet = caps?.assetStyle?.let { it == "sheet" } ?: (provider.id != "agnes")
@@ -581,11 +584,17 @@ suspend fun generateAssetImage(
     var prompt = Prompts.buildAssetPrompt(asset, styleText, sheet) +
         (if (refs.isNotEmpty()) "\n（附参考图：$refPurpose；其他细节、画风与构图仍严格按上面的描述执行）" else "")
     // 可选高还原模式：画风卡片开启「参考图直传」时，把画风参考图追加到 refs 末尾
-    Store.styleRefDirectUri()?.let { styleUri ->
-        refs.add(styleUri)
-        prompt += "\n【附加画风参考图·最高优先级·画法以此为准】本次最后一张（第 ${refs.size} 张）为画风参考图，统一头身比、五官画法体系、四肢形态（含火柴肢/手脚画法）、线条粗细、上色技法、配色、阴影与画面质感；严禁复刻其中的人物长相、发型长短、脸型轮廓、服装、动作、场景或构图。前面的参考图只按上述用途提供形象/环境/道具的身份与内容特征，其自带画法（如写实人体、正常五指手、成人头身或不同上色质感）一律不作为画法依据，冲突时以画风文字与画风参考图为准。\n" + Prompts.STYLE_SUPREMACY_RULE + Prompts.HAIR_FACE_OWNERSHIP_RULE
-        if (asset.type == "scene") {
-            prompt += "\n【场景资产专用·纯空镜】本张为无人环境设定图，即使参考图里出现人物，也绝对不得把任何人物、人脸、背影、剪影或人影带入画面，只提取线条与上色技法。"
+    // 场景资产只取线条/上色/配色/光影/质感，剔除头身比、五官、四肢等人物专属规则，避免稀释纯空镜与画法提取
+    styleUri?.let { uri ->
+        refs.add(uri)
+        val refNo = refs.size
+        val ignoreMeta = "忽略参考图中的文字、水印、对话框、UI 边框与分格线，只取画法。"
+        val priority = "画风文字为最高依据、画风参考图为画法样本，两者冲突时以画风文字为准，参考图仅补充文字未写明的线条、上色、配色、光影与质感细节。"
+        prompt += when (asset.type) {
+            "scene" -> "\n【附加画风参考图·场景专用·只取画法】本次最后一张（第 $refNo 张）为画风参考图，仅用于统一线条粗细、上色方式、配色倾向、光影与画面质感；严禁复刻其中的人物、动作、场景或构图。$ignoreMeta 前面的参考图仅提供场景环境与陈设布局，自带画法一律不作为依据。$priority\n" +
+                "【场景资产专用·纯空镜】本张为无人环境设定图，即使参考图里出现人物，也绝对不得把任何人物、人脸、背影、剪影或人影带入画面，只提取线条与上色技法。"
+            else -> "\n【附加画风参考图·最高优先级·画法以此为准】本次最后一张（第 $refNo 张）为画风参考图，统一头身比、五官画法体系、四肢形态（含火柴肢/手脚画法）、线条粗细、上色技法、配色、阴影与画面质感；$ignoreMeta 严禁复刻其中的人物长相、发型长短、脸型轮廓、服装、动作、场景或构图。前面的参考图只按上述用途提供形象/环境/道具的身份与内容特征，其自带画法（如写实人体、正常五指手、成人头身或不同上色质感）一律不作为画法依据。$priority" +
+                if (asset.type == "character") "\n" + Prompts.HAIR_FACE_OWNERSHIP_RULE else ""
         }
     }
 
@@ -629,11 +638,14 @@ suspend fun generatePageImage(
     val pageIdx = data.pages.indexOfFirst { it.id == pageId }
     if (pageIdx < 0) throw IllegalStateException("页不存在")
     val settings = d.settings
+    // 画风文字与直传参考图取同一份快照，避免排队期间切换画风造成文字与参考图错配
+    val activeStyle = Store.currentStyle(d)
+    val styleRefCandidate = Store.styleRefUriOf(activeStyle)
     val (provider, imageModel) = resolveModel(settings.pageModel.ifBlank { settings.imageModel }, "image")
     val maxRefs = provider.modelCaps[imageModel]?.maxRefs ?: 4
     // 可选高还原模式：仅为画风参考图预留 1 个名额，不能额外压缩资产参考图数量——
     // 否则本页多个角色资产图会被挤掉、被迫走文字兜底而画成写实人体，造成同页画风不一致
-    val styleUri = if (maxRefs > 0) Store.styleRefDirectUri() else null
+    val styleUri = if (maxRefs > 0) styleRefCandidate else null
     val assetMaxRefs = if (styleUri != null) maxRefs - 1 else maxRefs
 
     val charMap = data.characters.associateBy { it.id }
@@ -662,7 +674,7 @@ suspend fun generatePageImage(
     }
     // 空白手动提示词视为未设置（对齐 web `||` 回退语义）
     val refAssets = refIds.mapNotNull { id -> charMap[id] ?: propMap[id] ?: data.scenes.find { it.id == id } }
-    val styleText = Store.currentStyleText()
+    val styleText = Store.styleTextOf(activeStyle, d)
     val override = data.pages[pageIdx].promptOverride?.trim()?.takeIf { it.isNotBlank() }
     // 手改提示词也必须前置画风强制规则，避免手改词绕过画风统一导致分镜与画风脱节
     var prompt = if (override != null) Prompts.shotStyleEnforcementPrefix(styleText) + override

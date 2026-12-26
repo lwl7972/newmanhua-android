@@ -261,28 +261,33 @@ object Store {
     }
 
     /** 当前生效画风：全局唯一（对齐 web currentStyle）——默认指向停用项时回退到第一个启用画风 */
-    fun currentStyle(): Style? {
-        val s = data.settings
-        val enabled = data.styles.filter { it.enabled }
+    fun currentStyle(snapshot: StoreData = data): Style? {
+        val s = snapshot.settings
+        val enabled = snapshot.styles.filter { it.enabled }
         return enabled.find { it.id == s.styleId } ?: enabled.firstOrNull()
     }
 
-    /** 当前画风文本：生效画风 prompt → 旧 settings.style 自由文本 → 默认文案；negative 拼为负面约束（对齐 web） */
-    fun currentStyleText(): String {
-        val s = currentStyle()
-        var text = s?.prompt?.takeIf { it.isNotBlank() } ?: data.settings.style.ifBlank { "高质量漫画风格" }
-        val neg = s?.negative?.trim()
+    /** 基于同一份快照生成画风文本：生效画风 prompt → 旧 settings.style 自由文本 → 默认文案；negative 拼为负面约束 */
+    fun styleTextOf(style: Style?, snapshot: StoreData = data): String {
+        var text = style?.prompt?.takeIf { it.isNotBlank() } ?: snapshot.settings.style.ifBlank { "高质量漫画风格" }
+        val neg = style?.negative?.trim()
         if (!neg.isNullOrBlank()) text += "。负面约束（画面中绝对不要出现）：$neg"
         return text
     }
+
+    /** 当前画风文本（对齐 web） */
+    fun currentStyleText(): String = styleTextOf(currentStyle())
 
     /** 高还原模式（可选偏离 web）：当前生效画风开启参考图直传且已上传/生成参考图时为 true */
     fun styleRefDirectEnabled(): Boolean =
         currentStyle()?.let { it.useRefImage && !it.refImage.isNullOrBlank() } == true
 
+    /** 基于同一生效画风取直传参考图 data URI；未开启或无图返回 null */
+    fun styleRefUriOf(style: Style?): String? =
+        style?.takeIf { it.useRefImage && !it.refImage.isNullOrBlank() }?.refImage?.let { ImageRepo.dataUriForRef(it) }
+
     /** 高还原模式下追加到生图 refs 末尾的画风参考图 data URI；未开启或无图返回 null */
-    fun styleRefDirectUri(): String? =
-        currentStyle()?.takeIf { it.useRefImage }?.refImage?.let { ImageRepo.dataUriForRef(it) }
+    fun styleRefDirectUri(): String? = styleRefUriOf(currentStyle())
 
     /** 持久化：内存修改与图片删除/GC 全部在 IO 线程持锁串行执行，避免删项目/清空/GC 阻塞主线程；
      *  整库写盘由 [schedulePersist] 合并防抖后执行，结构性关键改动传 immediate=true 立即落盘。 */
