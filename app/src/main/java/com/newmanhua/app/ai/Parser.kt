@@ -562,7 +562,7 @@ suspend fun generateAssetImage(
     val maxRefs = maxOf(0, caps?.maxRefs ?: 4)
     val refs = mutableListOf<String>()
     // 默认对齐 web：资产生图只传形象参考图与 refAssetIds，不传画风参考图（画风仅由提示词文字约束）
-    // 形象参考图不受 maxRefs 配额限制，maxRefs 仅控制后续 refAssetIds 的追加数量
+    // maxRefs 为 refs 总数上限（含形象参考图）；直传画风参考图另行追加、不占此配额
     asset.refImage?.let { ImageRepo.dataUriForRef(it) }?.let { refs.add(it) }
     // 形象参考资产（对齐 web refAssetIds）：把这些资产的当前图一并作为参考传入
     if (!asset.refAssetIds.isNullOrEmpty()) {
@@ -649,6 +649,8 @@ suspend fun generatePageImage(
     if (styleRefCandidate != null && styleUri == null)
         onProgress("该模型参考图上限为 $maxRefs，本次未附带画风参考图")
     val assetMaxRefs = if (styleUri != null) maxRefs - 1 else maxRefs
+    if (styleUri != null && assetMaxRefs == 0)
+        onProgress("该模型参考图上限为 $maxRefs，已优先附带画风参考图，本页无资产参考图（角色长相靠文字兜底，建议换支持更多参考图的模型）")
 
     val charMap = data.characters.associateBy { it.id }
     val propMap = data.props.associateBy { it.id }
