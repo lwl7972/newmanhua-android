@@ -2008,6 +2008,9 @@ private fun StoryboardTab(
         var wmFromLocal by remember { mutableStateOf(Store.data.settings.wmFrom.toString()) }
         var wmToLocal by remember { mutableStateOf(Store.data.settings.wmTo.toString()) }
         var wmNameLocal by remember { mutableStateOf(Store.data.settings.wmName) }
+        var wmNameOn by remember { mutableStateOf(Store.data.settings.wmNameEnabled) }
+        var wmDisclaimerOn by remember { mutableStateOf(Store.data.settings.wmDisclaimerEnabled) }
+        var wmDisclaimerLocal by remember { mutableStateOf(Store.data.settings.wmDisclaimer) }
         var wmPosLocal by remember { mutableStateOf(Store.data.settings.wmPosition) }
         var wmFontLocal by remember { mutableStateOf(Store.data.settings.wmFontSize) }
         var wmOpacPct by remember { mutableStateOf((Store.data.settings.wmOpacity * 100).toInt()) }
@@ -2035,7 +2038,7 @@ private fun StoryboardTab(
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text("导出到指定文件夹（按项目名）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    Text("所选文件夹下自动创建「$projName」子文件夹；全部图片加水印后以 PNG 保存，文件名与创建/更新时间均按页码递增（「$projName 001」最早），便于按时间排序浏览。导出时除下方设置的项目名水印外，固定附带「${AlbumExporter.DISCLAIMER_TEXT}」声明水印。",
+                    Text("所选文件夹下自动创建「$projName」子文件夹；全部图片加水印后以 PNG 保存，文件名与创建/更新时间均按页码递增（「$projName 001」最早），便于按时间排序浏览。项目名水印与虚构声明水印默认均开启，可各自开关并修改内容。",
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(if (dirLabel.isEmpty()) "未选择导出文件夹" else "目标：$dirLabel",
@@ -2072,9 +2075,25 @@ private fun StoryboardTab(
                             FilterChip(selected = wmPosLocal == pos, onClick = { wmPosLocal = pos }, label = { Text(label) })
                         }
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("项目名水印", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = wmNameOn, onCheckedChange = { wmNameOn = it })
+                    }
                     OutlinedTextField(
                         value = wmNameLocal, onValueChange = { wmNameLocal = it },
+                        enabled = wmNameOn,
                         label = { Text("水印名称") }, placeholder = { Text("留空显示「$projName 001」（仅水印文字，文件名仍按页码递增）") },
+                        singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("虚构声明水印", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = wmDisclaimerOn, onCheckedChange = { wmDisclaimerOn = it })
+                    }
+                    OutlinedTextField(
+                        value = wmDisclaimerLocal, onValueChange = { wmDisclaimerLocal = it },
+                        enabled = wmDisclaimerOn,
+                        label = { Text("声明内容") }, placeholder = { Text(AlbumExporter.DISCLAIMER_TEXT) },
                         singleLine = true, modifier = Modifier.fillMaxWidth(),
                     )
                     // 对齐 web 设置水印字号下拉档位：[10, 12, 14, 16, 18, 20, 24, 28, 36]
@@ -2088,7 +2107,11 @@ private fun StoryboardTab(
                     }
                     Text("背景不透明度 $wmOpacPct%", fontSize = 13.sp)
                     Slider(value = wmOpacPct.toFloat(), valueRange = 0f..100f, steps = 19, onValueChange = { wmOpacPct = it.toInt() })
-                    Text("项目名水印：${wmNameLocal.trim().ifEmpty { "$projName 001" }} · 声明水印：${AlbumExporter.DISCLAIMER_TEXT} · 背景不透明度 $wmOpacPct%",
+                    val wmSummary = listOfNotNull(
+                        if (wmNameOn) "项目名：${wmNameLocal.trim().ifEmpty { "$projName 001" }}" else null,
+                        if (wmDisclaimerOn) "声明：${wmDisclaimerLocal.trim().ifEmpty { AlbumExporter.DISCLAIMER_TEXT }}" else null,
+                    ).joinToString(" · ").ifEmpty { "两个水印均已关闭" }
+                    Text("$wmSummary · 背景不透明度 $wmOpacPct%",
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
@@ -2102,6 +2125,9 @@ private fun StoryboardTab(
                     val saveTo = maxOf(fromL, toL)
                     val opts = AlbumExporter.WmOptions(
                         name = wmNameLocal.trim(),
+                        showName = wmNameOn,
+                        showDisclaimer = wmDisclaimerOn,
+                        disclaimer = wmDisclaimerLocal.trim(),
                         position = wmPosLocal,
                         fontSize = wmFontLocal,
                         opacity = wmOpacPct / 100f,
@@ -2113,6 +2139,9 @@ private fun StoryboardTab(
                         logs.clear()
                         Store.update { s ->
                             s.settings.wmName = opts.name
+                            s.settings.wmNameEnabled = opts.showName
+                            s.settings.wmDisclaimerEnabled = opts.showDisclaimer
+                            s.settings.wmDisclaimer = opts.disclaimer
                             s.settings.wmPosition = opts.position
                             s.settings.wmFontSize = opts.fontSize
                             s.settings.wmOpacity = opts.opacity
@@ -2601,7 +2630,7 @@ private fun SettingsTab(
         }
         item {
             Text("导出水印", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            Text("水印名称/位置/导出范围在「导出到文件夹」时设置；此处为字号与不透明度默认值。导出时在所选文件夹下按项目名建子文件夹，全部图片加「项目名 001」水印＋固定声明「${AlbumExporter.DISCLAIMER_TEXT}」后以 PNG 保存。",
+            Text("水印名称/位置/导出范围在「导出到文件夹」时设置；此处为字号与不透明度默认值。项目名水印与虚构声明水印默认均开启、可各自开关并修改内容；导出时在所选文件夹下按项目名建子文件夹，以 PNG 保存。",
                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("字号", fontSize = 13.sp)

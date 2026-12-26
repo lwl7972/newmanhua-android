@@ -36,6 +36,9 @@ object AlbumExporter {
     /** 导出水印选项（对齐 web WatermarkOptions） */
     data class WmOptions(
         val name: String = "",           // 留空则「项目名 001」
+        val showName: Boolean = true,    // 是否添加项目名水印（默认开）
+        val showDisclaimer: Boolean = true, // 是否添加虚构声明水印（默认开）
+        val disclaimer: String = "",     // 留空则使用 DISCLAIMER_TEXT
         val position: String = "right",  // left / center / right
         val fontSize: Int = 14,
         val opacity: Float = 0.8f,
@@ -91,21 +94,22 @@ object AlbumExporter {
         canvas.drawText(text, (b.x + b.right) / 2f, cy, textPaint)
     }
 
-    /** 导出双水印：保留原有项目名水印，并固定附加「本故事为虚构原创漫画，仅供娱乐」声明水印；
+    /** 导出双水印（均默认开启、可独立开关与改内容）：项目名水印 + 虚构原创声明水印；
      *  声明固定底部居中、字号略小，若与项目名水印水平重叠则自动上移一行，避免遮挡。 */
     private fun drawExportWatermarks(canvas: Canvas, w: Int, h: Int, wmText: String, o: WmOptions) {
-        val main = wmBoxOf(w, h, wmText, o, 1.6f)
+        if (!o.showName && !o.showDisclaimer) return
+        val disclaimerText = o.disclaimer.trim().ifEmpty { DISCLAIMER_TEXT }
+        val main = if (o.showName) wmBoxOf(w, h, wmText, o, 1.6f) else null
         val dOpts = o.copy(fontSize = (o.fontSize * 0.75f).toInt().coerceAtLeast(10))
-        val centered = wmBoxOf(w, h, DISCLAIMER_TEXT, dOpts, 1.05f).let { b ->
+        val centered = wmBoxOf(w, h, disclaimerText, dOpts, 1.05f).let { b ->
             b.copy(x = (w - b.width) / 2f, right = (w + b.width) / 2f)
         }
-        val overlapX = centered.x < main.right && main.x < centered.right
-        val disclaimer = if (overlapX) {
+        val disclaimer = if (main != null && centered.x < main.right && main.x < centered.right) {
             val shiftedTop = main.top - centered.px * 0.5f - centered.height
             centered.copy(top = shiftedTop, bottom = shiftedTop + centered.height)
         } else centered
-        drawWmBox(canvas, disclaimer, DISCLAIMER_TEXT, dOpts, dark = false, alphaScale = 0.85f)
-        drawWmBox(canvas, main, wmText, o, dark = true)
+        if (o.showDisclaimer) drawWmBox(canvas, disclaimer, disclaimerText, dOpts, dark = false, alphaScale = 0.85f)
+        if (main != null) drawWmBox(canvas, main, wmText, o, dark = true)
     }
 
     private data class Child(val docId: String, val name: String, val mime: String)

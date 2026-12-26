@@ -801,3 +801,13 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
   - 抽离 `WmBox` / `wmBoxOf` / `drawWmBox` 供两条水印复用；声明水印固定底部居中、字号约为项目名水印的 0.75 倍、浅白半透明底＋深灰字（沿用用户设置的不透明度档位）；若与项目名水印水平重叠则自动上移一行避让，左右位置则同行并列
   - 设置水印对话框与设置页「导出水印」说明同步标明双水印
 - **布局校验**：3 种分辨率（1080×1440 / 1024×1024 / 800×1200）× 3 种水印位置 × 5 个字号档位（10/14/20/28/36）全部无重叠、无越界；默认右下角项目名水印时声明底部居中同行并列，水印位置选「底部中间」时声明自动上移一行
+
+### 九十四、两个导出水印默认添加，可独立开关与修改内容（v0.1.202）
+
+- **用户需求**：「这两个水印默认添加，可设置开关和修改内容」——项目名水印与虚构声明水印默认都加，且都能单独关闭、改文字
+- **修复**：
+  - `model/Models.kt` Settings 新增 `wmNameEnabled = true`、`wmDisclaimerEnabled = true`、`wmDisclaimer = ""`（留空回退默认「本故事为虚构原创漫画，仅供娱乐」），旧存档缺字段自动走默认值
+  - `data/Store.kt`：`builtinDefaults` / `restoreBuiltin` /  importing settings 均保留用户的水印开关、水印名称与声明内容（此前 `restoreBuiltin` 未保留 `wmName`，顺带补齐）
+  - `export/AlbumExporter.kt`：`WmOptions` 新增 `showName`、`showDisclaimer`、`disclaimer`；`drawExportWatermarks` 按开关绘制，两者都关则完全不加水印；声明留空回退默认文案，避让逻辑仅在两者都开启时生效
+  - `ui/MainScreen.kt`「设置水印」对话框：新增两个 Switch（项目名水印、虚构声明水印，默认开）与「声明内容」输入框（placeholder 显示默认文案），关闭时对应输入框禁用；预览行动态汇总当前启用的水印；导出时写入设置持久化
+- **布局校验**：3 种分辨率 × 3 位置 × 5 字号档位 × 4 种开关组合 × 2 种声明文案（含 24 字长文案）共 360 组，无重叠、无越界

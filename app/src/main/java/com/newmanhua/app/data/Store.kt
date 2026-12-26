@@ -109,7 +109,10 @@ object Store {
             .getOrElse { return fallbackDefaults() }
         val d = runCatching { AppJson.decodeFromString<StoreData>(text) }.getOrElse { return fallbackDefaults() }
         val wm = Settings()
-        d.settings = d.settings.copy(wmPosition = wm.wmPosition, wmFontSize = wm.wmFontSize, wmOpacity = wm.wmOpacity)
+        d.settings = d.settings.copy(
+            wmPosition = wm.wmPosition, wmFontSize = wm.wmFontSize, wmOpacity = wm.wmOpacity,
+            wmNameEnabled = wm.wmNameEnabled, wmDisclaimerEnabled = wm.wmDisclaimerEnabled, wmDisclaimer = wm.wmDisclaimer,
+        )
         // 系统画风参考图来自 web 服务器，APK 无本地文件，清空引用避免加载失败
         for (s in d.styles) s.refImage = null
         return d
@@ -254,6 +257,8 @@ object Store {
             d.bannedWords = builtin.bannedWords
             d.settings = builtin.settings.copy(
                 wmPosition = wm.wmPosition, wmFontSize = wm.wmFontSize, wmOpacity = wm.wmOpacity,
+                wmName = wm.wmName, wmNameEnabled = wm.wmNameEnabled,
+                wmDisclaimerEnabled = wm.wmDisclaimerEnabled, wmDisclaimer = wm.wmDisclaimer,
             )
             for (p in d.providers) if (p.apiKey.isNotBlank()) keys++
         }
@@ -494,7 +499,11 @@ object Store {
             root["settings"]?.let { s ->
                 val old = d.settings
                 val ns = AppJson.decodeFromJsonElement(Settings.serializer(), s)
-                d.settings = ns.copy(wmPosition = old.wmPosition, wmFontSize = old.wmFontSize, wmOpacity = old.wmOpacity)
+                d.settings = ns.copy(
+                    wmPosition = old.wmPosition, wmFontSize = old.wmFontSize, wmOpacity = old.wmOpacity,
+                    wmName = old.wmName, wmNameEnabled = old.wmNameEnabled,
+                    wmDisclaimerEnabled = old.wmDisclaimerEnabled, wmDisclaimer = old.wmDisclaimer,
+                )
             }
             root["bannedWords"]?.let { bw ->
                 val list = bw as? kotlinx.serialization.json.JsonArray ?: return@let

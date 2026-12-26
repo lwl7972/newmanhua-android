@@ -160,6 +160,12 @@ data class Settings(
     var wmOpacity: Float = 0.8f,
     /** 自定义水印名称；留空则显示「项目名 001」（对齐 web WatermarkOptions.text） */
     var wmName: String = "",
+    /** 是否添加项目名水印（默认开，可在设置水印中关闭） */
+    var wmNameEnabled: Boolean = true,
+    /** 是否添加虚构原创声明水印（默认开） */
+    var wmDisclaimerEnabled: Boolean = true,
+    /** 自定义声明水印内容；留空则显示默认「本故事为虚构原创漫画，仅供娱乐」 */
+    var wmDisclaimer: String = "",
     /** 导出范围（镜头序号，1 开始含端点）；all=true 导出全部（对齐 web WmState.from/to/all） */
     var wmAll: Boolean = true,
     var wmFrom: Int = 1,
