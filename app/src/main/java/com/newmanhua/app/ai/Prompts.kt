@@ -879,7 +879,8 @@ object Prompts {
             if (!sheet) {
                 return "漫画场景空镜设定图。${SCENE_NO_PEOPLE}场景：$desc。统一画风：$style。${OBJECT_STYLE_NOTE}画面充满整张画布，边缘到边缘，上下左右不留白边、不加边框。构图完整、光照自然，高清细节。$NO_TEXT"
             }
-            return buildDesktopScenePrompt(style, sanitizeForImage(asset.name), desc.ifBlank { anchor })
+            // 最高优先级纯空镜规则前置，防止环境描述里的「学生/老师」或画风参考图带的人物被画进场景资产
+            return "$SCENE_NO_PEOPLE\n" + buildDesktopScenePrompt(style, sanitizeForImage(asset.name), desc.ifBlank { anchor })
         }
         if (!sheet) {
             return "漫画道具设定图，单个主体居中，白底。道具：$desc。统一画风：$style。${OBJECT_STYLE_NOTE}高清细节。$NO_TEXT"

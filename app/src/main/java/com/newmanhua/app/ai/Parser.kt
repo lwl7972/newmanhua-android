@@ -584,6 +584,9 @@ suspend fun generateAssetImage(
     Store.styleRefDirectUri()?.let { styleUri ->
         refs.add(styleUri)
         prompt += "\n【附加画风参考图·最高优先级】本次最后一张（第 ${refs.size} 张）为画风参考图，仅用于统一线条粗细、上色技法、配色、阴影与质感，严禁复刻其中的人物长相、发型长短、脸型轮廓、服装、动作、场景或构图；前面的参考图仍按上述用途保持形象/环境/道具一致性。画风文字中的最高优先级规则（如火柴肢、五官画法）与参考图画风共同生效，冲突时以文字规则为准。\n" + Prompts.HAIR_FACE_OWNERSHIP_RULE
+        if (asset.type == "scene") {
+            prompt += "\n【场景资产专用·纯空镜】本张为无人环境设定图，即使参考图里出现人物，也绝对不得把任何人物、人脸、背影、剪影或人影带入画面，只提取线条与上色技法。"
+        }
     }
 
     onProgress("生成资产图「${asset.name}」")
