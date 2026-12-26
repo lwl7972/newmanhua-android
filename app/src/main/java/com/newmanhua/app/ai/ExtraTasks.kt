@@ -363,29 +363,64 @@ private fun splitToSentences(text: String): List<String> {
     return compact.filter { it.isNotBlank() }
 }
 
-/** 建议 8 个四字书名（对齐 web /projects/suggest-names）：排除当前项目后的已有名进禁止列表；
- *  只有一个项目时改为「现名：xxx（不要与现名相同）」提示 */
-/** 为指定项目起 8 个四字书名（对齐 web /projects/suggest-names，支持传 projectId） */
+/** 发布关键词审核高风险四字词：已占用词、成语/诗词原句、常见专栏与网文高频书名，代码层兜底过滤 */
+private val HIGH_RISK_NAMES = setOf(
+    "一枕星河", "雾失楼台", "三寸云深", "一痕浅夏",
+    "风花雪月", "山河故人", "风月无边", "一念成执", "一往情深", "一诺千金",
+    "一生一世", "星河滚烫", "人间烟火", "岁月静好", "浮生若梦", "似水流年",
+    "倾国倾城", "绝代风华", "海枯石烂", "天荒地老", "花好月圆", "十里红妆",
+    "三生三世", "一笑倾城", "云淡风轻", "落花有意", "明月清风", "春暖花开",
+    "繁花似锦", "白衣飘飘", "无敌至尊", "至尊战神", "重生逆袭",
+    "两袖清风", "一帘幽梦", "半盏流年", "一叶知秋", "一鸣惊人", "心想事成",
+    "风平浪静", "晴空万里", "山明水秀", "鸟语花香", "不见不散", "如愿以偿",
+)
+
+/** 从小说原文提取章节/卷标题，用于避开「关键词不可包含章节名称」的审核失败 */
+private fun extractChapterTitles(novelText: String): List<String> {
+    val out = mutableSetOf<String>()
+    val chapterRe = Regex("第[一二三四五六七八九十百千零〇\\d]+[章节回卷集部][ \\t:：·—\\-]*[《]?([^\\s《》\\n\\r，。！？：:；;、]{2,12})[》]?")
+    for (m in chapterRe.findAll(novelText)) {
+        val t = m.groupValues[1].trim().trim('《', '》')
+        if (t.length in 2..12 && t.any { it in '\u4e00'..'\u9fa5' }) out.add(t)
+    }
+    val quoteRe = Regex("《([\\u4e00-\\u9fa5]{2,12})》")
+    for (m in quoteRe.findAll(novelText)) out.add(m.groupValues[1])
+    return out.filter { it !in setOf("楔子", "序章", "尾声", "番外", "终章", "后记") }.take(80)
+}
+
+/** 为指定项目起 8 个简单四字书名/发布关键词（支持传 projectId）：
+ *  避开已占用词、章节名称子串、专栏名称与已有项目名，代码层硬过滤 */
 suspend fun suggestNames(projectId: String? = null): List<String> = withContext(Dispatchers.IO) {
     val d = Store.data
     val project = (projectId?.let { id -> d.projects.find { it.id == id } } ?: d.activeProject())
         ?: throw IllegalStateException("项目不存在")
     val (provider, model) = resolveModel(d.settings.chatModel, "chat")
-    // 已占用的项目名（排除目标项目），AI 返回后代码兜底过滤，保证不撞名
+    // 已占用的项目名 + 高风险固定词组，AI 返回后代码兜底过滤，保证不撞名
     val taken = d.projects.filter { it.id != project.id }.map { it.name }.toMutableSet()
     taken.add(project.name)
+    val chapters = extractChapterTitles(project.novelText)
+    val chapterNote = if (chapters.isNotEmpty()) "本小说章节/卷名（名字中不得包含其中任意一个连续子串）：${chapters.joinToString("、")}。" else ""
     val takenNote = if (taken.size > 1) "禁止与以下已有名字重复：${taken.joinToString("、")}。"
         else "现名：${project.name}（不要与现名相同）。"
-    val prompt = "起 8 个「四个字」的书名：不必与作品内容相关；必须简单易记、朗朗上口、无生僻字；同时要不易与其他作品重名——用常见字组合出少见、独特但自然的搭配，避开「无敌/至尊/战神/修罗/霸总/重生/逆袭」等烂大街高频词和套路化组合。$takenNote" +
-        "\n\n只输出 JSON 数组，格式如 [\"名字一\",\"名字二\"]，不要任何解释。"
+    val prompt = "起 8 个「恰好四个汉字」的发布关键词/书名：不必与作品内容相关；必须简单、常见字、易记、朗朗上口、无生僻字、无标点，风格自然克制；每个名字都必须是「临时拼出的少见搭配」（如数量词/单字＋寻常名词的错觉式组合），绝不能是现成四字词。\n" +
+        "【必须避开的审核失败情况】\n" +
+        "1. 不可与平台已占用关键词重名：禁止一切成语、四字固定词组、诗词原句、俗语、知名作品名、网文套路词（如「无敌/至尊/战神/修罗/霸总/重生/逆袭」）以及「一枕星河」「雾失楼台」「两袖清风」这类已被占用的成套意象；\n" +
+        "2. 不可包含章节名称：名字中绝对不能把下面任一章节/卷名作为连续子串出现（例如章节名「枕星河」时，「一枕星河」不合格）：${chapterNote}\n" +
+        "3. 不可为专栏名称：禁止照搬常见专栏名，避开「XX楼台」「XX星河」「XX人间」「XX浅夏」这类专栏高频模板；\n" +
+        "4. 不与本地已有项目名重复：$takenNote\n" +
+        "输出前逐个自检：是否恰好 4 个常用汉字？是否不含任何章节名子串？是否不是成语、诗词原句、固定搭配或专栏名？任一不过关就换掉。\n" +
+        "\n只输出 JSON 数组，格式如 [\"名字一\",\"名字二\"]，不要任何解释。"
     val raw = chat(provider, model, listOf(
-        msg("system", "你是网文书名起名专家。"), msg("user", prompt),
+        msg("system", "你是网文发布关键词起名专家，熟悉平台关键词审核规则。"), msg("user", prompt),
     ), minOf(provider.maxTokens ?: d.settings.maxTokens, 1024))
     val m = Regex("\\[[\\s\\S]*\\]").find(raw) ?: throw IllegalStateException("模型未返回有效名称")
     val arr = Prompts.extractJson("{\"r\":${m.value}}")["r"] as? JsonArray ?: throw IllegalStateException("模型未返回有效名称")
+    val fourHan = Regex("^[\\u4e00-\\u9fa5]{4}$")
+    val forbidden = taken + HIGH_RISK_NAMES
     val seen = mutableSetOf<String>()
     arr.mapNotNull { (it as? JsonPrimitive)?.content?.trim() }
-        .filter { it.isNotEmpty() && it !in taken && seen.add(it) }.take(8)
+        .filter { fourHan.matches(it) && it !in forbidden && chapters.none { ch -> it.contains(ch) } && seen.add(it) }
+        .take(8)
 }
 
 /** 资产重新提取：依据小说原文重设 anchor/brief/prompt（对齐 web /assets/:id/reextract） */
