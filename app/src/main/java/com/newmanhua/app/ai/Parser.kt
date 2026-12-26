@@ -739,6 +739,7 @@ suspend fun generatePagesBatch(
     onProgress: (String) -> Unit,
     onResult: (String, Boolean, String) -> Unit,
     projectId: String? = null,
+    force: Boolean = false,
 ) = withContext(Dispatchers.IO) {
     GenQueue.beginBatch(pageIds.size)
     try {
@@ -748,9 +749,10 @@ suspend fun generatePagesBatch(
                 try {
                     GenQueue.gate()
                     started = true
-                    // 执行前再核对：排队期间若该页已有生成图则跳过，避免覆盖重生成
+                    // 执行前再核对：排队期间若该页已有生成图则跳过，避免覆盖重生成；
+                    // force=true 仅用于「重生成不一致画幅页」等显式覆盖重生成入口
                     val pageImage = Store.data.project(projectId)?.data?.pages?.find { it.id == id }?.image
-                    if (!pageImage.isNullOrBlank()) {
+                    if (!force && !pageImage.isNullOrBlank()) {
                         onResult(id, true, "已有图片，跳过")
                         return@async
                     }

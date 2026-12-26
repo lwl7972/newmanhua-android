@@ -2063,7 +2063,7 @@ private fun StoryboardTab(
                             val no = pages.indexOfFirst { it.id == id } + 1
                             logs.add(0, LogRow(System.currentTimeMillis(), "第 $no 页", ok, msg))
                             indexOfId[id]?.let { batchTracker.mark("gen", it, ok, msg) }
-                        }, tabProjectId)
+                        }, tabProjectId, force = true)
                         val okCount = logs.count { it.ok }
                         batchTracker.finish("gen")
                         logs.add(0, LogRow(System.currentTimeMillis(), "重生成不一致画幅页完成", true, "成功 $okCount / ${ids.size}"))

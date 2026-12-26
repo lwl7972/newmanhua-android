@@ -866,3 +866,12 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
   - `ui/MainScreen.kt`：分镜工作台生成设置折叠区新增「本项目画幅」下拉（`跟随全局（当前全局值）` + 5 项），锁定后改全局不串改本项目
   - `ui/MainScreen.kt`：分镜工作台按 `ImageRepo.ratioOf` 检测已生成页实际画幅与目标偏差 >1.5% 的混幅页，显示提示条与「按 X:Y 重生成不一致页（N）」按钮；点击弹确认后走 `generatePagesBatch` 逐页重生成，**绝不裁切原图、不改动其余页**
 - **边界**：旧页本身不会因为改画幅而自动改变；混幅提示只在确实存在不一致页时出现，不额外读图（仅解边界）
+
+### 一百、修复「按当前画幅重生成不一致页」被已有图片跳过（v0.1.207）
+
+- **用户实测反馈**：v0.1.206 检测到混幅页并弹出「按 X:Y 重生成不一致页（N）」，点确定后图片没有重新生成
+- **根因**：`generatePagesBatch` 沿用「批量生图跳过已有图片」保护（执行前若 `page.image` 非空则 `onResult(id, true, "已有图片，跳过")`），而不一致画幅页本身必然已有图片，因此所有目标页都被跳过，日志显示「已有图片，跳过」而非实际生成
+- **修复**：
+  - `ai/Parser.kt`：`generatePagesBatch` 新增 `force: Boolean = false`，仅当 `!force` 时才执行「已有图片跳过」；`generatePageImage` 本身已有「先删除旧图再重新生成」逻辑，无需改动
+  - `ui/MainScreen.kt`：混幅重生成确认分支调用传入 `force = true`，普通批量生图按钮不传，保持跳过已有图片语义
+- **边界**：强制重生成会删除目标页旧图后重画；若生图失败，该页保留 error 状态（与原单页重生成一致）
