@@ -33,6 +33,9 @@ object AlbumExporter {
     /** 相邻页码的时间戳间隔（毫秒）：1 秒可兼容秒级精度的文件系统与 DocumentsProvider */
     private const val TIME_STEP_MS = 1000L
 
+    /** 导出结果：成功数、总数、是否因系统 SAF 限制降级到所选文件夹根目录 */
+    data class ExportResult(val ok: Int, val total: Int, val fallbackToRoot: Boolean = false)
+
     /** 导出水印选项（对齐 web WatermarkOptions） */
     data class WmOptions(
         val name: String = "",           // 留空则「项目名 001」
@@ -153,36 +156,82 @@ object AlbumExporter {
         ) ?: throw IllegalStateException("无法创建导出文件夹「$dirName」")
     }
 
-    /** 在子文件夹内覆盖写入文件：同名先删再建，避免系统追加 " (1)" 后缀；返回新文件 uri */
-    private fun writeDocument(context: Context, treeUri: Uri, dirUri: Uri, fileName: String, bytes: ByteArray, mime: String): Uri {
-        val existing = listChildren(context, dirUri).firstOrNull { it.name == fileName }
-        if (existing != null) {
-            try {
-                DocumentsContract.deleteDocument(context.contentResolver, docUri(treeUri, existing.docId))
-            } catch (_: Exception) { /* 删除失败时 createDocument 会生成带后缀的新文件 */ }
-        }
-        val created = DocumentsContract.createDocument(context.contentResolver, dirUri, mime, fileName)
-            ?: throw IllegalStateException("无法写入文件「$fileName」")
+    /** 是否为 SAF 树归属校验异常：部分厂商 ROM 对子目录/中文文件名的 isChildDocument 误判 */
+    private fun isDescendantError(e: Throwable): Boolean =
+        e is SecurityException && (e.message?.contains("is not a descendant of", ignoreCase = true) == true)
+
+    /** 删除文档：tree URI 归属校验失败时用非 tree 文档 URI 重试 */
+    private fun deleteDocSafe(context: Context, treeUri: Uri, docId: String): Boolean {
+        val cr = context.contentResolver
+        if (runCatching { DocumentsContract.deleteDocument(cr, docUri(treeUri, docId)) }.isSuccess) return true
+        val plain = DocumentsContract.buildDocumentUri(treeUri.authority, docId)
+        return runCatching { DocumentsContract.deleteDocument(cr, plain) }.isSuccess
+    }
+
+    /** 打开输出流：先按 tree URI；若系统树归属校验误判，改用非 tree 文档 URI 绕过 enforceTree */
+    private fun writeBytesSafe(context: Context, uri: Uri, bytes: ByteArray) {
+        val cr = context.contentResolver
         try {
-            context.contentResolver.openOutputStream(created)?.use { it.write(bytes) }
-                ?: throw IllegalStateException("无法打开输出流「$fileName」")
-        } catch (e: Exception) {
-            runCatching { DocumentsContract.deleteDocument(context.contentResolver, created) }
-            throw e
+            cr.openOutputStream(uri)?.use { it.write(bytes) }
+                ?: throw IllegalStateException("无法打开输出流")
+        } catch (e: SecurityException) {
+            if (!isDescendantError(e)) throw e
+            val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: throw e
+            val plain = DocumentsContract.buildDocumentUri(uri.authority, docId)
+            cr.openOutputStream(plain)?.use { it.write(bytes) }
+                ?: throw IllegalStateException("无法打开输出流（兼容路径）")
         }
-        return created
+    }
+
+    /** 在子文件夹内覆盖写入：同名先删再建，避免系统追加 " (1)" 后缀；
+     *  若系统 SAF 树归属校验误判，自动降级写到授权根目录（文件名已含「项目名 NNN」，不会混淆）。
+     *  返回 (新文件 uri, 是否降级到根目录)。 */
+    private fun writeDocument(
+        context: Context, treeUri: Uri, dirUri: Uri, rootUri: Uri,
+        fileName: String, bytes: ByteArray, mime: String,
+    ): Pair<Uri, Boolean> {
+        val cr = context.contentResolver
+        fun deleteExisting(parent: Uri) {
+            val existing = runCatching { listChildren(context, parent) }.getOrDefault(emptyList())
+                .firstOrNull { it.name == fileName } ?: return
+            deleteDocSafe(context, treeUri, existing.docId)
+        }
+        fun createIn(parent: Uri): Uri =
+            DocumentsContract.createDocument(cr, parent, mime, fileName)
+                ?: throw IllegalStateException("无法写入文件「$fileName」")
+        fun writeAt(parent: Uri): Uri {
+            deleteExisting(parent)
+            val created = createIn(parent)
+            try {
+                writeBytesSafe(context, created, bytes)
+            } catch (e: Exception) {
+                runCatching { DocumentsContract.deleteDocument(cr, created) }
+                throw e
+            }
+            return created
+        }
+        if (dirUri != rootUri) {
+            try {
+                return writeAt(dirUri) to false
+            } catch (e: Exception) {
+                if (!isDescendantError(e)) throw e
+                // 系统限制子目录树归属校验时，降级到授权根目录（parent == child，enforceTree 直接放行）
+            }
+        }
+        return writeAt(rootUri) to true
     }
 
     /** 按页码递增设置导出文件时间：SAF 标准列 COLUMN_LAST_MODIFIED 更新「更新时间」；
      *  对外部存储公共目录 best-effort 同步 MediaStore 的 DATE_ADDED/DATE_MODIFIED，使「创建时间」也按页码递增。
      *  部分自定义 DocumentsProvider 不支持改时间，失败时忽略，不影响导出结果。 */
     private fun setPageTimes(context: Context, treeUri: Uri, docUri: Uri, millis: Long) {
-        runCatching {
-            context.contentResolver.update(
-                docUri,
-                ContentValues(1).apply { put(DocumentsContract.Document.COLUMN_LAST_MODIFIED, millis) },
-                null, null,
-            )
+        val cr = context.contentResolver
+        val values = ContentValues(1).apply { put(DocumentsContract.Document.COLUMN_LAST_MODIFIED, millis) }
+        if (!runCatching { cr.update(docUri, values, null, null) }.isSuccess) {
+            runCatching { DocumentsContract.getDocumentId(docUri) }.getOrNull()?.let { id ->
+                val plain = DocumentsContract.buildDocumentUri(treeUri.authority, id)
+                runCatching { cr.update(plain, values, null, null) }
+            }
         }
         if (treeUri.authority != "com.android.externalstorage.documents") return
         val docId = runCatching { DocumentsContract.getDocumentId(docUri) }.getOrNull() ?: return
@@ -191,7 +240,6 @@ object AlbumExporter {
         if (rel.isBlank()) return
         val path = Environment.getExternalStorageDirectory().absolutePath + File.separator + rel
         val collection = MediaStore.Files.getContentUri("external")
-        val cr = context.contentResolver
         runCatching {
             cr.query(
                 collection, arrayOf(MediaStore.MediaColumns._ID),
@@ -217,18 +265,21 @@ object AlbumExporter {
         pages: List<Page>,
         o: WmOptions,
         onProgress: (Int, Int) -> Unit,
-    ): Pair<Int, Int> = withContext(Dispatchers.IO) {
+    ): ExportResult = withContext(Dispatchers.IO) {
         val entries = pages.mapIndexed { i, p -> (i + 1) to p }
             .filter { (_, p) -> !p.image.isNullOrBlank() }
             .filter { (no, _) -> no >= maxOf(1, o.from) && no <= o.to }
             .sortedBy { (no, _) -> no }
         if (entries.isEmpty()) throw IllegalStateException("导出范围内还没有已生成的分镜图可导出")
-        val dirUri = ensureSubDir(context, treeUri, projectName)
+        val root = rootDocUri(treeUri)
+        val dirUri = runCatching { ensureSubDir(context, treeUri, projectName) }
+            .getOrElse { e -> if (isDescendantError(e)) root else throw e }
         val firstNo = entries.first().first
         val lastNo = entries.last().first
         // 基准时间往前推：使最后一页约等于导出时刻，全部文件的创建/更新时间均为过去时间且严格按页码递增
         val baseTime = System.currentTimeMillis() - (lastNo - firstNo + 1) * TIME_STEP_MS
         var done = 0
+        var fallback = dirUri == root
         for ((no, page) in entries) {
             val raw = ImageRepo.readBytes(page.image) ?: throw IllegalStateException("第 $no 页图片文件缺失")
             val defaultName = "$projectName ${String.format("%03d", no)}"
@@ -250,12 +301,13 @@ object AlbumExporter {
                 }
             } finally { bmp.recycle() }
             // 文件名始终按页码递增，自定义水印名只影响水印文字，避免多页互相覆盖
-            val created = writeDocument(context, treeUri, dirUri, "$defaultName.png", out, "image/png")
+            val (created, fellBack) = writeDocument(context, treeUri, dirUri, root, "$defaultName.png", out, "image/png")
+            fallback = fallback || fellBack
             setPageTimes(context, treeUri, created, baseTime + (no - firstNo) * TIME_STEP_MS)
             done++
             onProgress(done, entries.size)
         }
-        done to entries.size
+        ExportResult(done, entries.size, fallback)
     }
 
     /** 一键删除当前项目在所选导出目录下的已导出图片：
@@ -278,9 +330,7 @@ object AlbumExporter {
         }
         var deleted = 0
         for (v in victims) {
-            if (runCatching {
-                    DocumentsContract.deleteDocument(context.contentResolver, docUri(treeUri, v.docId))
-                }.isSuccess) deleted++
+            if (deleteDocSafe(context, treeUri, v.docId)) deleted++
         }
         deleted
     }
@@ -291,7 +341,9 @@ object AlbumExporter {
         if (children.isNotEmpty()) {
             if (children.any { !deleteRecursive(context, treeUri, docUri(treeUri, it.docId)) }) return false
         }
-        return runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }.isSuccess
+        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+            ?: return runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }.isSuccess
+        return deleteDocSafe(context, treeUri, docId)
     }
 
     /** 删除项目时连同导出目录下「项目名」子文件夹一起删除（含其中全部文件与子目录，不留空目录）。

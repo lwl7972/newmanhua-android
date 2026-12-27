@@ -28,6 +28,8 @@ import com.newmanhua.app.worker.GenerationService
 import com.newmanhua.app.worker.TaskMonitor
 import com.newmanhua.app.worker.TaskRecord
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -423,6 +425,16 @@ object LanWebServer {
                 Store.update(immediate = true) { d -> d.project(pid)?.novelText = text }
                 "{\"ok\":true}"
             }
+            "renameProject" -> runBlocking(Dispatchers.IO) {
+                val pid = str("projectId"); val name = str("name")?.trim().orEmpty()
+                if (name.isEmpty()) return@runBlocking "{\"ok\":false,\"error\":\"项目名不能为空\"}"
+                Store.update(immediate = true) { it.project(pid)?.name = name.take(80) }
+                "{\"ok\":true}"
+            }
+            "clearProjectData" -> runBlocking(Dispatchers.IO) {
+                Store.clearProjectData(str("projectId"))
+                "{\"ok\":true}"
+            }
             "analyze" -> {
                 val pid = str("projectId")
                 launchTask("解析小说（电脑端）") { analyzeNovel(pid.orEmpty(), ::taskProgress) }
@@ -444,6 +456,52 @@ object LanWebServer {
                 launchTask("重生成资产图（电脑端）") { generateAssetImage(aid.orEmpty(), ::taskProgress, pid) }
                 "{\"ok\":true,\"started\":true}"
             }
+            "generateAssets" -> {
+                val pid = str("projectId")
+                launchTask("批量生成资产图（电脑端）") {
+                    val d = Store.data
+                    val dd = d.project(pid)?.data
+                    val pages = dd?.pages.orEmpty()
+                    val all = (dd?.characters.orEmpty().map { "角色" to it } +
+                        dd?.scenes.orEmpty().map { "场景" to it } +
+                        dd?.props.orEmpty().map { "道具" to it })
+                    val eligible = all.filter { (type, a) ->
+                        if (!a.image.isNullOrBlank() || a.status == "generating") false
+                        else {
+                            val minRefs = if (type == "场景") 5 else 2
+                            val refs = pages.count { pg ->
+                                if (type == "角色") pg.panels.any { a.id in it.characters }
+                                else pg.panels.any { it.scene.trim() == a.name.trim() }
+                            }
+                            refs >= minRefs
+                        }
+                    }.map { it.second.id }
+                    if (eligible.isEmpty()) throw IllegalStateException("没有符合门槛且未出图的资产（场景≥5页、其他≥2页）")
+                    coroutineScope {
+                        GenQueue.beginBatch(eligible.size)
+                        try {
+                            eligible.map { aid -> async {
+                                var started = false
+                                try {
+                                    GenQueue.gate()
+                                    started = true
+                                    generateAssetImage(aid, ::taskProgress, pid)
+                                } finally {
+                                    if (started) GenQueue.taskFinished()
+                                }
+                            } }.forEach { it.await() }
+                        } finally { GenQueue.endBatch() }
+                    }
+                }
+                "{\"ok\":true,\"started\":true}"
+            }
+            "setProjectRatio" -> runBlocking(Dispatchers.IO) {
+                val pid = str("projectId"); val ratio = str("ratio")
+                if (ratio !in setOf("", "3:4", "2:3", "1:1", "4:3", "9:16"))
+                    return@runBlocking "{\"ok\":false,\"error\":\"不支持的画幅\"}"
+                Store.update(immediate = true) { it.project(pid)?.imageRatio = ratio.orEmpty() }
+                "{\"ok\":true}"
+            }
             "setAssetImage" -> runBlocking(Dispatchers.IO) {
                 val pid = str("projectId"); val aid = str("assetId"); val field = str("field"); val ref = str("ref")
                 Store.update(immediate = true) { d ->
@@ -463,7 +521,8 @@ object LanWebServer {
             "setSetting" -> runBlocking(Dispatchers.IO) {
                 val key = str("key"); val value = str("value")
                 val allowed = setOf("imageRatio", "styleId", "pageModel", "assetModel", "wmName", "wmDisclaimer",
-                    "wmNameEnabled", "wmDisclaimerEnabled")
+                    "wmNameEnabled", "wmDisclaimerEnabled", "wmPosition", "wmFontSize", "wmOpacity",
+                    "wmAll", "wmFrom", "wmTo")
                 if (key !in allowed || value == null) return@runBlocking "{\"ok\":false,\"error\":\"不允许的设置项\"}"
                 Store.update(immediate = true) { d ->
                     val s = d.settings
@@ -473,6 +532,12 @@ object LanWebServer {
                         "wmDisclaimerEnabled" -> s.wmDisclaimerEnabled = value.toBoolean()
                         "wmName" -> s.wmName = value
                         "wmDisclaimer" -> s.wmDisclaimer = value
+                        "wmPosition" -> if (value in setOf("left", "center", "right")) s.wmPosition = value
+                        "wmFontSize" -> value.toIntOrNull()?.let { s.wmFontSize = it.coerceIn(8, 40) }
+                        "wmOpacity" -> value.toFloatOrNull()?.let { s.wmOpacity = it.coerceIn(0.1f, 1f) }
+                        "wmAll" -> s.wmAll = value.toBoolean()
+                        "wmFrom" -> value.toIntOrNull()?.let { s.wmFrom = it.coerceAtLeast(1) }
+                        "wmTo" -> value.toIntOrNull()?.let { s.wmTo = it.coerceAtLeast(1) }
                         "styleId" -> s.styleId = value
                         "pageModel" -> s.pageModel = value
                         "assetModel" -> s.assetModel = value
@@ -504,8 +569,8 @@ object LanWebServer {
                 GenerationService.acquire(c, name)
                 var ok = true
                 var msg = ""
-                try { block() } catch (e: Exception) {
-                    ok = false; msg = e.message?.take(160).orEmpty()
+                try { block()                 } catch (e: Exception) {
+                    ok = false; msg = friendlyError(e.message.orEmpty()).take(160)
                 } finally {
                     TaskMonitor.finish(taskId, ok, msg)
                     GenerationService.release(c)
@@ -563,4 +628,19 @@ class WebServerService : Service() {
         LanWebServer.stop()
         super.onDestroy()
     }
+}
+
+/** 服务端任务异常中文化，避免把英文堆栈直接显示在电脑端执行记录里 */
+private fun friendlyError(msg: String): String = when {
+    msg.contains("is not a descendant of", ignoreCase = true) ->
+        "系统文件夹授权校验失败，请重新点「选择文件夹」授权目标目录后重试"
+    msg.contains("Cleartext HTTP traffic", ignoreCase = true) ->
+        "系统拦截了明文 HTTP，请确认已更新到最新版"
+    msg.contains("Query不可干预", ignoreCase = true) || msg.contains("Query 不可干预", ignoreCase = true) ->
+        "平台内容风控拦截，请换全新词重试，不要同义改写连投"
+    msg.contains("timeout", ignoreCase = true) || msg.contains("timed out", ignoreCase = true) || msg.contains("超时", ignoreCase = true) ->
+        "请求超时，请检查网络或稍后重试"
+    msg.contains("Permission Denial", ignoreCase = true) ->
+        "系统权限不足，请重新选择文件夹或检查存储权限"
+    else -> msg
 }

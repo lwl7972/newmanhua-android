@@ -973,3 +973,19 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
   3. 开启服务后自动异步触发一次 `selfCheck()`，结果实时回显
 - **校验**：Gradle 8.9 离线签名构建 `versionCode=216 / versionName=0.1.216`，v2 签名通过
 - **边界**：允许明文 HTTP 后，App 内所有 HTTP 请求不再被系统拦截；局域网服务仍无口令，只应在可信 WiFi 开启
+
+### 一百一十、电脑访问页面对齐 APK 结构与导出 SAF 报错修复（v0.1.217）
+
+- **用户反馈**：电脑访问页面结构需与 APK 一致；截图报错「导出到文件夹 · 失败：Document primary:DCIM/TuiWen/一窗微雨/一窗微雨 024.png is not a descendant of primary:DCIM/TuiWen」
+- **导出报错根因**：AOSP `DocumentsProvider.enforceTree()` 对 `/tree/<root>/document/<child>` 形式 URI 调用 `isChildDocument(root, child)`；部分厂商 ROM 在二级目录 `DCIM/TuiWen` 的子文件夹中文/带空格文件名上误判后代关系，抛 `SecurityException`，导致导出中断
+- **导出修复**：
+  1. `export/AlbumExporter.kt` 新增 `isDescendantError`、`writeBytesSafe`、`deleteDocSafe`：tree URI 归属校验失败时改用非 tree 文档 URI 绕过 `enforceTree` 重试
+  2. `writeDocument()` 双兜底：子目录写入失败自动降级到授权根目录（`parent == child`，`enforceTree` 直接放行），文件名已含「项目名 NNN」不混淆；返回 `ExportResult(ok, total, fallbackToRoot)`，UI 明确提示实际落盘位置
+  3. `ensureSubDir`、`setPageTimes`、`deleteExportedImages`、`deleteProjectFolder` 同步兼容处理；`MainScreen.kt` 与 `LanWebServer.kt` 统一 `friendlyError()` 把英文异常转为可操作中文提示
+- **页面结构对齐 APK**：
+  1. `assets/web/index.html` 重构为顶部品牌栏（「漫」logo + 漫画故事 + 当前项目名 + 项目切换 / 新建 / 执行状态 / 刷新）＋ 7 个 Tab（小说、资产、分镜、画风、违禁词、模型、设置），顺序与 APK 一致
+  2. 小说页含项目名/项目画幅/小说正文/保存/解析/清空；资产页按角色/场景/道具分组＋文件夹上传；分镜页含台词与批量/队列控制；画风页含设为当前画风与上传画风参考图；违禁词与模型页展示词库与服务商（密钥脱敏）；设置页含双水印开关与内容、位置、字号、不透明度、画幅
+  3. 保留增量刷新、草稿保护、blob URL 释放、图片懒加载、执行记录与中文错误映射；新增大图预览弹窗
+  4. `web/LanWebServer.kt` 新增 `renameProject`、`clearProjectData`、`generateAssets`、`setProjectRatio` action，并扩展 `setSetting` 支持水印位置/字号/不透明度/导出范围
+- **校验**：HTML 内联 JS `node --check` 通过；页面 action 与服务端契约逐项核对无缺失；Gradle 8.9 离线签名构建 `versionCode=217 / versionName=0.1.217`，v2 签名通过
+- **边界**：导出降级到根目录时不再创建「项目名」子文件夹，但文件名仍按「项目名 NNN.png」递增；若系统连根目录也不允许写入，需重新点「选择文件夹」授权目标目录

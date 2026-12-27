@@ -208,7 +208,7 @@ fun MainScreen(openTasksSignal: Int = 0) {
                 } catch (e: Exception) {
                     ok = false
                     val msg = e.message.orEmpty()
-                    endMsg = if (msg.startsWith("已取消")) msg else "失败：${msg.take(160)}"
+                    endMsg = if (msg.startsWith("已取消")) msg else "失败：${friendlyError(msg).take(160)}"
                     notify(endMsg)
                 } finally {
                     TaskMonitor.finish(taskId, ok, endMsg)
@@ -2336,11 +2336,12 @@ private fun StoryboardTab(
                         }
                         val proj = Store.activeProject()
                         if (proj != null) {
-                            val (ok, total) = AlbumExporter.exportToFolder(
+                            val res = AlbumExporter.exportToFolder(
                                 context, treeUri, proj.name, proj.data?.pages.orEmpty(), opts,
                             ) { d, t -> onProgress("导出 $d/$t") }
-                            logs.add(0, LogRow(System.currentTimeMillis(), "导出到文件夹", true, "成功 $ok/$total（水印 PNG，项目名子文件夹）"))
-                            onNotify("已导出 $ok 张到「${proj.name}」文件夹")
+                            val where = if (res.fallbackToRoot) "所选文件夹根目录（系统限制未建子文件夹）" else "「${proj.name}」子文件夹"
+                            logs.add(0, LogRow(System.currentTimeMillis(), "导出到文件夹", true, "成功 ${res.ok}/${res.total}（水印 PNG，$where）"))
+                            onNotify("已导出 ${res.ok} 张到$where")
                         }
                     }
                 }) { Text("导出到文件夹") }
@@ -3017,4 +3018,19 @@ private fun QueueControlBar(onRefresh: () -> Unit, onNotify: (String) -> Unit) {
             if (!GenQueue.cancelRequested) cancelling = false
         }
     }
+}
+
+/** 把系统/平台的英文异常转成可操作的中文提示，避免把原始堆栈文案直接抛给用户 */
+private fun friendlyError(msg: String): String = when {
+    msg.contains("is not a descendant of", ignoreCase = true) ->
+        "系统文件夹授权校验失败，请重新点「选择文件夹」授权目标目录后重试"
+    msg.contains("Cleartext HTTP traffic", ignoreCase = true) ->
+        "系统拦截了明文 HTTP，请确认已开启电脑访问并更新到最新版"
+    msg.contains("Query不可干预", ignoreCase = true) || msg.contains("Query 不可干预", ignoreCase = true) ->
+        "平台内容风控拦截，请换全新词重试，不要同义改写连投"
+    msg.contains("timeout", ignoreCase = true) || msg.contains("timed out", ignoreCase = true) || msg.contains("超时", ignoreCase = true) ->
+        "请求超时，请检查网络或稍后重试"
+    msg.contains("Permission Denial", ignoreCase = true) ->
+        "系统权限不足，请重新选择文件夹或检查存储权限"
+    else -> msg
 }
