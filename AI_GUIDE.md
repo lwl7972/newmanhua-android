@@ -1165,3 +1165,17 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
   4. 解析参数：核对后发现 2400/48 是刻意固定（既有注释写明「不用 provider 自定义值」，默认 provider 值 800 会让分块数×3、解析明显变慢），`parseConcurrency` 更无法生效——逐块请求依赖「known 角色/场景表跨块级联」，并行会打乱资产命名一致性。因此不改解析链路，改为在 APK「编辑服务商」与 Web 控制台如实标注：本机解析固定 2400 字 / 48 行、逐块串行，这两项是旧 Web 兼容字段，不影响解析结果
 - **生效方式**：前两项均为运行时行为，无需重新解析/出图；升级后首次写盘即走原子替换，无需迁移
 - **校验**：`node --check` 校验 web 内联 JS 通过；`Files.move`/`fsync` 失败分支均有兜底与 tmp 清理；GitHub Actions 构建出包后解包核对 `store.json.tmp`、`drainFreeSlotsLocked` 等标志串与 v2 签名
+
+### 一百二十三、开启 R8＋资源收缩压包体，锐化改行缓冲轮转
+
+- **用户反馈**：确认下一批只做「包体积」与「增强耗时」两项
+- **根因**：
+  1. `app/build.gradle.kts` 的 release 是 `isMinifyEnabled = false`（也未开资源收缩）：`material-icons-extended` 全量图标、无人引用的库代码与资源全部进包；全项目实际只用到 11 个图标，其中只有 MoreVert、Settings 属于 core 图标集，因此无法简单换 core 依赖
+  2. `ai/Enhancer.kt` 的 `unsharpMask` 每行 3 次 `getPixels`（上/中/下）+ 1 次 `setPixels`，2× 放大后 3000+ 行的图要一万多次跨 JNI 行拷贝，且每行都重复读上一行已算过的数据
+- **修复**：
+  1. release 开启 `isMinifyEnabled = true` + `isShrinkResources = true`
+  2. `app/proguard-rules.pro` 补齐 keep：`com.newmanhua.app.model.**` 与 `worker.TaskRecord` 全保留（kotlinx.serialization 拿属性名当 JSON 键，字段名被混淆就再也读不回来）、`**$$serializer` 成员、`KSerializer serializer(...)` 入口类，以及 `*Annotation* / Signature / InnerClasses / EnclosingMethod` 等注解与泛型属性（R8 默认会裁）
+  3. `unsharpMask` 改行缓冲轮转：写回的行直接留作下一行的上邻，当前行复用上一轮读到的「下邻」，纵向每行只补读一行新像素；横向边缘仍按 clamp 取邻，blur/sharpen 公式一字未改
+- **等价性验证**：把新旧两版算法（旧版逐行重读、新版轮转）按 Kotlin 的 `blend/sharpen` 整数与截断规则用脚本各实现一遍，在 w×h = 1×1 / 1×3 / 3×2 / 5×5 / 7×3 / 4×8 / 9×9 / 32×17 等尺寸上随机像素逐点比对，输出完全一致（含 h=1、h=2 的单行/双行边界）
+- **风险与兜底**：R8 的运行时正确性无法在无设备环境验证，keep 规则按「模型全保留 + 序列化器成员 + 注解属性」三条兜住；万一 store.json 反序列化失败，`Store.init` 仍会先备份 `store.json.corrupt-<ts>` 再回退内置配置，不会静默丢数据
+- **生效方式**：升级后首次启动即生效；增强图需重新点一次「增强」才会用新算法（输出与旧算法一致，无需重跑已有图）

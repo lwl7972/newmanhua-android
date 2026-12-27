@@ -32,7 +32,9 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // 开启 R8 + 资源收缩：material-icons-extended 全量图标、未用代码与资源都会被打掉
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (!System.getenv("KS_FILE").isNullOrBlank()) {
                 signingConfig = signingConfigs.getByName("release")

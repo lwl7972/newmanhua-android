@@ -149,8 +149,11 @@ object Enhancer {
         }
     }
 
-    /** 3x3 高斯模糊 + 反遮罩锐化：原地逐行写回，每行仅依赖上下未修改的三行，
-     *  省去整图第二份 Bitmap（2× 放大后单张可达 100MB） */
+    /** 3x3 高斯模糊 + 反遮罩锐化：原地逐行写回，每行仅依赖上下三行，
+     *  省去整图第二份 Bitmap（2× 放大后单张可达 100MB）。
+     *  行缓冲轮转：上一行写回的像素留作下一行的上邻，纵向每行只补读一行新像素，
+     *  每行 JNI 往返由「3 读 + 1 写」降到「1 读 + 1 写」——2× 放大的大图上这是主要耗时项；
+     *  输出与逐行重读的实现逐像素一致（上邻取的是已写回值，与旧实现相同） */
     private fun unsharpMask(
         src: android.graphics.Bitmap,
         strength: Float,
@@ -158,28 +161,48 @@ object Enhancer {
     ) {
         val w = src.width
         val h = src.height
-        val prev = IntArray(w)
-        val cur = IntArray(w)
-        val next = IntArray(w)
-        val line = IntArray(w)
+        var prevBuf = IntArray(w)  // 上一行（已锐化并写回）像素
+        var curBuf = IntArray(w)   // 当前行（尚未写回）像素
+        var nextBuf = IntArray(w)  // 下一行（尚未写回）像素
+        var outBuf = IntArray(w)   // 当前行输出缓冲
+        src.getPixels(curBuf, 0, w, 0, 0, w, 1)
+        src.getPixels(nextBuf, 0, w, 0, min(1, h - 1), w, 1)
+        System.arraycopy(curBuf, 0, prevBuf, 0, w) // 首行没有上邻，按原实现取当前行
         for (y in 0 until h) {
-            val ym = max(0, y - 1)
-            val yp = min(h - 1, y + 1)
-            src.getPixels(prev, 0, w, 0, ym, w, 1)
-            src.getPixels(cur, 0, w, 0, y, w, 1)
-            src.getPixels(next, 0, w, 0, yp, w, 1)
-            for (x in 0 until w) {
-                val xm = max(0, x - 1)
-                val xp = min(w - 1, x + 1)
-                val c = cur[x]
-                val blur = blend(
-                    blend(prev[xm], prev[x], prev[xp]),
-                    blend(cur[xm], cur[x], cur[xp]),
-                    blend(next[xm], next[x], next[xp]),
-                )
-                line[x] = sharpen(c, blur, strength, threshold)
-            }
-            src.setPixels(line, 0, w, 0, y, w, 1)
+            sharpenRow(prevBuf, curBuf, nextBuf, outBuf, w, strength, threshold)
+            src.setPixels(outBuf, 0, w, 0, y, w, 1)
+            if (y == h - 1) break
+            // 写回的行成为下一行的上邻；当前行复用已读到的下一行；只补读新的下邻
+            val written = outBuf
+            outBuf = prevBuf
+            prevBuf = written
+            val tmp = curBuf
+            curBuf = nextBuf
+            nextBuf = tmp
+            src.getPixels(nextBuf, 0, w, 0, min(h - 1, y + 2), w, 1)
+        }
+    }
+
+    /** 单行 3x3 模糊 + 反遮罩锐化：横向边缘按 clamp 取邻，与逐行重读实现完全一致 */
+    private fun sharpenRow(
+        prev: IntArray,
+        cur: IntArray,
+        next: IntArray,
+        out: IntArray,
+        w: Int,
+        strength: Float,
+        threshold: Int,
+    ) {
+        for (x in 0 until w) {
+            val xm = max(0, x - 1)
+            val xp = min(w - 1, x + 1)
+            val c = cur[x]
+            val blur = blend(
+                blend(prev[xm], prev[x], prev[xp]),
+                blend(cur[xm], cur[x], cur[xp]),
+                blend(next[xm], next[x], next[xp]),
+            )
+            out[x] = sharpen(c, blur, strength, threshold)
         }
     }
 
