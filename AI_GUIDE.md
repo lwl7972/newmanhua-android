@@ -1108,3 +1108,16 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
   3. 注入链路覆盖全部适用出图：`styleEnforcementPrefix`（资产设定板/手改提示词分支）、`shotStyleEnforcementPrefix`（分镜图）、`buildDesktopScenePrompt`（场景资产图 sheet 模式）、`buildStyleRefPrompt` 场景样本块、`buildAssetPrompt` 场景资产 `!sheet` 分支；角色资产图与道具资产图保持纯色留白/白底，不注入
   4. Web 端无独立画风解析提示词副本，APK 与电脑浏览器共用服务端 `Prompts.kt` 与 `style_analyze.txt`，一次修改三端生效
 - **校验**：HTML 内联 JS `node --check` 通过；共用规则注入点逐项核对；Gradle 8.9 离线签名构建 `versionCode=225 / versionName=0.1.225`，v2 签名通过
+
+### 一百一十九、局域网服务响应流污染修复与图片删除口径统一（v0.1.226）
+
+- **用户反馈**：通读源码后提出两处隐患——删除画风时只删主图、漏删 `_hd` 增强原图；图片流式传输中途异常时错误分支会再写一个 JSON 响应
+- **根因**：
+  1. `web/LanWebServer.kt` 的 `deleteStyle` / `clearStyleRef` 用 `ImageRepo.delete(ref)` 只删引用本身，`_hd` 增强版不随之释放，与清空分镜、删项目、重提取等路径的 `deleteAll(withOriginals(...))` 口径不一致，残留文件要等下一次「清理未引用图片」才回收；UI 侧 `StylesTab` 的上传覆盖/清空参考图/删除画风、`MainScreen` 的资产图与参考图覆盖上传同样是单删
+  2. `handle()` 的 catch 不区分响应是否已开始写出：`/files/...` 走 64KB 分块流式发送，若中途读盘失败（文件被删/IO 错误），`200` 响应头与部分图片字节已经发出，catch 再 `sendJson` 会把一段 JSON 拼进图片流末尾，电脑端只能拿到损坏图片、看不到真实原因
+- **修复**：
+  1. 新增 `LanWebServer.TrackedOutput`（包装 socket 输出流，`started` 标记首个字节是否已写出），`handle()` 统一改用该包装流
+  2. `handle()` 的 catch 仅在 `!output.started` 时回写 JSON 错误；响应已开始时只记录 `lastError` 并让连接关闭，浏览器按截断处理，不再污染字节流
+  3. 删除口径统一为 `ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(ref)))`：`LanWebServer.deleteStyle` / `clearStyleRef`、`StylesTab`（上传覆盖参考图、清空参考图、删除画风）、`MainScreen`（资产图与参考图覆盖上传）共 7 处；上传失败回滚删除的 `stored` 是本次新落盘文件、不含 `_hd`，保持单删
+- **生效方式**：纯本地文件管理与响应写出修复，无需重新解析与重新出图；历史残留的 `_hd` 可在「设置 → 清理未引用图片」一次性回收
+- **校验**：7 处删除点逐项核对与 `withOriginals` 既有口径一致；响应分支确认「未开始写出才回 JSON」；构建与 v2 签名由推送触发的 GitHub Actions 出包，run 记录见仓库 Actions

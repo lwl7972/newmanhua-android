@@ -94,7 +94,7 @@ fun StylesTab(
                 val stored = ImageRepo.save(bytes, "styles", "styleref_${target.id}")
                 Store.update { d ->
                     val s = d.styles.find { it.id == target.id } ?: return@update
-                    s.refImage?.let { ImageRepo.delete(it) }
+                    s.refImage?.let { ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(it))) }
                     s.refImage = stored
                 }
                 onRefresh(); onNotify("已上传画风参考图：${target.name}")
@@ -370,7 +370,7 @@ fun StylesTab(
                     scope.launch {
                         Store.update { d ->
                             val st = d.styles.find { it.id == s.id } ?: return@update
-                            st.refImage?.let { ImageRepo.delete(it) }
+                            st.refImage?.let { ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(it))) }
                             st.refImage = null
                         }
                         onRefresh(); onNotify("已清空参考图：${s.name}")
@@ -391,7 +391,7 @@ fun StylesTab(
                         Store.update { d ->
                             // 对齐 web DELETE /styles/:id：删除时同步释放参考图文件，默认画风被删时回退，并清理项目级 styleId
                             val st = d.styles.find { it.id == s.id }
-                            st?.refImage?.let { ImageRepo.delete(it) }
+                            st?.refImage?.let { ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(it))) }
                             d.styles.removeAll { it.id == s.id }
                             if (d.settings.styleId == s.id)
                                 d.settings.styleId = d.styles.find { it.enabled }?.id ?: d.styles.firstOrNull()?.id ?: ""

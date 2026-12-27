@@ -226,11 +226,33 @@ object LanWebServer {
         ctx?.let { runCatching { it.stopService(Intent(it, WebServerService::class.java)) } }
     }
 
+    /** 记录响应是否已开始写出：图片流式传输中途失败时，错误分支不能再追加第二个 HTTP 响应，
+     *  否则会把一段 JSON 塞进图片字节流，电脑端只能看到损坏图片 */
+    private class TrackedOutput(private val delegate: OutputStream) : OutputStream() {
+        @Volatile
+        var started = false
+            private set
+
+        override fun write(b: Int) {
+            started = true
+            delegate.write(b)
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (len > 0) started = true
+            delegate.write(b, off, len)
+        }
+
+        override fun flush() = delegate.flush()
+
+        override fun close() = delegate.close()
+    }
+
     private fun handle(socket: Socket) {
         requests++
         socket.soTimeout = 45_000
         val input = socket.getInputStream()
-        val output = socket.getOutputStream()
+        val output = TrackedOutput(socket.getOutputStream())
         val (method, path, query, headers, body) = readRequest(input) ?: return
         if (method == "OPTIONS") {
             send(output, 204, "text/plain", ByteArray(0), cors = true)
@@ -280,7 +302,10 @@ object LanWebServer {
                 else -> send(output, 404, "text/plain; charset=utf-8", "not found".toByteArray(Charsets.UTF_8))
             }
         } catch (e: Exception) {
-            sendJson(output, "{\"ok\":false,\"error\":${Json.encodeToString(e.message?.take(240) ?: "Internal error")}}")
+            // 响应头/正文已写出（如 sendFile 流式传输中途文件被删）时，只记录错误并让连接关闭，
+            // 不再追加 JSON 响应，避免污染已发出的字节流导致电脑端拿到损坏图片
+            if (output.started) lastError = e.message?.take(160).orEmpty()
+            else sendJson(output, "{\"ok\":false,\"error\":${Json.encodeToString(e.message?.take(240) ?: "Internal error")}}")
         }
     }
 
@@ -1092,7 +1117,8 @@ object LanWebServer {
                 Store.update(immediate = true) { d ->
                     val s = d.styles.find { it.id == sid } ?: return@update
                     if (s.category == "系统") { rejected = true; return@update }
-                    s.refImage?.let { ImageRepo.delete(it) }
+                    // 与其它删除路径一致：连同 _hd 增强原图一起释放，避免残留孤儿文件
+                    s.refImage?.let { ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(it))) }
                     d.styles.remove(s)
                     if (d.settings.styleId == sid)
                         d.settings.styleId = d.styles.find { it.enabled }?.id ?: d.styles.firstOrNull()?.id ?: ""
@@ -1108,7 +1134,7 @@ object LanWebServer {
                 Store.update(immediate = true) { d ->
                     val s = d.styles.find { it.id == sid } ?: return@update
                     if (s.category == "系统") { rejected = true; return@update }
-                    s.refImage?.let { ImageRepo.delete(it) }
+                    s.refImage?.let { ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(it))) }
                     s.refImage = null; name = s.name
                 }
                 if (rejected) "{\"ok\":false,\"error\":\"系统画风不可修改（仅可切换启用状态）\"}"

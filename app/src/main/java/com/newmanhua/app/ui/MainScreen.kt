@@ -1414,10 +1414,10 @@ private fun AssetsTab(
                     }
                     if (a != null) {
                         if (target.second == "ref") {
-                            a.refImage?.let { ImageRepo.delete(it) }
+                            a.refImage?.let { ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(it))) }
                             a.refImage = stored
                         } else {
-                            a.image?.let { ImageRepo.delete(it) }
+                            a.image?.let { ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(it))) }
                             a.image = stored
                             a.status = "done"
                         }
