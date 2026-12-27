@@ -27,7 +27,7 @@ main{max-width:1240px;margin:0 auto;padding:16px}
 .badge{display:inline-block;padding:1px 7px;border-radius:20px;font-size:11px;background:#383d4d;color:var(--sub)}
 .badge.done{background:#204232;color:var(--ok)}.badge.error{background:#4a2626;color:var(--err)}
 .badge.generating{background:#4a3d20;color:#f2c46b}
-#status{position:fixed;right:14px;bottom:14px;background:var(--bar);border:1px solid var(--line);border-radius:10px;padding:8px 12px;max-width:360px;font-size:12px;box-shadow:0 6px 20px #0006}
+#status{position:fixed;right:14px;bottom:14px;background:var(--bar);border:1px solid var(--line);border-radius:10px;padding:8px 12px;max-width:360px;max-height:70vh;overflow:auto;font-size:12px;box-shadow:0 6px 20px #0006}
 #status b{color:var(--accent)}
 #toast{position:fixed;left:50%;top:16px;transform:translateX(-50%);background:#2d3340;border:1px solid var(--accent);border-radius:8px;padding:8px 16px;display:none;z-index:30}
 .folder-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px;max-height:320px;overflow:auto;margin-top:10px}
@@ -61,7 +61,7 @@ main{max-width:1240px;margin:0 auto;padding:16px}
 <input id="folder" type="file" webkitdirectory directory multiple accept="image/*" hidden onchange="onFolder(this)">
 <input id="single" type="file" accept="image/*" hidden onchange="onSingle(this)">
 <script>
-const state = {store:null, version:-1, activeTab:'pages', target:null, folderFiles:[], selected:null, singleTarget:null, novelDraft:null, blobUrls:[]};
+const state = {store:null, version:-1, activeTab:'pages', target:null, folderFiles:[], selected:null, singleTarget:null, novelDraft:null, blobUrls:[], showHistory:false, tasksSig:'', lastTasks:null};
 const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const api = (path, opt={}) => fetch(path, opt)
   .then(async r => { const d = await r.json().catch(()=>({ok:false,error:'HTTP '+r.status})); if(!r.ok||d.ok===false) throw new Error(d.error||'请求失败'); return d; });
@@ -77,8 +77,19 @@ function img(ref){return ref?('/files/'+ref.replace(/^\/files\//,'').split('?')[
 function statusText(s){return ({idle:'未生成',generating:'生成中',done:'已完成',error:'失败'})[s]||s||'未生成'}
 
 function renderTasks(d){
-  const a=d.active||[], q=d.queued||0, r=d.running||0;
-  document.getElementById('status').innerHTML=`<b>执行状态</b> · 运行 ${r} / 排队 ${q}`+(a.length? '<br>'+a.map(x=>esc(x.name)+'：'+esc(x.progress||x.status)).join('<br>'):'<br>空闲');
+  const a=d.active||[], q=d.queued||0, r=d.running||0, h=d.history||[];
+  const sig=JSON.stringify([q,r,a.map(x=>x.name+x.progress+x.status),h.slice(0,20).map(x=>x.name+x.status+x.endedAt+x.error)]);
+  if(sig===state.tasksSig) return;
+  state.tasksSig=sig; state.lastTasks=d;
+  let html=`<b>执行状态</b> · 运行 ${r} / 排队 ${q}`+(a.length? '<br>'+a.map(x=>esc(x.name)+'：'+esc(x.progress||x.status)).join('<br>'):'<br>空闲');
+  const failed=h.find(x=>x.status==='failed');
+  if(failed) html+=`<br><span class="fail">最近失败：${esc(failed.name)}${failed.error?' · '+esc(failed.error):''}</span>`;
+  html+=`<div style="margin-top:6px"><button style="padding:2px 8px;font-size:11px" onclick="state.showHistory=!state.showHistory;state.tasksSig='';renderTasks(state.lastTasks)">${state.showHistory?'收起':'展开'}执行记录（${h.length}）</button></div>`;
+  if(state.showHistory){
+    html+='<div style="margin-top:6px;max-height:240px;overflow:auto;border-top:1px solid var(--line);padding-top:6px">'+
+      (h.length? h.map(x=>`<div style="margin-bottom:4px"><span class="${x.status==='failed'?'fail':x.status==='done'?'success':'muted'}">${esc(x.status)}</span> · ${esc(x.name)}${x.error?'：'+esc(x.error):x.progress?'：'+esc(x.progress):''}</div>`).join(''):'<span class="muted">暂无执行记录</span>')+'</div>';
+  }
+  document.getElementById('status').innerHTML=html;
 }
 async function load(){
   try{

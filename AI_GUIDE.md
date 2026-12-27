@@ -939,3 +939,14 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
   2. `web/LanWebServer.kt`：每 30 秒检测局域网 IP，变化时刷新前台服务通知中的访问地址，避免 WiFi 切换后通知栏地址失效
 - **校验**：Gradle 8.9 离线签名构建 `versionCode=213 / versionName=0.1.213`，v2 签名通过；HTML 内联 JS `node --check` 通过
 - **边界**：增量刷新依赖 `Store.version`，App 端后台任务写库时仍会产生一次全量状态返回，属预期行为；图片 ETag 以文件修改时间与大小生成，同名覆盖图片会自动失效并重新加载
+
+### 一百零七、电脑访问执行记录、WiFi 识别与 Coil 缓存清理修复（v0.1.214）
+
+- **用户要求**：a 方案（修真实缺陷，不加电脑端「停止服务」按钮，避免无口令下被同网段设备误关）
+- **修复**：
+  1. **执行记录与错误反馈**：`web/LanWebServer.kt` `tasksJson()` 带 `TaskMonitor.history` 最近 20 条（含 `status / progress / error / endedAt`）；`assets/web/index.html` 状态栏显示「最近失败」并支持展开执行记录，按内容签名去重，展开阅读时不被轮询重置滚动位置
+  2. **局域网 IP 识别与无 WiFi 提示**：`lanIp()` 改为优先取 `ConnectivityManager.activeNetwork` 的 WiFi `LinkProperties` IPv4，回退遍历网卡时排除虚拟/VPN/回环接口并优先 `wlan0`；`ui/MainScreen.kt` 开启服务前检测局域网 IP，无 IP 时提示先连接同一 WiFi，运行中掉 WiFi 也在弹窗提示
+  3. **Coil 缓存清理失效（真 bug）**：`MainScreen.kt` 共 6 处 `coil.ImageLoader(context)` 为新建临时实例，而 `AsyncImage` 使用全局单例；统一改为 `coil.Coil.imageLoader(context)`，使「清空项目解析数据 / 删除全部分镜图 / 解析完成」真正清掉实际缓存，避免残留已删除图片
+  4. **apiKey 结构化脱敏**：`stateJson()` 由正则替换改为 `Store.data.copy(providers = ...map { it.copy(apiKey = "") })`，拷贝后脱敏，绝不原地改动内存中的真实密钥
+- **校验**：Gradle 8.9 离线签名构建 `versionCode=214 / versionName=0.1.214`，v2 签名通过；HTML 内联 JS `node --check` 通过
+- **边界**：执行记录只展示最近 20 条；无局域网 IP 时手机本机地址仍可用于本机浏览器，但电脑无法访问

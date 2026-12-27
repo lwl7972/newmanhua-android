@@ -8,7 +8,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.net.wifi.WifiManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.ServiceCompat
@@ -25,6 +26,7 @@ import com.newmanhua.app.data.Store
 import com.newmanhua.app.model.StoreData
 import com.newmanhua.app.worker.GenerationService
 import com.newmanhua.app.worker.TaskMonitor
+import com.newmanhua.app.worker.TaskRecord
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -79,18 +81,27 @@ object LanWebServer {
 
     fun lanIp(context: Context?): String? {
         val c = context ?: return null
+        // 1) 优先从当前 WiFi 的 LinkProperties 取 IPv4，避免 VPN/热点网卡混淆
         runCatching {
-            @Suppress("DEPRECATION")
-            val wm = c.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            val ip = wm?.connectionInfo?.ipAddress ?: 0
-            if (ip != 0) {
-                return "%d.%d.%d.%d".format(
-                    ip and 0xff, (ip ushr 8) and 0xff, (ip ushr 16) and 0xff, (ip ushr 24) and 0xff,
-                )
+            val cm = c.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val net = cm?.activeNetwork
+            val caps = net?.let { cm?.getNetworkCapabilities(it) }
+            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                val ip = cm?.getLinkProperties(net)?.linkAddresses
+                    ?.mapNotNull { it.address as? java.net.Inet4Address }
+                    ?.firstOrNull { !it.isLoopbackAddress && it.isSiteLocalAddress }
+                if (ip != null) return ip.hostAddress
             }
         }
+        // 2) 回退遍历网卡：排除虚拟/VPN/回环接口，优先 wlan0
         return runCatching {
             NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+                .filter {
+                    it.isUp && !it.isLoopback && !it.isVirtual &&
+                        !it.name.startsWith("tun") && !it.name.startsWith("ppp") &&
+                        !it.name.contains("vpn", ignoreCase = true)
+                }
+                .sortedBy { if (it.name.startsWith("wlan")) 0 else 1 }
                 .flatMap { it.inetAddresses.toList() }
                 .firstOrNull { addr -> !addr.isLoopbackAddress && addr is java.net.Inet4Address && addr.isSiteLocalAddress }
                 ?.hostAddress
@@ -318,6 +329,13 @@ object LanWebServer {
         404 -> "Not Found"; else -> "Error"
     }
 
+    /** 结构化脱敏：拷贝 providers 并清空 apiKey 后序列化，绝不原地修改内存中的真实密钥 */
+    private fun safeStoreJson(): String {
+        val d = Store.data
+        val safe = d.copy(providers = d.providers.map { it.copy(apiKey = "") }.toMutableList())
+        return AppJson.encodeToString(StoreData.serializer(), safe)
+    }
+
     /** 全库状态按 Store.version 增量返回：版本未变只回任务进度，不重复序列化传输整库；
      * 全量返回时脱敏 apiKey，保证电脑端只读业务数据，不泄露服务商密钥 */
     private fun stateJson(clientVersion: Int?): String {
@@ -325,8 +343,7 @@ object LanWebServer {
         val taskPart = tasksJson().removePrefix("{").removeSuffix("}")
         if (clientVersion != null && clientVersion == v)
             return "{\"ok\":true,\"v\":$v,\"unchanged\":true,$taskPart}"
-        val raw = AppJson.encodeToString(StoreData.serializer(), Store.data)
-        val safe = raw.replace(Regex("\"apiKey\":\"(?:[^\"\\\\]|\\\\.)*\""), "\"apiKey\":\"\"")
+        val safe = safeStoreJson()
         // 序列化期间若发生写入，保守回退版本号，避免客户端误判 unchanged 漏掉更新
         val stableV = if (Store.version.intValue == v) v else minOf(v, clientVersion ?: v)
         return "{\"ok\":true,\"v\":$stableV,\"unchanged\":false," +
@@ -334,11 +351,16 @@ object LanWebServer {
             "\"store\":$safe,$taskPart}"
     }
 
+    private fun recJson(r: TaskRecord): String =
+        "{\"name\":${Json.encodeToString(r.name)},\"status\":${Json.encodeToString(r.status)}," +
+            "\"progress\":${Json.encodeToString(r.progress)},\"error\":${Json.encodeToString(r.error)}," +
+            "\"endedAt\":${r.endedAt}}"
+
     private fun tasksJson(): String {
-        val active = TaskMonitor.active.map {
-            "{\"name\":${Json.encodeToString(it.name)},\"status\":${Json.encodeToString(it.status)},\"progress\":${Json.encodeToString(it.progress)}}"
-        }.joinToString(",")
-        return "{\"active\":[$active],\"queued\":${GenQueue.queued},\"running\":${GenQueue.running},\"paused\":${GenQueue.paused}}"
+        val active = TaskMonitor.active.map(::recJson).joinToString(",")
+        val history = TaskMonitor.history.take(20).map(::recJson).joinToString(",")
+        return "{\"active\":[$active],\"history\":[$history]," +
+            "\"queued\":${GenQueue.queued},\"running\":${GenQueue.running},\"paused\":${GenQueue.paused}}"
     }
 
     private fun handleUpload(query: Map<String, String>, body: ByteArray): String {

@@ -385,6 +385,10 @@ fun MainScreen(openTasksSignal: Int = 0) {
                     if (webRunning) {
                         val pcUrl = LanWebServer.lanUrl(context)
                         val phoneUrl = LanWebServer.localUrl()
+                        if (LanWebServer.lanIp(context) == null) {
+                            Text("未检测到局域网 IP，请连接同一 WiFi 后再访问", fontSize = 11.sp, color = AppColors.danger)
+                            Spacer(Modifier.height(6.dp))
+                        }
                         Text("电脑访问地址", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         Text(pcUrl, fontSize = 11.sp, color = AppColors.accent)
                         Spacer(Modifier.height(6.dp))
@@ -413,6 +417,8 @@ fun MainScreen(openTasksSignal: Int = 0) {
                         LanWebServer.stop()
                         webRunning = false
                         notify("电脑访问服务已停止")
+                    } else if (LanWebServer.lanIp(context) == null) {
+                        notify("未检测到局域网 IP，请先连接同一 WiFi 后再开启")
                     } else {
                         val ok = LanWebServer.start(context)
                         webRunning = ok
@@ -1183,10 +1189,10 @@ private fun NovelTab(
                                 c.name = name; c.novelText = novel
                             }
                         }
-                        coil.ImageLoader(context).memoryCache?.clear()
-                        coil.ImageLoader(context).diskCache?.clear()
+                        coil.Coil.imageLoader(context).memoryCache?.clear()
+                        coil.Coil.imageLoader(context).diskCache?.clear()
                         val report = analyzeNovel(cur.id) { onProgress(it) }
-                        coil.ImageLoader(context).memoryCache?.clear()
+                        coil.Coil.imageLoader(context).memoryCache?.clear()
                         onNotify("解析完成：${report.take(60)}")
                     }
                 }) { Text("确定") }
@@ -1228,8 +1234,8 @@ private fun NovelTab(
                     scope.launch {
                         try {
                             Store.clearProjectData()
-                            coil.ImageLoader(context).memoryCache?.clear()
-                            coil.ImageLoader(context).diskCache?.clear()
+                            coil.Coil.imageLoader(context).memoryCache?.clear()
+                            coil.Coil.imageLoader(context).diskCache?.clear()
                             onRefresh(); onNotify("已清空项目解析数据及全部生成图（含增强图与参考图）")
                         } catch (e: Exception) { onNotify("清空失败：${e.message?.take(100)}") }
                     }
@@ -1846,7 +1852,7 @@ private fun StoryboardTab(
                                     askConfirm("一键删除全部分镜图？将清除所有页图与格图（含增强图与原图），分镜描述数据保留，此操作不可恢复。") {
                                         runTask("删除全部分镜图") {
                                             val n = Store.clearAllPageImages(tabProjectId)
-                                            coil.ImageLoader(context).memoryCache?.clear()
+                                            coil.Coil.imageLoader(context).memoryCache?.clear()
                                             onRefresh(); onNotify("已删除 $n 页的全部分镜图（含格图，分镜数据保留）")
                                         }
                                     }
