@@ -3,6 +3,10 @@ name: Build Android APK
 on:
   push:
     branches: [main, master]
+    # 纯文档改动不重新出包：避免改 AI_GUIDE 也占用一次发布构建与版本号
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
   workflow_dispatch:
 
 permissions:

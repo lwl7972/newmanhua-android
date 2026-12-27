@@ -1148,4 +1148,5 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
   5. `LanWebServer` 新增 `imageSizeCache`（`ConcurrentHashMap<String, SizeEntry>`，stamp = `length * 1_000_003 + lastModified`）：命中只做一次 stat，图被覆盖/替换后戳变化自动重算；每次全量 state 末尾 `keys.retainAll(refs)` 剪掉已删图片的旧条目，缓存规模与存活图片数一致
   6. 行为不变：并发上限（1..6，默认 2）、暂停后运行中任务跑完为止、取消排队只跳过未开始任务、`queued`/`running` 计数口径与电脑端 `countTasks()` 对齐均保持原语义
 - **生效方式**：队列与缓存均为运行时逻辑，无需重新解析与重新出图；升级后首次打开电脑端会重建一次尺寸缓存，之后命中缓存
-- **校验**：`GenQueue` 全部调用点（`Parser`、`MainScreen`、`LanWebServer`、`GenerationService` 共 20 余处）逐个核对读写兼容；`taskConcurrent` 三处写入点全部补 `onConcurrencyChanged()`；GitHub Actions 构建出包后解包核对 `classes2.dex` 含 `drainFreeSlotsLocked`/`SizeEntry` 标志串，v2 签名通过
+- **校验**：`GenQueue` 全部调用点（`Parser`、`MainScreen`、`LanWebServer`、`GenerationService` 共 20 余处）逐个核对读写兼容；`taskConcurrent` 三处写入点全部补 `onConcurrencyChanged()`；GitHub Actions 构建出包 `versionCode=227 / versionName=0.1.227`（11.24MB），解包核对 `classes2.dex` 含 `drainFreeSlotsLocked`、`LanWebServer$SizeEntry`、`onConcurrencyChanged`、`TrackedOutput` 标志串，APK Signing Block v2 签名块在位
+- **顺带**：`.github/workflows/build-apk.yml` 的 `push` 触发器加 `paths-ignore: ['**.md', 'LICENSE']`，纯文档改动不再触发发布构建、不再白占版本号
