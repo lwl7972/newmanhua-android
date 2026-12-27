@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.graphics.BitmapFactory
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -24,6 +25,8 @@ import com.newmanhua.app.ai.generateAssetImage
 import com.newmanhua.app.ai.generatePageImage
 import com.newmanhua.app.ai.generatePagesBatch
 import com.newmanhua.app.ai.generateStyleRef
+import com.newmanhua.app.ai.isSupportedImage
+import com.newmanhua.app.ai.Prompts
 import com.newmanhua.app.ai.reextractAsset
 import com.newmanhua.app.ai.regenerateDescs
 import com.newmanhua.app.ai.splitSentences
@@ -36,6 +39,7 @@ import com.newmanhua.app.export.AlbumExporter
 import com.newmanhua.app.model.Provider
 import com.newmanhua.app.model.StoreData
 import com.newmanhua.app.model.Style
+import com.newmanhua.app.model.refreshAssetStatLines
 import com.newmanhua.app.ui.DESKTOP_PROMPT_TEMPLATES
 import com.newmanhua.app.update.Updater
 import com.newmanhua.app.worker.GenerationService
@@ -264,6 +268,9 @@ object LanWebServer {
                 method == "POST" && path == "/api/split" ->
                     sendJson(output, handleSplit(body))
 
+                method == "GET" && path == "/api/pagePrompt" ->
+                    sendJson(output, handlePagePrompt(query))
+
                 method == "GET" && path == "/api/prompts" ->
                     sendJson(output, handlePrompts())
 
@@ -406,27 +413,70 @@ object LanWebServer {
         if (clientVersion != null && clientVersion == v)
             return "{\"ok\":true,\"v\":$v,\"unchanged\":true,$taskPart}"
         val safe = safeStoreJson()
+        val sizes = imageSizesJson()
         // 序列化期间若发生写入，保守回退版本号，避免客户端误判 unchanged 漏掉更新
         val stableV = if (Store.version.intValue == v) v else minOf(v, clientVersion ?: v)
         return "{\"ok\":true,\"v\":$stableV,\"unchanged\":false," +
             "\"server\":{\"port\":$port,\"lanUrl\":${Json.encodeToString(lanUrl())}}," +
-            "\"store\":$safe,$taskPart}"
+            "\"store\":$safe,$sizes,$taskPart}"
+    }
+
+    /** 只解图片边界读取真实宽高，供电脑端复用与 APK 完全一致的画幅不一致判定（误差 > 1.5%），绝不裁切 */
+    private fun imageSizesJson(): String {
+        val d = Store.data
+        val refs = mutableSetOf<String>()
+        d.styles.forEach { it.refImage?.let(refs::add) }
+        d.projects.forEach { p ->
+            p.data?.let { dd ->
+                (dd.characters + dd.scenes + dd.props).forEach { a ->
+                    a.image?.let(refs::add); a.refImage?.let(refs::add)
+                }
+                dd.pages.forEach { pg ->
+                    pg.image?.let(refs::add)
+                    pg.panels.forEach { pn -> pn.image?.let(refs::add) }
+                }
+            }
+        }
+        val pairs = refs.mapNotNull { ref ->
+            val f = ImageRepo.abs(ref) ?: return@mapNotNull null
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            runCatching { BitmapFactory.decodeFile(f.absolutePath, o) }
+            val w = o.outWidth
+            val h = o.outHeight
+            if (w <= 0 || h <= 0) null else "${Json.encodeToString(ref)}:[$w,$h]"
+        }
+        return "\"imageSizes\":{${pairs.joinToString(",")}}"
+    }
+
+    /** 与 APK 页详情「自动提示词」同源：按当前画风/资产/手改词组装完整生图提示词 */
+    private fun handlePagePrompt(query: Map<String, String>): String {
+        val d = Store.data
+        val p = d.project(query["projectId"]) ?: return "{\"ok\":false,\"error\":\"项目不存在\"}"
+        val dd = p.data ?: return "{\"ok\":false,\"error\":\"项目尚未解析\"}"
+        val page = dd.pages.find { it.id == query["pageId"] }
+            ?: return "{\"ok\":false,\"error\":\"页不存在\"}"
+        val auto = Prompts.autoPagePrompt(page, dd, Store.currentStyleText(), d.settings)
+        return "{\"ok\":true,\"autoPrompt\":${Json.encodeToString(auto)}," +
+            "\"promptOverride\":${Json.encodeToString(page.promptOverride ?: "")}," +
+            "\"description\":${Json.encodeToString(page.description ?: "")}}"
     }
 
     private fun recJson(r: TaskRecord): String =
         "{\"name\":${Json.encodeToString(r.name)},\"status\":${Json.encodeToString(r.status)}," +
             "\"progress\":${Json.encodeToString(r.progress)},\"error\":${Json.encodeToString(r.error)}," +
-            "\"endedAt\":${r.endedAt}}"
+            "\"startedAt\":${r.startedAt},\"endedAt\":${r.endedAt}}"
 
     private fun tasksJson(): String {
         val active = TaskMonitor.active.map(::recJson).joinToString(",")
         val history = TaskMonitor.history.take(20).map(::recJson).joinToString(",")
         return "{\"active\":[$active],\"history\":[$history]," +
-            "\"queued\":${GenQueue.queued},\"running\":${GenQueue.running},\"paused\":${GenQueue.paused}}"
+            "\"queued\":${GenQueue.queued},\"running\":${GenQueue.running},\"paused\":${GenQueue.paused}," +
+            "\"cancelRequested\":${GenQueue.cancelRequested},\"activeBatches\":${GenQueue.activeBatches}}"
     }
 
     private fun handleUpload(query: Map<String, String>, body: ByteArray): String {
         if (body.isEmpty() || body.size > 20 * 1024 * 1024) return "{\"ok\":false,\"error\":\"图片为空或超过 20MB\"}"
+        if (!isSupportedImage(body)) return "{\"ok\":false,\"error\":\"不是支持的图片格式（PNG/JPG/GIF/WEBP/BMP）\"}"
         val name = query["name"] ?: "upload"
         val ref = ImageRepo.save(body, "uploads", "pc_${name.substringBeforeLast('.').take(24)}")
         return "{\"ok\":true,\"ref\":${Json.encodeToString(ref)}}"
@@ -482,12 +532,16 @@ object LanWebServer {
             fontSize = (query["fontSize"] ?: s.wmFontSize.toString()).toIntOrNull()?.coerceIn(8, 40) ?: s.wmFontSize,
             opacity = (query["opacity"] ?: s.wmOpacity.toString()).toFloatOrNull()?.coerceIn(0.1f, 1f) ?: s.wmOpacity,
         )
-        val wmText = o.name.trim().ifEmpty {
-            val proj = Store.data.activeProject()?.name ?: "漫画故事"
-            "$proj ${String.format("%03d", page)}"
-        }
+        val proj = Store.data.activeProject()?.name ?: "漫画故事"
+        val wmText = o.name.trim().ifEmpty { "$proj ${String.format("%03d", page)}" }
         val png = AlbumExporter.watermarkPng(raw, wmText, o)
-        send(output, 200, "image/png", png, contentDisposition = "attachment; filename=\"story-${String.format("%03d", page)}.png\"")
+        // 与 APK 导出文件名一致：「项目名 NNN.png」（ASCII fallback + RFC5987 中文名）
+        val fileName = "$proj ${String.format("%03d", page)}.png"
+        val encoded = java.net.URLEncoder.encode(fileName, "UTF-8").replace("+", "%20")
+        send(
+            output, 200, "image/png", png,
+            contentDisposition = "attachment; filename=\"story-${String.format("%03d", page)}.png\"; filename*=UTF-8''$encoded",
+        )
     }
 
     private fun handleAction(body: ByteArray): String {
@@ -513,15 +567,48 @@ object LanWebServer {
                 }
                 "{\"ok\":true,\"id\":${Json.encodeToString(p.id)}}"
             }
+            "saveProject" -> runBlocking(Dispatchers.IO) {
+                val pid = str("projectId")
+                val name = str("name")?.trim()?.take(80)?.ifEmpty { "未命名漫画" } ?: "未命名漫画"
+                val text = str("text").orEmpty()
+                val dup = Store.data.projects.any { it.id != pid && it.name == name }
+                if (dup) return@runBlocking "{\"ok\":false,\"error\":\"已存在同名项目，项目名必须唯一\"}"
+                val target = Store.data.project(pid)
+                if (target == null) {
+                    val created = Store.newProject(name, text)
+                    "{\"ok\":true,\"id\":${Json.encodeToString(created.id)},\"created\":true}"
+                } else {
+                    Store.update(immediate = true) { d ->
+                        d.project(pid)?.let { p ->
+                            p.name = name
+                            p.novelText = text
+                            p.updatedAt = System.currentTimeMillis()
+                        }
+                    }
+                    "{\"ok\":true,\"id\":${Json.encodeToString(target.id)},\"created\":false}"
+                }
+            }
             "saveNovel" -> runBlocking(Dispatchers.IO) {
                 val pid = str("projectId"); val text = str("text").orEmpty()
-                Store.update(immediate = true) { d -> d.project(pid)?.novelText = text }
+                Store.update(immediate = true) { d ->
+                    d.project(pid)?.let { p ->
+                        p.novelText = text
+                        p.updatedAt = System.currentTimeMillis()
+                    }
+                }
                 "{\"ok\":true}"
             }
             "renameProject" -> runBlocking(Dispatchers.IO) {
                 val pid = str("projectId"); val name = str("name")?.trim().orEmpty()
                 if (name.isEmpty()) return@runBlocking "{\"ok\":false,\"error\":\"项目名不能为空\"}"
-                Store.update(immediate = true) { it.project(pid)?.name = name.take(80) }
+                if (Store.data.projects.any { it.id != pid && it.name == name })
+                    return@runBlocking "{\"ok\":false,\"error\":\"已存在同名项目，项目名必须唯一\"}"
+                Store.update(immediate = true) { d ->
+                    d.project(pid)?.let { p ->
+                        p.name = name.take(80)
+                        p.updatedAt = System.currentTimeMillis()
+                    }
+                }
                 "{\"ok\":true}"
             }
             "clearProjectData" -> runBlocking(Dispatchers.IO) {
@@ -535,7 +622,9 @@ object LanWebServer {
             }
             "generatePage" -> {
                 val pid = str("projectId"); val pageId = str("pageId")
-                launchTask("重生成单页（电脑端）") { generatePageImage(pageId.orEmpty(), ::taskProgress, pid) }
+                launchTask("重生成单页（电脑端）") {
+                    GenQueue.runSingle { generatePageImage(pageId.orEmpty(), ::taskProgress, pid) }
+                }
                 "{\"ok\":true,\"started\":true}"
             }
             "generatePages" -> {
@@ -549,7 +638,9 @@ object LanWebServer {
             }
             "generateAsset" -> {
                 val pid = str("projectId"); val aid = str("assetId")
-                launchTask("重生成资产图（电脑端）") { generateAssetImage(aid.orEmpty(), ::taskProgress, pid) }
+                launchTask("重生成资产图（电脑端）") {
+                    GenQueue.runSingle { generateAssetImage(aid.orEmpty(), ::taskProgress, pid) }
+                }
                 "{\"ok\":true,\"started\":true}"
             }
             "generateAssets" -> {
@@ -566,8 +657,13 @@ object LanWebServer {
                         else {
                             val minRefs = if (type == "场景") 5 else 2
                             val refs = pages.count { pg ->
-                                if (type == "角色") pg.panels.any { a.id in it.characters }
-                                else pg.panels.any { it.scene.trim() == a.name.trim() }
+                                pg.panels.any { pn ->
+                                    when (type) {
+                                        "角色" -> a.id in pn.characters
+                                        "道具" -> a.id in pn.props
+                                        else -> pn.scene.trim() == a.name.trim()
+                                    }
+                                }
                             }
                             refs >= minRefs
                         }
@@ -603,8 +699,16 @@ object LanWebServer {
                 Store.update(immediate = true) { d ->
                     val a = d.project(pid)?.data?.let { it.characters + it.scenes + it.props }?.find { it.id == aid }
                     if (a != null && ref != null) when (field) {
-                        "image" -> a.image = ref
-                        "refImage" -> a.refImage = ref
+                        "image" -> {
+                            if (a.image != ref) a.image?.let { ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(it))) }
+                            a.image = ref
+                            a.status = "done"
+                            a.error = null
+                        }
+                        "refImage" -> {
+                            if (a.refImage != ref) a.refImage?.let { ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(it))) }
+                            a.refImage = ref
+                        }
                     }
                 }
                 "{\"ok\":true}"
@@ -620,9 +724,33 @@ object LanWebServer {
                 }
                 "{\"ok\":true}"
             }
+            "setAssetDetails" -> runBlocking(Dispatchers.IO) {
+                val aid = str("assetId").orEmpty()
+                val refs = (obj["refAssetIds"] as? kotlinx.serialization.json.JsonArray)
+                    ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+                var found = false
+                Store.update(immediate = true) { d ->
+                    for (p in d.projects) {
+                        val a = p.data?.let { it.characters + it.scenes + it.props }?.find { it.id == aid } ?: continue
+                        found = true
+                        str("name")?.trim()?.let { a.name = it }
+                        str("anchor")?.trim()?.let { a.anchor = it }
+                        str("brief")?.let { a.brief = it.trim() }
+                        str("prompt")?.let { a.prompt = it.trim() }
+                        if (refs != null) a.refAssetIds = refs.toMutableList()
+                    }
+                }
+                if (found) "{\"ok\":true}" else "{\"ok\":false,\"error\":\"资产不存在\"}"
+            }
             "setStyleRef" -> runBlocking(Dispatchers.IO) {
                 val sid = str("styleId"); val ref = str("ref")
-                Store.update(immediate = true) { d -> d.styles.find { it.id == sid }?.refImage = ref }
+                Store.update(immediate = true) { d ->
+                    d.styles.find { it.id == sid }?.let { st ->
+                        if (ref != null && st.refImage != ref)
+                            st.refImage?.let { ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(it))) }
+                        st.refImage = ref
+                    }
+                }
                 "{\"ok\":true}"
             }
             "setSetting" -> runBlocking(Dispatchers.IO) {
@@ -664,7 +792,7 @@ object LanWebServer {
                         "style" -> s.style = value
                         "imageSize" -> if (value in setOf("1K", "2K", "3K", "4K")) s.imageSize = value
                         "maxTokens" -> value.toIntOrNull()?.let { s.maxTokens = it.coerceIn(1024, 131072) }
-                        "taskConcurrent" -> value.toIntOrNull()?.let { s.taskConcurrent = it.coerceIn(1, 8) }
+                        "taskConcurrent" -> value.toIntOrNull()?.let { s.taskConcurrent = it.coerceIn(1, 6) }
                         "dialogueStyle" -> if (value in setOf("有花纹", "无花纹")) d.project(pid)?.dialogueStyle = value
                         "layoutStyle" -> if (value in setOf("适当斜切", "完全正切")) d.project(pid)?.layoutStyle = value
                     }
@@ -672,23 +800,32 @@ object LanWebServer {
                 "{\"ok\":true}"
             }
             "queuePause" -> {
-                GenQueue.paused = !GenQueue.paused
+                GenQueue.paused = obj["paused"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: !GenQueue.paused
                 "{\"ok\":true,\"paused\":${GenQueue.paused}}"
             }
             "queueCancel" -> {
                 GenQueue.cancelRequested = true
                 "{\"ok\":true}"
             }
+            "clearTaskHistory" -> {
+                TaskMonitor.clearHistory()
+                "{\"ok\":true}"
+            }
             "deleteProject" -> runBlocking(Dispatchers.IO) {
                 val pid = str("projectId")
                 val target = Store.data.project(pid) ?: return@runBlocking "{\"ok\":false,\"error\":\"项目不存在\"}"
+                val exportDir = Store.data.settings.exportDirUri
+                val c = ctx
                 Store.deleteProject(target.id)
                 if (Store.data.activeProjectId == target.id) {
                     Store.update(immediate = true) { d ->
                         d.activeProjectId = d.projects.firstOrNull()?.id.orEmpty()
                     }
                 }
-                "{\"ok\":true}"
+                // 与 APK 一致：删除项目时连同导出目录下「项目名」子文件夹一起删除
+                val folderDeleted = if (exportDir.isNotBlank() && c != null)
+                    AlbumExporter.deleteProjectFolder(c, android.net.Uri.parse(exportDir), target.name) else false
+                "{\"ok\":true,\"folderDeleted\":$folderDeleted}"
             }
             "reextractAsset" -> {
                 val pid = str("projectId"); val aid = str("assetId")
@@ -723,13 +860,15 @@ object LanWebServer {
                 val pid = str("projectId")
                 var n = 0
                 Store.update(immediate = true) { d ->
+                    val victims = mutableSetOf<String>()
                     d.project(pid)?.data?.pages?.forEach { pg ->
-                        if (!pg.image.isNullOrBlank()) { ImageRepo.delete(pg.image); pg.image = null; n++ }
+                        if (!pg.image.isNullOrBlank()) { pg.image?.let { victims += it }; pg.image = null; n++ }
                         pg.panels.forEach { pn ->
-                            if (!pn.image.isNullOrBlank()) { ImageRepo.delete(pn.image); pn.image = null }
+                            if (!pn.image.isNullOrBlank()) { pn.image?.let { victims += it }; pn.image = null }
                         }
                         pg.status = "idle"; pg.error = null
                     }
+                    ImageRepo.deleteAll(ImageRepo.withOriginals(victims))
                 }
                 "{\"ok\":true,\"count\":$n}"
             }
@@ -738,15 +877,21 @@ object LanWebServer {
                 val to = str("to")?.toIntOrNull() ?: Int.MAX_VALUE
                 var n = 0
                 Store.update(immediate = true) { d ->
-                    val pages = d.project(pid)?.data?.pages ?: return@update
+                    val p = d.project(pid) ?: return@update
+                    val pages = p.data?.pages ?: return@update
                     val victims = pages.mapIndexedNotNull { i, pg ->
                         val no = i + 1
                         if (no in from..to) no to pg else null
                     }.sortedByDescending { it.first }
+                    val refs = mutableSetOf<String>()
                     for ((_, pg) in victims) {
-                        pg.image?.let { ImageRepo.delete(it) }
-                        pg.panels.forEach { pn -> pn.image?.let { ImageRepo.delete(it) } }
+                        pg.image?.let { refs += it }
+                        pg.panels.forEach { pn -> pn.image?.let { refs += it } }
                         pages.remove(pg); n++
+                    }
+                    if (n > 0) {
+                        p.data?.refreshAssetStatLines()
+                        ImageRepo.deleteAll(ImageRepo.withOriginals(refs))
                     }
                 }
                 "{\"ok\":true,\"count\":$n}"
@@ -766,25 +911,45 @@ object LanWebServer {
                 val pid = str("projectId"); val pageId = str("pageId")
                 Store.update(immediate = true) { d ->
                     d.project(pid)?.data?.pages?.find { it.id == pageId }?.let { pg ->
-                        pg.image?.let { ImageRepo.delete(it) }
+                        val refs = mutableSetOf<String>()
+                        pg.image?.let { refs += it }
+                        pg.panels.forEach { pn -> pn.image?.let { refs += it } }
                         pg.image = null
-                        pg.panels.forEach { pn -> pn.image?.let { ImageRepo.delete(it) }; pn.image = null }
+                        pg.panels.forEach { pn -> pn.image = null }
                         pg.status = "idle"; pg.error = null
+                        ImageRepo.deleteAll(ImageRepo.withOriginals(refs))
                     }
                 }
                 "{\"ok\":true}"
             }
             "deletePageRow" -> runBlocking(Dispatchers.IO) {
                 val pid = str("projectId"); val pageId = str("pageId")
+                val toEnd = bool("toEnd", true)
                 var n = 0
                 Store.update(immediate = true) { d ->
-                    val pages = d.project(pid)?.data?.pages ?: return@update
-                    val pg = pages.find { it.id == pageId } ?: return@update
-                    pg.image?.let { ImageRepo.delete(it) }
-                    pg.panels.forEach { pn -> pn.image?.let { ImageRepo.delete(it) } }
-                    pages.remove(pg); n = 1
+                    val p = d.project(pid) ?: return@update
+                    val pages = p.data?.pages ?: return@update
+                    val idx = pages.indexOfFirst { it.id == pageId }
+                    if (idx < 0) return@update
+                    val last = if (toEnd) pages.lastIndex else idx
+                    val refs = mutableSetOf<String>()
+                    for (i in last downTo idx) {
+                        val pg = pages[i]
+                        pg.image?.let { refs += it }
+                        pg.panels.forEach { pn -> pn.image?.let { refs += it } }
+                        pages.removeAt(i); n++
+                    }
+                    p.data?.refreshAssetStatLines()
+                    ImageRepo.deleteAll(ImageRepo.withOriginals(refs))
                 }
                 "{\"ok\":true,\"count\":$n}"
+            }
+            "enhancePage" -> {
+                val pid = str("projectId"); val pageId = str("pageId")
+                launchTask("超清增强单页（电脑端）") {
+                    GenQueue.runSingle { Enhancer.enhancePage(pageId.orEmpty(), ::taskProgress, pid) }
+                }
+                "{\"ok\":true,\"started\":true}"
             }
             "exportToFolder" -> {
                 val pid = str("projectId")
@@ -806,6 +971,20 @@ object LanWebServer {
                     to = if (all) Int.MAX_VALUE else (str("wmTo")?.toIntOrNull()?.coerceAtLeast(1) ?: s.wmTo),
                 )
                 launchTask("导出到文件夹（电脑端触发）") {
+                    // 与 APK 导出弹窗一致：导出时把水印选项持久化，下次打开沿用
+                    Store.update { d ->
+                        val st = d.settings
+                        st.wmName = o.name
+                        st.wmNameEnabled = o.showName
+                        st.wmDisclaimer = o.disclaimer
+                        st.wmDisclaimerEnabled = o.showDisclaimer
+                        st.wmPosition = o.position
+                        st.wmFontSize = o.fontSize
+                        st.wmOpacity = o.opacity
+                        st.wmAll = all
+                        st.wmFrom = o.from
+                        st.wmTo = if (o.to == Int.MAX_VALUE) st.wmTo else o.to
+                    }
                     val res = AlbumExporter.exportToFolder(
                         ctx!!, android.net.Uri.parse(tree), proj.name, proj.data?.pages.orEmpty(), o,
                     ) { d, t -> taskProgress("导出 $d/$t") }
@@ -833,6 +1012,7 @@ object LanWebServer {
             "addBannedWord" -> runBlocking(Dispatchers.IO) {
                 val w = str("word")?.trim().orEmpty()
                 if (w.isEmpty()) return@runBlocking "{\"ok\":false,\"error\":\"请输入违禁词\"}"
+                if (w in Store.data.bannedWords) return@runBlocking "{\"ok\":false,\"error\":\"该违禁词已存在\"}"
                 Store.update(immediate = true) { d -> if (w !in d.bannedWords) d.bannedWords.add(w) }
                 "{\"ok\":true}"
             }
@@ -965,27 +1145,29 @@ object LanWebServer {
             "saveProvider" -> runBlocking(Dispatchers.IO) {
                 val id = str("id")?.takeIf { it.isNotBlank() } ?: "pv_${System.currentTimeMillis()}"
                 val name = str("name")?.trim()?.ifBlank { "新服务商" } ?: "新服务商"
-                val url = str("baseUrl")?.trim().orEmpty()
+                val url = str("baseUrl")?.trim()?.trimEnd('/').orEmpty()
                 if (url.isEmpty()) return@runBlocking "{\"ok\":false,\"error\":\"请填写 Base URL\"}"
                 val home = str("homepage")?.trim()?.ifEmpty { null }
                 val key = str("apiKey")?.trim().orEmpty()
-                val split = { v: String? -> v.orEmpty().split(",").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList() }
+                // 与 APK ProviderEditDialog 一致：支持英文逗号、中文逗号与换行分隔；数值范围逐项一致
+                val split = { v: String? -> v.orEmpty().split(Regex("[,，\\n]")).map { it.trim() }.filter { it.isNotEmpty() }.toMutableList() }
+                val chunk = str("parseChunkChars")?.toIntOrNull()?.takeIf { it >= 200 }?.coerceAtMost(2000)
+                val conc = str("parseConcurrency")?.toIntOrNull()?.takeIf { it >= 1 }?.coerceAtMost(10)
+                val maxTok = str("maxTokens")?.toIntOrNull()?.takeIf { it >= 256 }
                 Store.update(immediate = true) { d ->
                     val p = d.providers.find { it.id == id }
                     if (p == null) d.providers.add(Provider(
                         id = id, name = name, baseUrl = url, homepage = home, apiKey = key,
                         chatModels = split(str("chatModels")), imageModels = split(str("imageModels")),
-                        parseChunkChars = str("parseChunkChars")?.toIntOrNull(),
-                        parseConcurrency = str("parseConcurrency")?.toIntOrNull(),
-                        maxTokens = str("maxTokens")?.toIntOrNull(),
+                        parseChunkChars = chunk, parseConcurrency = conc, maxTokens = maxTok,
                     )) else {
                         p.name = name; p.baseUrl = url; p.homepage = home
                         if (key.isNotEmpty()) p.apiKey = key
                         str("chatModels")?.let { p.chatModels = split(it) }
                         str("imageModels")?.let { p.imageModels = split(it) }
-                        str("parseChunkChars")?.toIntOrNull()?.let { p.parseChunkChars = it }
-                        str("parseConcurrency")?.toIntOrNull()?.let { p.parseConcurrency = it }
-                        str("maxTokens")?.toIntOrNull()?.let { p.maxTokens = it }
+                        p.parseChunkChars = chunk
+                        p.parseConcurrency = conc
+                        p.maxTokens = maxTok
                     }
                 }
                 "{\"ok\":true,\"message\":\"服务商已保存\"}"
@@ -1004,7 +1186,10 @@ object LanWebServer {
             }
             "deleteProvider" -> runBlocking(Dispatchers.IO) {
                 val id = str("id").orEmpty()
-                Store.update(immediate = true) { d -> d.providers.removeAll { it.id == id } }
+                Store.update(immediate = true) { d ->
+                    d.providers.removeAll { it.id == id }
+                    if (d.settings.providerId == id) d.settings.providerId = d.providers.firstOrNull()?.id ?: ""
+                }
                 "{\"ok\":true}"
             }
             "restoreBuiltin" -> runBlocking(Dispatchers.IO) {

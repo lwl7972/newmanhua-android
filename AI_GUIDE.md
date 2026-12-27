@@ -1034,3 +1034,32 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **抽出公共函数**：`export/AlbumExporter.kt` 新增 `watermarkPng(raw, wmText, o)`，供导出到文件夹与电脑端下载复用；`MainScreen.kt` 的 `DESKTOP_PROMPT_TEMPLATES` 改为 `internal` 供服务端提供
 - **校验**：47 项页面 action 与服务端契约逐项核对无缺失；JS 语法检查通过；本地模拟 StoreData + Chromium 无头渲染验证七页均正常出 DOM 且不泄漏密钥；Gradle 8.9 离线签名构建 `versionCode=220 / versionName=0.1.220`，v2 签名通过
 - **边界**：浏览器无法直接写回电脑本地文件夹，因此「导出到手机文件夹」写手机已授权 SAF 目录（需在手机 App 分镜页授权一次），「下载带水印 PNG 到电脑」由浏览器逐页下载到默认下载目录；新版本安装仍需手机 App 内完成
+
+### 一百一十四、电脑浏览器与手机 APK 深度一致性排查与修复（v0.1.221）
+
+- **用户反馈**：继续排查七页是否还有不一致，希望电脑浏览器与手机操作完全一样，且改完要再次确认并继续修复
+- **二次逐页排查发现的实质性 bug（已修复）**：
+  1. **画幅不一致检测失真**：Web 把 `pg.image`（字符串引用）当对象取 `width/height`，导致所有已生成页都被误判为不一致；服务端 `/api/state` 新增 `imageSizes`（只解图片边界读取真实宽高），Web 按 APK 同一口径 `|实测比例 − 目标比例| / 目标比例 > 1.5%` 判定
+  2. **重生成不一致页范围错误**：Web 未传 `pageIds`，服务端会重生成全部页；现改为只提交检测出的不一致页 ID 列表（`force=true`），与 APK 完全一致
+  3. **无项目时保存失效 / 解析未落盘草稿**：Web 原调用 `renameProject` + `saveNovel` 对空项目无效，且解析小说时未保存编辑器草稿；新增 `saveProject` action（新建或更新＋唯一性校验），保存与解析前均先落盘当前项目名和正文
+  4. **道具引用数恒为 0**：Web `assetRefs` 与服务端 `generateAssets` 把道具误按场景名匹配；现按 `panel.props` 包含资产 ID 计算，与 APK 一致
+  5. **资产编辑破坏锚点 / 字段缺失**：Web 原 `setAssetPrompt` 同时覆盖 `anchor`，且无法编辑名称、简介、形象参考资产；新增 `setAssetDetails`，弹窗对齐 APK `AssetEditDialog` 全字段
+  6. **删除增强原图遗漏**：Web 删图仅删当前引用，未展开 `_hd` 增强前原图；统一使用 `ImageRepo.deleteAll(ImageRepo.withOriginals(...))`
+  7. **单页/单资产/单页增强未走生成队列**：服务端 `generatePage`、`generateAsset`、`enhancePage` 用 `GenQueue.runSingle` 包装，与 APK 的队列暂停/并发/取消排队口径一致
+  8. **导出未持久化水印设置**：`exportToFolder` 导出时同步写回 `wmName/wmNameEnabled/wmDisclaimer/wmDisclaimerEnabled/wmPosition/wmFontSize/wmOpacity/wmAll/wmFrom/wmTo`，与 APK 一致
+  9. **删除项目未清理导出目录**：`deleteProject` 同步调用 `AlbumExporter.deleteProjectFolder` 删除导出目录中的「项目名」子文件夹；确认弹窗文案同步
+  10. **删除分镜行语义不同**：APK 删除该行至末尾，Web 原只删单行；`deletePageRow` 支持 `toEnd=true`，Web 按钮与确认文案同步
+- **服务端契约与校验补齐**（`web/LanWebServer.kt`）：
+  - 新增 `GET /api/pagePrompt`（与 APK `Prompts.autoPagePrompt` 同源的自动提示词）、`setAssetDetails`、`enhancePage`、`clearTaskHistory`；`tasksJson` 补 `startedAt / cancelRequested / activeBatches`；`queuePause` 支持显式 `paused` 布尔值
+  - `setAssetImage` 删除被替换的旧图并将 `field=image` 的资产状态置 `done`；`setStyleRef` 删除旧参考图；`renameProject` 唯一性校验；`addBannedWord` 重复提示；`setSetting.taskConcurrent` 上限 `1~6`；`saveProvider` 统一 `trimEnd('/')`、中英文逗号/换行拆分模型、参数范围 `200~2000 / 1~10 / ≥256`；`deleteProvider` 回退默认服务商
+  - `/api/upload` 校验 PNG/JPG/GIF/WEBP/BMP 魔数；`/api/download` 文件名改为「项目名 NNN.png」；`deletePages`/`deletePageRow` 后重算解析报告统计
+- **Web 七页交互对齐**（`assets/web/index.html`）：
+  - 小说：新建标题 10 字限制与计数、对白/版式单选、项目列表日期、AI 起名规则说明与「已复制 ✓」、生成设置动态改动提示
+  - 资产：无道具时隐藏「道具」标签、分类计数与门槛说明、生成中隐藏旧图并禁用生成、批量确认弹窗、完整编辑设定弹窗
+  - 分镜：筛选带数量、队列控制条（暂停/恢复/取消排队/刷新＋状态与等待/执行计数）、并发 1~6 加减、分镜内容删除线与「预设」绑定、删页区间默认起始 101/结束留空、导出弹窗字号档位与不透明度滑块和删除已导出确认、详情弹窗自动提示词/查看对比/超清增强/手改词语义
+  - 画风：生成参考图前提示与直传语义、生成中/失败状态、图解析「解析中…」；违禁词输入与添加分离；模型删除文案与服务商字段说明；设置页默认画风简介与通用模型空标签
+  - 执行状态：对齐 APK「后台任务」「批量日志」双页签、已运行秒数、清空历史、状态中文化
+  - 大图查看器支持「增强前 / 超清增强版」左右对比（按 `_hd.` 推导原图）
+- **二次复核**：提取 APK 全部 90+ 项操作/文案关键词与 Web 逐一比对，缺失为 0；49 项前端 action 与服务端 83 项 action 契约核对无缺失；JS 语法检查通过；仅保留 Web 必要的安全与平台差异（apiKey 不回显、电脑端选文件夹与下载 PNG 到电脑）
+- **校验**：Gradle 8.9 离线签名构建 `versionCode=221 / versionName=0.1.221`，v2 签名通过
+- **边界**：浏览器仍无法直接调用 Android SAF 授权目录，首次导出需在手机 App 分镜页点「选择文件夹」授权；Web 端服务商密钥不回显，仅显示「已配置（密钥已脱敏）」，修改密钥留空即保留原值
