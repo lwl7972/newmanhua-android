@@ -15,11 +15,19 @@ import android.os.IBinder
 import androidx.core.app.ServiceCompat
 import com.newmanhua.app.App
 import com.newmanhua.app.MainActivity
+import com.newmanhua.app.ai.Enhancer
 import com.newmanhua.app.ai.GenQueue
 import com.newmanhua.app.ai.analyzeNovel
+import com.newmanhua.app.ai.analyzeStyleFromImages
+import com.newmanhua.app.ai.fetchModels
 import com.newmanhua.app.ai.generateAssetImage
 import com.newmanhua.app.ai.generatePageImage
 import com.newmanhua.app.ai.generatePagesBatch
+import com.newmanhua.app.ai.reextractAsset
+import com.newmanhua.app.ai.regenerateDescs
+import com.newmanhua.app.ai.splitSentences
+import com.newmanhua.app.ai.suggestNames
+import com.newmanhua.app.ai.testProvider
 import com.newmanhua.app.data.AppJson
 import com.newmanhua.app.data.ImageRepo
 import com.newmanhua.app.data.Store
@@ -244,6 +252,12 @@ object LanWebServer {
                 method == "POST" && path == "/api/action" ->
                     sendJson(output, handleAction(body))
 
+                method == "POST" && path == "/api/names" ->
+                    sendJson(output, handleNames(body))
+
+                method == "POST" && path == "/api/split" ->
+                    sendJson(output, handleSplit(body))
+
                 else -> send(output, 404, "text/plain; charset=utf-8", "not found".toByteArray(Charsets.UTF_8))
             }
         } catch (e: Exception) {
@@ -404,6 +418,28 @@ object LanWebServer {
         return "{\"ok\":true,\"ref\":${Json.encodeToString(ref)}}"
     }
 
+    private fun bodyObj(body: ByteArray): JsonObject? =
+        runCatching { Json.parseToJsonElement(String(body, Charsets.UTF_8)) as? JsonObject }.getOrNull()
+
+    /** AI 起名同步返回候选四字书名，供电脑端弹窗直接选择 */
+    private fun handleNames(body: ByteArray): String {
+        val pid = bodyObj(body)?.get("projectId")?.jsonPrimitive?.content
+        return runCatching {
+            val names = runBlocking { suggestNames(pid) }
+            "{\"ok\":true,\"names\":${Json.encodeToString(names)}}"
+        }.getOrElse { "{\"ok\":false,\"error\":${Json.encodeToString(friendlyError(it.message.orEmpty()))}}" }
+    }
+
+    /** 智能断句同步返回预览文本，不自动落盘 */
+    private fun handleSplit(body: ByteArray): String {
+        val text = bodyObj(body)?.get("text")?.jsonPrimitive?.content.orEmpty()
+        if (text.isBlank()) return "{\"ok\":false,\"error\":\"请先导入或粘贴小说正文\"}"
+        return runCatching {
+            val (out, msg) = runBlocking { splitSentences(text, 24, ::taskProgress) }
+            "{\"ok\":true,\"text\":${Json.encodeToString(out)},\"msg\":${Json.encodeToString(msg)}}"
+        }.getOrElse { "{\"ok\":false,\"error\":${Json.encodeToString(friendlyError(it.message.orEmpty()))}}" }
+    }
+
     private fun handleAction(body: ByteArray): String {
         val obj = runCatching { Json.parseToJsonElement(String(body, Charsets.UTF_8)) as? JsonObject }.getOrNull()
             ?: return "{\"ok\":false,\"error\":\"无效 JSON\"}"
@@ -513,16 +549,29 @@ object LanWebServer {
                 }
                 "{\"ok\":true}"
             }
+            "setAssetPrompt" -> runBlocking(Dispatchers.IO) {
+                val aid = str("assetId"); val prompt = str("prompt").orEmpty()
+                Store.update(immediate = true) { d ->
+                    d.projects.forEach { p ->
+                        p.data?.let { it.characters + it.scenes + it.props }?.find { it.id == aid }?.let {
+                            it.prompt = prompt; it.anchor = prompt
+                        }
+                    }
+                }
+                "{\"ok\":true}"
+            }
             "setStyleRef" -> runBlocking(Dispatchers.IO) {
                 val sid = str("styleId"); val ref = str("ref")
                 Store.update(immediate = true) { d -> d.styles.find { it.id == sid }?.refImage = ref }
                 "{\"ok\":true}"
             }
             "setSetting" -> runBlocking(Dispatchers.IO) {
-                val key = str("key"); val value = str("value")
+                val key = str("key"); val value = str("value"); val pid = str("projectId")
                 val allowed = setOf("imageRatio", "styleId", "pageModel", "assetModel", "wmName", "wmDisclaimer",
                     "wmNameEnabled", "wmDisclaimerEnabled", "wmPosition", "wmFontSize", "wmOpacity",
-                    "wmAll", "wmFrom", "wmTo")
+                    "wmAll", "wmFrom", "wmTo", "providerId", "chatModel", "analyzeModel", "styleModel",
+                    "refModel", "reextModel", "imageModel", "maxPanels", "style", "imageSize",
+                    "maxTokens", "taskConcurrent", "dialogueStyle", "layoutStyle")
                 if (key !in allowed || value == null) return@runBlocking "{\"ok\":false,\"error\":\"不允许的设置项\"}"
                 Store.update(immediate = true) { d ->
                     val s = d.settings
@@ -541,6 +590,20 @@ object LanWebServer {
                         "styleId" -> s.styleId = value
                         "pageModel" -> s.pageModel = value
                         "assetModel" -> s.assetModel = value
+                        "providerId" -> s.providerId = value
+                        "chatModel" -> s.chatModel = value
+                        "analyzeModel" -> s.analyzeModel = value
+                        "styleModel" -> s.styleModel = value
+                        "refModel" -> s.refModel = value
+                        "reextModel" -> s.reextModel = value
+                        "imageModel" -> s.imageModel = value
+                        "maxPanels" -> value.toIntOrNull()?.let { s.maxPanels = it.coerceIn(1, 8) }
+                        "style" -> s.style = value
+                        "imageSize" -> if (value in setOf("1K", "2K", "4K")) s.imageSize = value
+                        "maxTokens" -> value.toIntOrNull()?.let { s.maxTokens = it.coerceIn(1024, 131072) }
+                        "taskConcurrent" -> value.toIntOrNull()?.let { s.taskConcurrent = it.coerceIn(1, 8) }
+                        "dialogueStyle" -> if (value in setOf("有花纹", "无花纹")) d.project(pid)?.dialogueStyle = value
+                        "layoutStyle" -> if (value in setOf("适当斜切", "完全正切")) d.project(pid)?.layoutStyle = value
                     }
                 }
                 "{\"ok\":true}"
@@ -552,6 +615,214 @@ object LanWebServer {
             "queueCancel" -> {
                 GenQueue.cancelRequested = true
                 "{\"ok\":true}"
+            }
+            "deleteProject" -> runBlocking(Dispatchers.IO) {
+                val pid = str("projectId")
+                val target = Store.data.project(pid) ?: return@runBlocking "{\"ok\":false,\"error\":\"项目不存在\"}"
+                Store.deleteProject(target.id)
+                if (Store.data.activeProjectId == target.id) {
+                    Store.update(immediate = true) { d ->
+                        d.activeProjectId = d.projects.firstOrNull()?.id.orEmpty()
+                    }
+                }
+                "{\"ok\":true}"
+            }
+            "reextractAsset" -> {
+                val pid = str("projectId"); val aid = str("assetId")
+                launchTask("重提取资产（电脑端）") { reextractAsset(aid.orEmpty(), ::taskProgress, pid) }
+                "{\"ok\":true,\"started\":true}"
+            }
+            "reextractAssets" -> {
+                val pid = str("projectId")
+                launchTask("批量重提取资产（电脑端）") {
+                    val dd = Store.data.project(pid)?.data
+                    val ids = (dd?.characters.orEmpty() + dd?.scenes.orEmpty() + dd?.props.orEmpty()).map { it.id }
+                    for ((i, aid) in ids.withIndex()) {
+                        taskProgress("重提取 ${i + 1}/${ids.size}")
+                        runCatching { reextractAsset(aid, ::taskProgress, pid) }
+                    }
+                }
+                "{\"ok\":true,\"started\":true}"
+            }
+            "regenerateDescriptions" -> {
+                val pid = str("projectId"); val clear = bool("clearOverride")
+                launchTask("重生成描述词（电脑端）") { regenerateDescs(pid.orEmpty(), clear, ::taskProgress) }
+                "{\"ok\":true,\"started\":true}"
+            }
+            "enhancePages" -> {
+                val pid = str("projectId")
+                launchTask("批量超清增强（电脑端）") {
+                    Enhancer.enhanceAllPages(::taskProgress, { _, _, _ -> }, pid)
+                }
+                "{\"ok\":true,\"started\":true}"
+            }
+            "deleteAllPageImages" -> runBlocking(Dispatchers.IO) {
+                val pid = str("projectId")
+                var n = 0
+                Store.update(immediate = true) { d ->
+                    d.project(pid)?.data?.pages?.forEach { pg ->
+                        if (!pg.image.isNullOrBlank()) { ImageRepo.delete(pg.image); pg.image = null; n++ }
+                        pg.panels.forEach { pn ->
+                            if (!pn.image.isNullOrBlank()) { ImageRepo.delete(pn.image); pn.image = null }
+                        }
+                        pg.status = "idle"; pg.error = null
+                    }
+                }
+                "{\"ok\":true,\"count\":$n}"
+            }
+            "deletePages" -> runBlocking(Dispatchers.IO) {
+                val pid = str("projectId"); val from = str("from")?.toIntOrNull() ?: 1
+                val to = str("to")?.toIntOrNull() ?: Int.MAX_VALUE
+                var n = 0
+                Store.update(immediate = true) { d ->
+                    val pages = d.project(pid)?.data?.pages ?: return@update
+                    val victims = pages.mapIndexedNotNull { i, pg ->
+                        val no = i + 1
+                        if (no in from..to) no to pg else null
+                    }.sortedByDescending { it.first }
+                    for ((_, pg) in victims) {
+                        pg.image?.let { ImageRepo.delete(it) }
+                        pg.panels.forEach { pn -> pn.image?.let { ImageRepo.delete(it) } }
+                        pages.remove(pg); n++
+                    }
+                }
+                "{\"ok\":true,\"count\":$n}"
+            }
+            "deleteExportedImages" -> {
+                val pid = str("projectId")
+                val projName = Store.data.project(pid)?.name.orEmpty()
+                val tree = Store.data.settings.exportDirUri
+                if (tree.isBlank() || projName.isBlank())
+                    "{\"ok\":false,\"error\":\"请先在手机 App 选择导出文件夹后再删除\"}"
+                else {
+                    val c = ctx ?: return@handleAction "{\"ok\":false,\"error\":\"服务未就绪\"}"
+                    launchTask("一键删除已导出图片（电脑端）") {
+                        val n = com.newmanhua.app.export.AlbumExporter.deleteExportedImages(
+                            c, android.net.Uri.parse(tree), projName,
+                        )
+                        taskProgress(if (n > 0) "已删除 $n 张导出图片" else "未找到可删除的导出图片")
+                    }
+                    "{\"ok\":true,\"started\":true}"
+                }
+            }
+            "addBannedWord" -> runBlocking(Dispatchers.IO) {
+                val w = str("word")?.trim().orEmpty()
+                if (w.isEmpty()) return@runBlocking "{\"ok\":false,\"error\":\"请输入违禁词\"}"
+                Store.update(immediate = true) { d -> if (w !in d.bannedWords) d.bannedWords.add(w) }
+                "{\"ok\":true}"
+            }
+            "removeBannedWord" -> runBlocking(Dispatchers.IO) {
+                val w = str("word").orEmpty()
+                Store.update(immediate = true) { d -> d.bannedWords.remove(w) }
+                "{\"ok\":true}"
+            }
+            "saveStyle" -> runBlocking(Dispatchers.IO) {
+                val sid = str("id")?.takeIf { it.isNotBlank() } ?: "st_${System.currentTimeMillis()}"
+                val name = str("name")?.trim()?.ifBlank { "新画风" } ?: "新画风"
+                val category = str("category")?.ifBlank { "用户" } ?: "用户"
+                val prompt = str("prompt").orEmpty()
+                val desc = str("description").orEmpty()
+                val enabled = bool("enabled", true)
+                Store.update(immediate = true) { d ->
+                    val s = d.styles.find { it.id == sid }
+                    if (s == null) d.styles.add(com.newmanhua.app.model.Style(
+                        id = sid, name = name, category = category, prompt = prompt,
+                        description = desc, enabled = enabled,
+                    )) else {
+                        s.name = name; s.category = category; s.prompt = prompt
+                        s.description = desc; s.enabled = enabled
+                    }
+                }
+                "{\"ok\":true,\"id\":$sid}"
+            }
+            "deleteStyle" -> runBlocking(Dispatchers.IO) {
+                val sid = str("styleId").orEmpty()
+                Store.update(immediate = true) { d ->
+                    d.styles.find { it.id == sid }?.let { s ->
+                        s.refImage?.let { ImageRepo.delete(it) }
+                        d.styles.remove(s)
+                    }
+                    if (d.settings.styleId == sid) d.settings.styleId = ""
+                }
+                "{\"ok\":true}"
+            }
+            "clearStyleRef" -> runBlocking(Dispatchers.IO) {
+                val sid = str("styleId").orEmpty()
+                Store.update(immediate = true) { d ->
+                    d.styles.find { it.id == sid }?.let { s ->
+                        s.refImage?.let { ImageRepo.delete(it) }; s.refImage = null
+                    }
+                }
+                "{\"ok\":true}"
+            }
+            "analyzeStyle" -> {
+                val refs = obj["refs"] as? kotlinx.serialization.json.JsonArray
+                val files = refs?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+                    ?.mapNotNull { ImageRepo.abs(it) }
+                    ?.mapNotNull { f -> runCatching { f.readBytes() }.getOrNull() }.orEmpty()
+                if (files.isEmpty()) "{\"ok\":false,\"error\":\"请先选择 1~6 张参考图并上传到手机\"}"
+                else launchTask("图解析画风（电脑端）") {
+                    val (name, prompt, negative) = analyzeStyleFromImages(files.take(6), ::taskProgress)
+                    Store.update(immediate = true) { d ->
+                        d.styles.add(com.newmanhua.app.model.Style(
+                            id = "st_${System.currentTimeMillis()}", name = name,
+                            category = "用户", prompt = prompt, negative = negative,
+                        ))
+                    }
+                }.let { "{\"ok\":true,\"started\":true}" }
+            }
+            "setProviderEnabled" -> runBlocking(Dispatchers.IO) {
+                val id = str("id").orEmpty(); val on = bool("enabled", true)
+                Store.update(immediate = true) { d -> d.providers.find { it.id == id }?.enabled = on }
+                "{\"ok\":true}"
+            }
+            "setProviderModelEnabled" -> runBlocking(Dispatchers.IO) {
+                val id = str("id").orEmpty(); val model = str("model").orEmpty(); val on = bool("enabled", true)
+                Store.update(immediate = true) { d ->
+                    d.providers.find { it.id == id }?.modelEnabled?.set(model, on)
+                }
+                "{\"ok\":true}"
+            }
+            "deleteProvider" -> runBlocking(Dispatchers.IO) {
+                val id = str("id").orEmpty()
+                Store.update(immediate = true) { d -> d.providers.removeAll { it.id == id } }
+                "{\"ok\":true}"
+            }
+            "restoreBuiltin" -> runBlocking(Dispatchers.IO) {
+                val msg = Store.restoreBuiltin()
+                "{\"ok\":true,\"message\":${Json.encodeToString(msg)}}"
+            }
+            "importConfig" -> runBlocking(Dispatchers.IO) {
+                val text = str("text").orEmpty()
+                val msg = Store.importWebConfig(text)
+                "{\"ok\":true,\"message\":${Json.encodeToString(msg)}}"
+            }
+            "testProvider" -> {
+                val id = str("id").orEmpty()
+                val p = Store.data.providers.find { it.id == id }
+                    ?: return@handleAction "{\"ok\":false,\"error\":\"服务商不存在\"}"
+                launchTask("测试服务商连通性（电脑端）") { taskProgress(testProvider(p)) }
+                "{\"ok\":true,\"started\":true}"
+            }
+            "fetchModels" -> {
+                val id = str("id").orEmpty()
+                val p = Store.data.providers.find { it.id == id }
+                    ?: return@handleAction "{\"ok\":false,\"error\":\"服务商不存在\"}"
+                launchTask("拉取模型列表（电脑端）") {
+                    val (img, chat) = fetchModels(p)
+                    Store.update(immediate = true) { d ->
+                        d.providers.find { it.id == id }?.let { cur ->
+                            cur.imageModels.clear(); cur.imageModels.addAll(img)
+                            cur.chatModels.clear(); cur.chatModels.addAll(chat)
+                        }
+                    }
+                    taskProgress("已拉取 ${p.name}：图像 ${img.size} / 文本 ${chat.size}")
+                }
+                "{\"ok\":true,\"started\":true}"
+            }
+            "cleanOrphanImages" -> runBlocking(Dispatchers.IO) {
+                val n = Store.gcImages()
+                "{\"ok\":true,\"count\":$n}"
             }
             else -> "{\"ok\":false,\"error\":\"未知操作：$action\"}"
         }

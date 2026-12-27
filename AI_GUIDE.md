@@ -999,3 +999,18 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
   3. `web/LanWebServer.kt` 前台服务通知无 IP 时改为「仅本机可用，连接 WiFi 后电脑地址自动更新」，IP 检测刷新周期由 30 秒缩短为 10 秒
 - **校验**：Gradle 8.9 离线签名构建 `versionCode=218 / versionName=0.1.218`，v2 签名通过
 - **边界**：无局域网 IP 时本机自检仍可通过（走 `127.0.0.1`），但电脑无法访问；连接 WiFi 或开启手机热点后无需重启服务，地址会自动刷新
+
+### 一百一十二、电脑访问页面七页逐页对齐 APK 结构（v0.1.219）
+
+- **用户反馈**：v0.1.217 只对齐了 7 个 Tab 名称与顺序，各 Tab 内部区块、按钮、文案仍与 APK 不一致
+- **逐页对齐**（`assets/web/index.html` 重写，顺序与 APK 完全一致）：
+  1. 小说页：项目与小说页头 → 项目信息（项目名/画风/导入 txt/保存/智能断句/AI 起名/生成设置）→ 小说正文 + 解析小说 → 最近一次解析报告 → 清空项目解析数据 → 项目列表（＋添加漫画故事/搜索/重命名/AI 起名/删除）
+  2. 资产页：资产（done/总数）· 需出图 N → 角色/场景/道具筛选 + 批量重提取/批量生成资产图 + 画风/模型 → 选择相册（电脑端＝选文件夹）→ 资产卡片按引用页数降序，含形象提示词/重提取/编辑设定/传设定图/传参考图
+  3. 分镜页：分镜工作台 → 全部/未生成/已生成筛选 + 更多操作 + 展开生成设置（画风/模型/本项目画幅/并发）→ 分镜卡片（台词气泡/描述/详情/智能生图/重生成）
+  4. 画风页：画风库（N）→ 图解析/新建 + 参考图生图模型 → 画风卡片（启用排前、当前画风高亮、编辑/删除/传参考图）
+  5. 违禁词页：输入回车或点添加、词 chips 删除线样式点击删除、示例效果说明
+  6. 模型页：服务商与 API Key（N）→ 新增服务商/恢复内置配置/导入配置 → 服务商卡片（开关/官网/测试/拉取模型/删除）
+  7. 设置页：配置导入与恢复 → 生成设置（画风/每页最多格数/画幅/出图尺寸/最大输出 tokens/统一画风/按用途选择模型 8 项）→ 违禁词前往管理 → 导出水印 → 清理未引用图片/提示词库/应用更新
+- **服务端补齐**（`web/LanWebServer.kt`）：新增 `/api/names`（AI 起名同步返回四字候选）、`/api/split`（智能断句预览）；扩展 `setSetting` 至 Settings 全字段；新增 `deleteProject`、`reextractAsset(s)`、`regenerateDescriptions`、`enhancePages`、`deleteAllPageImages`、`deletePages`、`deleteExportedImages`、`add/removeBannedWord`、`saveStyle/deleteStyle/clearStyleRef/analyzeStyle`、`setProviderEnabled/deleteProvider/restoreBuiltin/importConfig/testProvider/fetchModels`、`cleanOrphanImages`、`setAssetPrompt`
+- **校验**：页面 7 Tab 与服务端 action 契约逐项核对无缺失；内联 JS `node --check` 通过
+- **边界**：导出到文件夹与删除已导出图片依赖手机 App 已授权的 SAF 目录；服务商 API Key 与模型勾选编辑为安全考虑仍需在手机 App「模型」页完成，电脑端展示脱敏状态
