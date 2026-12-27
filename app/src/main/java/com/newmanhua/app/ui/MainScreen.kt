@@ -1,3 +1,5 @@
+@file:OptIn(coil.annotation.ExperimentalCoilApi::class)
+
 package com.newmanhua.app.ui
 
 import android.content.Context
@@ -400,21 +402,30 @@ fun MainScreen(openTasksSignal: Int = 0) {
                         Text("手机本机地址", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         Text(phoneUrl, fontSize = 11.sp, color = AppColors.sub)
                         Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            TextButton(onClick = {
-                                clipboard.setText(AnnotatedString(pcUrl))
-                                notify("电脑地址已复制，可在电脑浏览器粘贴打开")
-                            }) { Text("复制电脑地址", fontSize = 12.sp) }
-                            TextButton(onClick = {
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(phoneUrl)))
-                                }.onFailure { notify("无法打开浏览器：${it.message?.take(80)}") }
-                            }) { Text("在手机浏览器打开", fontSize = 12.sp) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(pcUrl))
+                                    notify("电脑地址已复制，可在电脑浏览器粘贴打开")
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("复制电脑地址", fontSize = 12.sp, maxLines = 1) }
+                            TextButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(phoneUrl)))
+                                    }.onFailure { notify("无法打开浏览器：${it.message?.take(80)}") }
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("在手机浏览器打开", fontSize = 12.sp, maxLines = 1) }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("服务自检", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             TextButton(onClick = {
                                 scope.launch(Dispatchers.IO) { webSelfCheck = LanWebServer.selfCheck() }
-                            }) { Text("重新自检", fontSize = 12.sp) }
+                            }) { Text("重新自检", fontSize = 12.sp, maxLines = 1) }
                         }
-                        Spacer(Modifier.height(6.dp))
                         Text(
                             webSelfCheck,
                             fontSize = 11.sp,
@@ -439,7 +450,10 @@ fun MainScreen(openTasksSignal: Int = 0) {
                     } else {
                         val ok = LanWebServer.start(context)
                         webRunning = ok
-                        if (ok) webSelfCheck = "自检中…"
+                        if (ok) {
+                            webSelfCheck = "自检中…"
+                            scope.launch(Dispatchers.IO) { webSelfCheck = LanWebServer.selfCheck() }
+                        }
                         notify(if (ok) "电脑访问服务已开启，可复制地址到电脑浏览器" else "端口启动失败，请稍后重试")
                     }
                 }) { Text(if (webRunning) "停止服务" else "开启服务") }

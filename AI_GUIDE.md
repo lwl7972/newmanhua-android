@@ -962,3 +962,14 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
   3. 新增 `selfCheck()` 对本机 `127.0.0.1:<port>/api/status` 做真实请求自检；「电脑访问」弹窗显示自检结果与异常信息，并提供「重新自检」按钮
 - **校验**：本地协议对照实测通过；Gradle 8.9 离线签名构建 `versionCode=215 / versionName=0.1.215`，v2 签名通过
 - **边界**：自检通过代表本机监听与 HTTP 格式正常；电脑访问仍需手机与电脑处于同一可达局域网（无 AP 隔离/VPN 拦截）
+
+### 一百零九、修复 Android 明文 HTTP 拦截导致自检失败（v0.1.216）
+
+- **用户实测截图**：弹窗显示「本机自检失败：Cleartext HTTP traffic to 127.0.0.1 not permitted」，且「重新自检」按钮被压成竖排单字
+- **根因**：`AndroidManifest.xml` 中 `android:usesCleartextTraffic="false"`，App 进程内 `LanWebServer.selfCheck()` 的 `HttpURLConnection` 访问本机 `http://127.0.0.1:<port>` 被系统网络栈直接拒绝，自检无法真实检验服务
+- **修复**：
+  1. `AndroidManifest.xml` 改为 `android:usesCleartextTraffic="true"`，允许本机与局域网明文 HTTP（AI 服务商默认仍为 HTTPS，用户自定义内网 HTTP 地址也一并可用）
+  2. `ui/MainScreen.kt` 弹窗按钮重排：前两个按钮 `weight(1f)` 均分且 `maxLines = 1`，「重新自检」单独放到「服务自检」行，避免窄屏换行成竖排
+  3. 开启服务后自动异步触发一次 `selfCheck()`，结果实时回显
+- **校验**：Gradle 8.9 离线签名构建 `versionCode=216 / versionName=0.1.216`，v2 签名通过
+- **边界**：允许明文 HTTP 后，App 内所有 HTTP 请求不再被系统拦截；局域网服务仍无口令，只应在可信 WiFi 开启
