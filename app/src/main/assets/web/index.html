@@ -124,7 +124,7 @@ input[type=range]{accent-color:var(--accent);width:100%}
   <section id="tab-banned" style="display:none"></section>
   <section id="tab-models" style="display:none"></section>
   <section id="tab-settings" style="display:none"></section>
-  <footer>漫画故事 · 电脑访问 v0.1.223 · 所有项目与图片保存在手机</footer>
+  <footer>漫画故事 · 电脑访问 v0.1.225 · 所有项目与图片保存在手机</footer>
 </main>
 <div id="status" class="hidden">执行记录加载中…</div>
 <div id="viewer" onclick="closeViewer()"><div id="viewerBody"></div></div>
@@ -832,7 +832,18 @@ function genStyleRefTask(sid){
 }
 function styleRefFor(sid){state.singleTarget={styleId:sid};document.getElementById('single').click()}
 function styleAnalyze(){state.styleUploads=[];styleAnalyzePick()}
-function styleAnalyzePick(){state.singleTarget={styleUploads:true};document.getElementById('single').click()}
+function styleAnalyzePick(){state.singleTarget={styleUploads:true};document.getElementById('multi').click()}
+/** 图解析多选：一次可选择多张，并可与「继续添加」累积到最多 6 张（对齐 APK StylesTab.pickImage） */
+async function onMulti(input){const files=[...(input.files||[])];input.value='';if(!files.length)return;
+  if(state.singleTarget?.styleUploads){
+    const remain=6-state.styleUploads.length;
+    if(remain<=0){toast('最多 6 张参考图');state.singleTarget=null;return}
+    state.styleUploads.push(...files.slice(0,remain));
+    state.singleTarget=null;renderStyles();
+    toast(`已选 ${state.styleUploads.length}/6 张${files.length>remain?'（超出最多 6 张的部分已忽略）':''}，可继续添加或开始解析`);
+    return;
+  }
+  state.singleTarget=null;}
 async function submitStyleAnalyze(){if(!state.styleUploads.length||state.styleAnalyzing)return;
   state.styleAnalyzing=true;renderStyles();
   try{const refs=[];for(const f of state.styleUploads){const r=await fetch('/api/upload?name='+encodeURIComponent(f.name),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:f});const d=await r.json();if(!d.ok)throw new Error(friendlyError(d.error||'上传失败'));refs.push(d.ref)}
@@ -985,7 +996,7 @@ function renderSettings(){
     <button onclick="cleanOrphans()">清理未引用图片</button>
     <button onclick="showPromptLibrary()">提示词库</button></div></div>
   <div class="card"><div class="sec">应用更新</div>
-    <div class="muted">当前版本 v0.1.223（223）</div>
+    <div class="muted">当前版本 v0.1.225（225）</div>
     <button style="margin-top:8px" onclick="checkUpdate()">检查新版本</button>
     <div class="muted" style="margin-top:8px">启动时会自动检查；更新会保留本地项目、图片与密钥，首次覆盖安装需允许「安装未知应用」权限。新版本需在手机 App 内下载安装。</div>
     ${state.updateInfo?`<div class="muted" style="margin-top:8px">${esc(state.updateInfo)}</div>`:''}</div>`;

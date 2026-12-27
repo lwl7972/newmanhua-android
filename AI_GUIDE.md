@@ -1087,3 +1087,24 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
   4. 移除循环内重复的 `BitmapFactory.decodeByteArray`（`watermarkPng` 内部已解码），降低导出内存峰值
   5. `ExportResult` 新增 `failedPages`，`ui/MainScreen.kt` 与 `web/LanWebServer.kt` 导出结果文案同步显示未写入页码及「重新授权后可调整导出范围仅重导失败页」建议
 - **校验**：HTML 内联 JS `node --check` 通过；APK 与 Web 导出结果口径一致；Gradle 8.9 离线签名构建 `versionCode=223 / versionName=0.1.223`，v2 签名通过
+
+### 一百一十七、电脑浏览器图解析支持一次多选（v0.1.224）
+
+- **用户反馈**：电脑浏览器图解析要能选择多个
+- **根因**：Web「图解析」与「继续添加」虽然通过 `state.styleUploads` 累积到 6 张并把 `refs` 数组传给服务端 `analyzeStylePreview`，但点击的是单选输入框 `#single`（无 `multiple`），一次只能选 1 张；`#multi`（带 `multiple`）此前未被使用
+- **修复**（`assets/web/index.html`）：
+  1. `styleAnalyzePick()` 改用 `#multi`，一次可选择多张图片
+  2. 新增 `onMulti(input)`：将本次所选图片追加到 `state.styleUploads`，与「继续添加」累积上限 6 张一致，超出部分忽略并提示；`onSingle` 原分支保留兼容
+  3. 服务端 `analyzeStylePreview` 与 APK `StylesTab.pickImage` 本就支持最多 6 张多图综合解析，两端语义完全对齐
+- **校验**：HTML 内联 JS `node --check` 通过；多选与累积上限逻辑核对一致；Gradle 8.9 离线签名构建 `versionCode=224 / versionName=0.1.224`，v2 签名通过
+
+### 一百一十八、背景色泽搭配通用化：画风解析提炼，资产图与分镜图共用（v0.1.225）
+
+- **用户反馈**：抖音同类漫画背景色泽搭配比本程序生成的更好看；要求「画风解析生成资产图、分镜图，通用，不要固定」
+- **根因**：此前画风解析只要求如实写出参考图所见配色，并把「场景/背景」句锁成统一画法；分镜生图提示词只有「高清、线稿锐利、文字清晰」，缺少背景色泽搭配引导，导致每页背景被套成同一灰调（如电梯金属灰白与人物灰白服装同色系糊在一起），缺少主色/点缀色、冷暖对比与明暗层次
+- **修复**：
+  1. `assets/prompts/style_analyze.txt`：在「场景/背景」句新增「背景色泽搭配规律」提炼要求——主色与点缀色关系、冷暖倾向、明暗层次与光源方向、景深/光斑/渐变质感、背景与人物服装拉开对比的方式；明确只写跨场景成立的通用规律，**禁止把参考图里某一具体背景色、固定色调或具体场景写死**；示例与输出前自检同步
+  2. `ai/Prompts.kt` 新增共用常量 `BACKGROUND_PALETTE_RULE`：以画风全文提炼的色泽规律、上色技法与饱和度为准，按剧情/时间/人物服装自由搭配，不固定具体色值、固定色调、固定光效或固定场景；要求主色定基调＋点缀色提层次、背景与人物服装明度或色相拉开至少一档、按场景情绪确定光源方向与明暗渐变、同组共用温调但允许明暗与点缀色随情绪变化
+  3. 注入链路覆盖全部适用出图：`styleEnforcementPrefix`（资产设定板/手改提示词分支）、`shotStyleEnforcementPrefix`（分镜图）、`buildDesktopScenePrompt`（场景资产图 sheet 模式）、`buildStyleRefPrompt` 场景样本块、`buildAssetPrompt` 场景资产 `!sheet` 分支；角色资产图与道具资产图保持纯色留白/白底，不注入
+  4. Web 端无独立画风解析提示词副本，APK 与电脑浏览器共用服务端 `Prompts.kt` 与 `style_analyze.txt`，一次修改三端生效
+- **校验**：HTML 内联 JS `node --check` 通过；共用规则注入点逐项核对；Gradle 8.9 离线签名构建 `versionCode=225 / versionName=0.1.225`，v2 签名通过
