@@ -154,6 +154,13 @@ fun MainScreen(openTasksSignal: Int = 0) {
     var updatePct by remember { mutableIntStateOf(0) }
     var showWeb by remember { mutableStateOf(false) }
     var webRunning by remember { mutableStateOf(LanWebServer.running) }
+    // 通知栏「停止服务」或进程状态变化时，顶栏按钮同步刷新；仅在状态真正变化时赋值，不触发多余重组
+    LaunchedEffect(Unit) {
+        while (true) {
+            if (webRunning != LanWebServer.running) webRunning = LanWebServer.running
+            delay(1000)
+        }
+    }
 
     fun refresh() { tick++ }
     fun notify(msg: String) {

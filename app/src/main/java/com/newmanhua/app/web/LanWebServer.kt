@@ -34,6 +34,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
@@ -136,6 +137,22 @@ object LanWebServer {
                 }
             }
         }
+        // WiFi 切换导致局域网 IP 变化时刷新前台服务通知里的地址，避免旧地址失效
+        pool.execute {
+            var last = lanUrl()
+            while (running) {
+                try { Thread.sleep(30_000) } catch (_: InterruptedException) { break }
+                if (!running) break
+                val cur = lanUrl()
+                if (cur != last) {
+                    last = cur
+                    ctx?.let { c -> runCatching {
+                        c.getSystemService(NotificationManager::class.java)
+                            .notify(NOTIF_ID, buildNotification(c))
+                    } }
+                }
+            }
+        }
         return true
     }
 
@@ -153,7 +170,7 @@ object LanWebServer {
         socket.soTimeout = 45_000
         val input = socket.getInputStream()
         val output = socket.getOutputStream()
-        val (method, path, query, _, body) = readRequest(input) ?: return
+        val (method, path, query, headers, body) = readRequest(input) ?: return
         if (method == "OPTIONS") {
             send(output, 204, "text/plain", ByteArray(0), cors = true)
             return
@@ -164,7 +181,10 @@ object LanWebServer {
                     send(output, 200, "text/html; charset=utf-8", htmlCache.toByteArray(Charsets.UTF_8))
 
                 method == "GET" && path == "/api/state" ->
-                    sendJson(output, stateJson())
+                    sendJson(output, stateJson(query["v"]?.toIntOrNull()))
+
+                method == "GET" && path == "/api/status" ->
+                    sendJson(output, "{\"ok\":true,\"v\":${Store.version.intValue},${tasksJson().removePrefix("{").removeSuffix("}")}}")
 
                 method == "GET" && path == "/api/tasks" ->
                     sendJson(output, tasksJson())
@@ -172,10 +192,7 @@ object LanWebServer {
                 method == "GET" && path.startsWith("/files/") -> {
                     val file = ImageRepo.abs(path)
                     if (file == null) send(output, 404, "text/plain", "file not found".toByteArray())
-                    else {
-                        val mime = if (file.extension.equals("png", true)) "image/png" else "image/jpeg"
-                        send(output, 200, mime, file.readBytes())
-                    }
+                    else sendFile(output, file, headers["if-none-match"])
                 }
 
                 method == "POST" && path == "/api/upload" ->
@@ -254,11 +271,41 @@ object LanWebServer {
     private fun sendJson(output: OutputStream, json: String) =
         send(output, 200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8), cors = true)
 
-    private fun send(output: OutputStream, code: Int, contentType: String, body: ByteArray, cors: Boolean = false) {
+    /** 图片流式传输 + ETag 条件请求：不整张读入内存，未变更图片只回 304，避免轮询反复全量传图 */
+    private fun sendFile(output: OutputStream, file: File, ifNoneMatch: String?) {
+        val etag = "\"${file.lastModified()}-${file.length()}\""
+        if (etag == ifNoneMatch || ifNoneMatch == "*") {
+            send(output, 304, "text/plain", ByteArray(0), cacheControl = "no-cache", etag = etag)
+            return
+        }
+        val mime = if (file.extension.equals("png", true)) "image/png" else "image/jpeg"
+        val head = StringBuilder("HTTP/1.1 200 OK\r\n")
+            .append("Content-Type: $mime\r\n")
+            .append("Content-Length: ${file.length()}\r\n")
+            .append("Cache-Control: no-cache\r\n")
+            .append("ETag: $etag\r\n")
+            .append("Connection: close\r\n")
+        output.write(head.toString().toByteArray(Charsets.ISO_8859_1))
+        file.inputStream().use { inp ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = inp.read(buf)
+                if (n <= 0) break
+                output.write(buf, 0, n)
+            }
+        }
+        output.flush()
+    }
+
+    private fun send(
+        output: OutputStream, code: Int, contentType: String, body: ByteArray,
+        cors: Boolean = false, cacheControl: String? = null, etag: String? = null,
+    ) {
         val sb = StringBuilder("HTTP/1.1 $code ${reason(code)}\r\n")
         sb.append("Content-Type: $contentType\r\n")
         sb.append("Content-Length: ${body.size}\r\n")
-        sb.append("Cache-Control: no-store\r\n")
+        sb.append("Cache-Control: ${cacheControl ?: "no-store"}\r\n")
+        if (etag != null) sb.append("ETag: $etag\r\n")
         sb.append("Connection: close\r\n")
         if (cors) sb.append("Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\n")
         output.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
@@ -267,16 +314,23 @@ object LanWebServer {
     }
 
     private fun reason(code: Int) = when (code) {
-        200 -> "OK"; 204 -> "No Content"; 400 -> "Bad Request"
+        200 -> "OK"; 204 -> "No Content"; 304 -> "Not Modified"; 400 -> "Bad Request"
         404 -> "Not Found"; else -> "Error"
     }
 
-    /** 脱敏 apiKey 后返回全库状态，保证电脑端只读业务数据，不泄露服务商密钥 */
-    private fun stateJson(): String {
+    /** 全库状态按 Store.version 增量返回：版本未变只回任务进度，不重复序列化传输整库；
+     * 全量返回时脱敏 apiKey，保证电脑端只读业务数据，不泄露服务商密钥 */
+    private fun stateJson(clientVersion: Int?): String {
+        val v = Store.version.intValue
+        val taskPart = tasksJson().removePrefix("{").removeSuffix("}")
+        if (clientVersion != null && clientVersion == v)
+            return "{\"ok\":true,\"v\":$v,\"unchanged\":true,$taskPart}"
         val raw = AppJson.encodeToString(StoreData.serializer(), Store.data)
         val safe = raw.replace(Regex("\"apiKey\":\"(?:[^\"\\\\]|\\\\.)*\""), "\"apiKey\":\"\"")
-        val taskPart = tasksJson().removePrefix("{").removeSuffix("}")
-        return "{\"ok\":true,\"server\":{\"port\":$port,\"lanUrl\":${Json.encodeToString(lanUrl())}}," +
+        // 序列化期间若发生写入，保守回退版本号，避免客户端误判 unchanged 漏掉更新
+        val stableV = if (Store.version.intValue == v) v else minOf(v, clientVersion ?: v)
+        return "{\"ok\":true,\"v\":$stableV,\"unchanged\":false," +
+            "\"server\":{\"port\":$port,\"lanUrl\":${Json.encodeToString(lanUrl())}}," +
             "\"store\":$safe,$taskPart}"
     }
 

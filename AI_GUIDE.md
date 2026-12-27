@@ -926,3 +926,16 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
   - `ui/MainScreen.kt`：「电脑访问」弹窗说明改为「同 WiFi 的电脑浏览器直接打开地址即可访问，无需口令」
 - **校验**：Gradle 8.9 离线签名构建 `versionCode=212 / versionName=0.1.212`，v2 签名通过；HTML 内联 JS `node --check` 通过；APK 内页面无 `?t=` / `&t=` 口令拼接
 - **边界**：无口令后同一 WiFi 内任意设备只要知道地址即可访问并操作手机上的项目与图片；仅在可信局域网开启，用毕点「停止服务」立即关闭；所有数据仍只保存在手机
+
+### 一百零六、电脑访问性能与状态同步优化，App 端同项修复（v0.1.213）
+
+- **用户要求**：选 a 方案（修体验硬伤，不动功能结构）；APK 存在同类问题一并修复
+- **App 端排查结论**：`MainScreen` 不存在 Web 端「定时全量重绘/输入丢失」问题——`tick` 仅在任务结束时自增，小说输入由 `remember(project?.id)` 独立持有，任务计数由独立子组件局部采样；但存在相同的**服务状态滞后**：从通知栏点「停止服务」后顶栏仍显示「电脑访问·开」
+- **Web 端修复**：
+  1. `web/LanWebServer.kt`：`GET /api/state?v=<version>` 基于 `Store.version` 增量——版本未变只回任务进度，不序列化整个 `StoreData`；新增轻量 `GET /api/status`；`GET /files/...` 改 64KB 分块流式传输并支持 `ETag` / `304 Not Modified`（`Cache-Control: no-cache`），不再 `readBytes()` 整张读入内存；序列化期间若发生并发写入则保守回退版本号，防止客户端误判 `unchanged` 漏更新
+  2. `assets/web/index.html`：1.5 秒轮询仅刷新任务状态栏，版本变化才重建列表；小说输入草稿独立保存并显示「未保存草稿」，全量刷新时恢复 textarea 焦点与光标；文件夹预览 `URL.createObjectURL` 在重建前统一 `revokeObjectURL`；缩略图加 `loading="lazy" decoding="async"`
+- **App 端修复**：
+  1. `ui/MainScreen.kt`：每秒采样 `LanWebServer.running`，仅在状态真正变化时更新顶栏按钮（不触发多余重组）
+  2. `web/LanWebServer.kt`：每 30 秒检测局域网 IP，变化时刷新前台服务通知中的访问地址，避免 WiFi 切换后通知栏地址失效
+- **校验**：Gradle 8.9 离线签名构建 `versionCode=213 / versionName=0.1.213`，v2 签名通过；HTML 内联 JS `node --check` 通过
+- **边界**：增量刷新依赖 `Store.version`，App 端后台任务写库时仍会产生一次全量状态返回，属预期行为；图片 ETag 以文件修改时间与大小生成，同名覆盖图片会自动失效并重新加载
