@@ -8,6 +8,11 @@ on:
 permissions:
   contents: write
 
+# 同一时刻只跑一个发布构建：两次推送排队执行，避免并发 run 推导出同一版本号互相覆盖
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -50,7 +55,13 @@ jobs:
       - name: Compute version
         id: ver
         run: |
-          VER=$((100 + GITHUB_RUN_NUMBER))
+          # 版本号以仓库内最高 v0.1.x tag 递增。GITHUB_RUN_NUMBER 会随工作流重建/删除而重置，
+          # 用它推导会在重置后重复生成同名 tag 并覆盖既有 Release 资产，导致已装同版本号的设备收不到更新提示。
+          LATEST=$(git tag -l 'v0.1.*' | sed 's|^v0.1.||' | sort -n | tail -1)
+          if [ -z "$LATEST" ]; then LATEST=$((99 + GITHUB_RUN_NUMBER)); fi
+          VER=$((LATEST + 1))
+          # 兜底：跳过已存在的 tag，保证 versionCode 严格递增、绝不覆盖历史 Release
+          while git rev-parse -q --verify "refs/tags/v0.1.${VER}" >/dev/null; do VER=$((VER + 1)); done
           echo "code=$VER" >> "$GITHUB_OUTPUT"
           echo "name=0.1.$VER" >> "$GITHUB_OUTPUT"
 

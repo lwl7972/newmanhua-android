@@ -1120,5 +1120,15 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
   2. `handle()` 的 catch 仅在 `!output.started` 时回写 JSON 错误；响应已开始时只记录 `lastError` 并让连接关闭，浏览器按截断处理，不再污染字节流
   3. 删除口径统一为 `ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(ref)))`：`LanWebServer.deleteStyle` / `clearStyleRef`、`StylesTab`（上传覆盖参考图、清空参考图、删除画风）、`MainScreen`（资产图与参考图覆盖上传）共 7 处；上传失败回滚删除的 `stored` 是本次新落盘文件、不含 `_hd`，保持单删
 - **生效方式**：纯本地文件管理与响应写出修复，无需重新解析与重新出图；历史残留的 `_hd` 可在「设置 → 清理未引用图片」一次性回收
-- **版本口径**：CI 的 `versionCode = 100 + GITHUB_RUN_NUMBER`、`versionName = 0.1.<同值>`，与本文档按迭代序号书写的名义版本（如 v0.1.225）并不等同；run 号被重置或回退时会重复生成同名 tag 并覆盖既有 Release 资产，导致已装同版本号的手机收不到更新提示，排障时以「设置 → 当前版本」显示的 BuildConfig 版本为准
+- **版本口径**：出包版本号见 一百二十（改为「仓库最高 v0.1.x tag + 1」），与本文档按迭代序号书写的名义版本不再对应；排障时以「设置 → 当前版本」显示的 BuildConfig 版本为准
 - **校验**：7 处删除点逐项核对与 `withOriginals` 既有口径一致；响应分支确认「未开始写出才回 JSON」；GitHub Actions 构建通过并出包 `versionCode=221 / versionName=0.1.221`，v2 签名通过
+
+### 一百二十、发布版本号改为按最高 tag 递增，避免版本回退与同名 Release 覆盖
+
+- **用户反馈**：修复响应流与删除口径后首次推送，出包仍是 `v0.1.220`，与当天已有 Release 同名，已装 0.1.220 的设备收不到更新提示；要求修好版本号
+- **根因**：CI 用 `versionCode = 100 + GITHUB_RUN_NUMBER` 推导版本，而 GitHub 的 `run_number` 是工作流级计数，工作流重建/删除后会重置（当前只到 121，迭代序号已 119），推导结果会回退或与历史 tag 重名；`softprops/action-gh-release` 遇到已存在 tag 会复用该 Release 并替换同名资产，最终表现为「同名不同包、旧设备不提示更新」
+- **修复**（`.github/workflows/build-apk.yml`）：
+  1. `Compute version` 改为取仓库内 `v0.1.*` 最高 tag 的数值 + 1（`sort -n` 数值排序，避免字典序把 99 排到 103 之后）；仓库无 tag 时回退 `99 + run_number`
+  2. 新增 `while git rev-parse -q --verify refs/tags/v0.1.$VER` 循环跳过已存在 tag，保证 `versionCode` 严格递增、绝不覆盖历史 Release
+  3. 工作流级新增 `concurrency: {group: android-release, cancel-in-progress: false}`，连续推送排队执行，避免并发 run 抢到同一版本号
+- **校验**：`yaml.safe_load` 解析通过；本地按同一命令复算最高 tag 为 225、下一版本 226 且该 tag 未被占用；push 后 CI 出包 `versionCode=226 / versionName=0.1.226`，v2 签名通过
