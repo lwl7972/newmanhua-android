@@ -84,13 +84,15 @@ private fun pageContent(page: Page): String =
         pn.bubbles.joinToString(" ") { it.text }.ifEmpty { pn.imagePrompt }
     }
 
-/** 对齐 web renderBannedText：~~词~~ 渲染为删除线并保留原词，其余原样 */
+/** 对齐 web bannedHtml：~词~ / ~~词~~ 渲染为删除线并保留原词，其余原样 */
 private fun bannedAnnotated(text: String): AnnotatedString = buildAnnotatedString {
     var pos = 0
-    for (m in Regex("~~[^~]+~~").findAll(text)) {
+    for (m in Regex("~+[^~]+~+").findAll(text)) {
         append(text.substring(pos, m.range.first))
+        val lead = m.value.takeWhile { it == '~' }.length
+        val tail = m.value.takeLastWhile { it == '~' }.length
         withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
-            append(m.value.substring(2, m.value.length - 2))
+            append(m.value.substring(lead, m.value.length - tail))
         }
         pos = m.range.last + 1
     }
@@ -2358,8 +2360,10 @@ private fun StoryboardTab(
                                 context, treeUri, proj.name, proj.data?.pages.orEmpty(), opts,
                             ) { d, t -> onProgress("导出 $d/$t") }
                             val where = if (res.fallbackToRoot) "所选文件夹根目录（系统限制未建子文件夹）" else "「${proj.name}」子文件夹"
-                            logs.add(0, LogRow(System.currentTimeMillis(), "导出到文件夹", true, "成功 ${res.ok}/${res.total}（水印 PNG，$where）"))
-                            onNotify("已导出 ${res.ok} 张到$where")
+                            val tail = if (res.failedPages.isEmpty()) ""
+                            else "；未写入：${res.failedPages.joinToString("、") { "第 $it 页" }}（系统文件夹限制，重新授权后可调整导出范围仅重导失败页）"
+                            logs.add(0, LogRow(System.currentTimeMillis(), "导出到文件夹", res.failedPages.isEmpty(), "成功 ${res.ok}/${res.total}（水印 PNG，$where）$tail"))
+                            onNotify(if (res.failedPages.isEmpty()) "已导出 ${res.ok} 张到$where" else "已导出 ${res.ok}/${res.total} 张，${res.failedPages.size} 页未写入（见批量日志）")
                         }
                     }
                 }) { Text("导出到文件夹") }

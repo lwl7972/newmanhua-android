@@ -124,7 +124,9 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     var totalSourceLines = 0
     var totalCoveredLines = 0
     var totalPatchedLines = 0
-    fun normLine(s: String): String = Regex("\\s+").replace(s.replace("~~", ""), "").trim()
+    /** 原文行比对归一化：剥除成对波浪号违禁词标记（~词~ / ~~词~~），兼容解析模型只写单波浪号 */
+    fun normLine(s: String): String = Regex("\\s+").replace(
+        Regex("~{1,}([^~]+)~{1,}").replace(s, "$1"), "").trim()
 
     for (ci in chunks.indices) {
         checkCancel()

@@ -1,5 +1,6 @@
 package com.newmanhua.app.export
 
+import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
@@ -33,8 +34,13 @@ object AlbumExporter {
     /** 相邻页码的时间戳间隔（毫秒）：1 秒可兼容秒级精度的文件系统与 DocumentsProvider */
     private const val TIME_STEP_MS = 1000L
 
-    /** 导出结果：成功数、总数、是否因系统 SAF 限制降级到所选文件夹根目录 */
-    data class ExportResult(val ok: Int, val total: Int, val fallbackToRoot: Boolean = false)
+    /** 导出结果：成功数、总数、是否降级到根目录、因系统 SAF 限制未能写入的页码 */
+    data class ExportResult(
+        val ok: Int,
+        val total: Int,
+        val fallbackToRoot: Boolean = false,
+        val failedPages: List<Int> = emptyList(),
+    )
 
     /** 导出水印选项（对齐 web WatermarkOptions） */
     data class WmOptions(
@@ -134,9 +140,11 @@ object AlbumExporter {
 
     private fun listChildren(context: Context, parentDocUri: Uri): List<Child> {
         val out = mutableListOf<Child>()
-        val kidsUri = DocumentsContract.buildChildDocumentsUriUsingTree(
-            parentDocUri, DocumentsContract.getDocumentId(parentDocUri),
-        )
+        val parentId = runCatching { DocumentsContract.getDocumentId(parentDocUri) }.getOrNull() ?: return out
+        // 兼容 tree URI 与非 tree 文档 URI（后者用于绕过部分 ROM 的 enforceTree 校验）
+        val kidsUri = if (runCatching { DocumentsContract.getTreeDocumentId(parentDocUri) }.isSuccess)
+            DocumentsContract.buildChildDocumentsUriUsingTree(parentDocUri, parentId)
+        else DocumentsContract.buildChildDocumentsUri(parentDocUri.authority, parentId)
         context.contentResolver.query(
             kidsUri,
             arrayOf(
@@ -175,12 +183,21 @@ object AlbumExporter {
     private fun isDescendantError(e: Throwable): Boolean =
         e is SecurityException && (e.message?.contains("is not a descendant of", ignoreCase = true) == true)
 
+    /** 由 tree URI 推导非 tree 文档 URI，绕过部分 ROM 的 enforceTree 树归属校验 */
+    private fun plainDocUri(treeUri: Uri, docId: String): Uri =
+        DocumentsContract.buildDocumentUri(treeUri.authority, docId)
+
+    /** 子文档 URI：parent 为 tree URI 时用 tree 形式，否则用非 tree 文档 URI */
+    private fun childUri(parent: Uri, treeUri: Uri, docId: String): Uri =
+        if (runCatching { DocumentsContract.getTreeDocumentId(parent) }.isSuccess)
+            docUri(parent, docId)
+        else plainDocUri(treeUri, docId)
+
     /** 删除文档：tree URI 归属校验失败时用非 tree 文档 URI 重试 */
     private fun deleteDocSafe(context: Context, treeUri: Uri, docId: String): Boolean {
         val cr = context.contentResolver
         if (runCatching { DocumentsContract.deleteDocument(cr, docUri(treeUri, docId)) }.isSuccess) return true
-        val plain = DocumentsContract.buildDocumentUri(treeUri.authority, docId)
-        return runCatching { DocumentsContract.deleteDocument(cr, plain) }.isSuccess
+        return runCatching { DocumentsContract.deleteDocument(cr, plainDocUri(treeUri, docId)) }.isSuccess
     }
 
     /** 打开输出流：先按 tree URI；若系统树归属校验误判，改用非 tree 文档 URI 绕过 enforceTree */
@@ -192,48 +209,66 @@ object AlbumExporter {
         } catch (e: SecurityException) {
             if (!isDescendantError(e)) throw e
             val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: throw e
-            val plain = DocumentsContract.buildDocumentUri(uri.authority, docId)
-            cr.openOutputStream(plain)?.use { it.write(bytes) }
+            cr.openOutputStream(plainDocUri(uri, docId))?.use { it.write(bytes) }
                 ?: throw IllegalStateException("无法打开输出流（兼容路径）")
         }
     }
 
-    /** 在子文件夹内覆盖写入：同名先删再建，避免系统追加 " (1)" 后缀；
-     *  若系统 SAF 树归属校验误判，自动降级写到授权根目录（文件名已含「项目名 NNN」，不会混淆）。
-     *  返回 (新文件 uri, 是否降级到根目录)。 */
+    /** 创建文档：树归属校验误判时改用非 tree parent URI 绕过 enforceTree */
+    private fun createDocumentSafe(cr: ContentResolver, treeUri: Uri, parent: Uri, mime: String, name: String): Uri {
+        try {
+            return DocumentsContract.createDocument(cr, parent, mime, name)
+                ?: throw IllegalStateException("无法写入文件「$name」")
+        } catch (e: SecurityException) {
+            if (!isDescendantError(e)) throw e
+            val parentId = DocumentsContract.getDocumentId(parent)
+            return DocumentsContract.createDocument(cr, plainDocUri(treeUri, parentId), mime, name)
+                ?: throw IllegalStateException("无法写入文件「$name」（兼容路径）")
+        }
+    }
+
+    /** 在子文件夹内覆盖写入：优先直接覆盖同名文件，避免部分 ROM 删除后立即重建触发树归属误判；
+     *  若系统 SAF 树归属校验误判，依次降级到授权根目录、非 tree 文档 URI 绕过 enforceTree。
+     *  返回 (目标文件 uri, 是否降级到根目录)。 */
     private fun writeDocument(
         context: Context, treeUri: Uri, dirUri: Uri, rootUri: Uri,
         fileName: String, bytes: ByteArray, mime: String,
     ): Pair<Uri, Boolean> {
         val cr = context.contentResolver
-        fun deleteExisting(parent: Uri) {
-            val existing = runCatching { listChildren(context, parent) }.getOrDefault(emptyList())
-                .firstOrNull { it.name == fileName } ?: return
-            deleteDocSafe(context, treeUri, existing.docId)
-        }
-        fun createIn(parent: Uri): Uri =
-            DocumentsContract.createDocument(cr, parent, mime, fileName)
-                ?: throw IllegalStateException("无法写入文件「$fileName」")
-        fun writeAt(parent: Uri): Uri {
-            deleteExisting(parent)
-            val created = createIn(parent)
+        val candidates = mutableListOf<Pair<Uri, Boolean>>()
+        if (dirUri != rootUri) candidates += dirUri to false
+        candidates += rootUri to true
+        candidates += plainDocUri(treeUri, DocumentsContract.getDocumentId(rootUri)) to true
+        var lastErr: Exception? = null
+        for ((parent, fellBack) in candidates) {
             try {
-                writeBytesSafe(context, created, bytes)
+                val existing = runCatching { listChildren(context, parent) }.getOrDefault(emptyList())
+                    .firstOrNull { it.name == fileName }
+                var createdNew = false
+                val target = if (existing != null) {
+                    val direct = childUri(parent, treeUri, existing.docId)
+                    if (runCatching { writeBytesSafe(context, direct, bytes) }.isSuccess) return direct to fellBack
+                    // 覆盖写入被拒时删除后重建，避免系统追加 " (1)" 后缀
+                    deleteDocSafe(context, treeUri, existing.docId)
+                    createdNew = true
+                    createDocumentSafe(cr, treeUri, parent, mime, fileName)
+                } else {
+                    createdNew = true
+                    createDocumentSafe(cr, treeUri, parent, mime, fileName)
+                }
+                try {
+                    writeBytesSafe(context, target, bytes)
+                } catch (e: Exception) {
+                    if (createdNew) runCatching { deleteDocSafe(context, treeUri, DocumentsContract.getDocumentId(target)) }
+                    throw e
+                }
+                return target to fellBack
             } catch (e: Exception) {
-                runCatching { DocumentsContract.deleteDocument(cr, created) }
-                throw e
-            }
-            return created
-        }
-        if (dirUri != rootUri) {
-            try {
-                return writeAt(dirUri) to false
-            } catch (e: Exception) {
+                lastErr = e
                 if (!isDescendantError(e)) throw e
-                // 系统限制子目录树归属校验时，降级到授权根目录（parent == child，enforceTree 直接放行）
             }
         }
-        return writeAt(rootUri) to true
+        throw lastErr ?: IllegalStateException("无法写入文件「$fileName」")
     }
 
     /** 按页码递增设置导出文件时间：SAF 标准列 COLUMN_LAST_MODIFIED 更新「更新时间」；
@@ -293,26 +328,38 @@ object AlbumExporter {
         val lastNo = entries.last().first
         // 基准时间往前推：使最后一页约等于导出时刻，全部文件的创建/更新时间均为过去时间且严格按页码递增
         val baseTime = System.currentTimeMillis() - (lastNo - firstNo + 1) * TIME_STEP_MS
-        var done = 0
+        var ok = 0
+        var processed = 0
         var fallback = dirUri == root
+        val failed = mutableListOf<Int>()
         for ((no, page) in entries) {
             val raw = ImageRepo.readBytes(page.image) ?: throw IllegalStateException("第 $no 页图片文件缺失")
             val defaultName = "$projectName ${String.format("%03d", no)}"
             val wmText = o.name.trim().ifEmpty { defaultName }
-            // inMutable 直接得到可写 Bitmap，避免不可变解码后再 copy 出第二份 ARGB_8888 内存
-            val bmp = BitmapFactory.decodeByteArray(
-                raw, 0, raw.size,
-                BitmapFactory.Options().apply { inMutable = true },
-            ) ?: throw IllegalStateException("第 $no 页图片解码失败")
             val out = watermarkPng(raw, wmText, o)
             // 文件名始终按页码递增，自定义水印名只影响水印文字，避免多页互相覆盖
-            val (created, fellBack) = writeDocument(context, treeUri, dirUri, root, "$defaultName.png", out, "image/png")
-            fallback = fallback || fellBack
-            setPageTimes(context, treeUri, created, baseTime + (no - firstNo) * TIME_STEP_MS)
-            done++
-            onProgress(done, entries.size)
+            // 系统树归属校验偶发抖动时最多重试当前页 3 次，避免个别页中断整批导出
+            var written = false
+            var lastErr: Exception? = null
+            for (attempt in 0..2) {
+                try {
+                    val (created, fellBack) = writeDocument(context, treeUri, dirUri, root, "$defaultName.png", out, "image/png")
+                    fallback = fallback || fellBack
+                    setPageTimes(context, treeUri, created, baseTime + (no - firstNo) * TIME_STEP_MS)
+                    written = true
+                    break
+                } catch (e: Exception) {
+                    lastErr = e
+                    if (!isDescendantError(e)) throw e
+                }
+            }
+            if (written) ok++
+            else if (ok == 0) throw (lastErr ?: IllegalStateException("第 $no 页导出失败"))
+            else failed += no
+            processed++
+            onProgress(processed, entries.size)
         }
-        ExportResult(done, entries.size, fallback)
+        ExportResult(ok, entries.size, fallback, failed)
     }
 
     /** 一键删除当前项目在所选导出目录下的已导出图片：

@@ -124,7 +124,7 @@ input[type=range]{accent-color:var(--accent);width:100%}
   <section id="tab-banned" style="display:none"></section>
   <section id="tab-models" style="display:none"></section>
   <section id="tab-settings" style="display:none"></section>
-  <footer>漫画故事 · 电脑访问 v0.1.221 · 所有项目与图片保存在手机</footer>
+  <footer>漫画故事 · 电脑访问 v0.1.223 · 所有项目与图片保存在手机</footer>
 </main>
 <div id="status" class="hidden">执行记录加载中…</div>
 <div id="viewer" onclick="closeViewer()"><div id="viewerBody"></div></div>
@@ -145,9 +145,10 @@ const state={store:null,version:-1,imageSizes:{},activeTab:'novel',target:null,f
   styleUploads:[],styleParsed:null,styleExpanded:{},styleBusy:{},styleError:{},selectedPages:[],uploadPool:[],providerExpanded:{},
   exportOpts:null,prompts:null,clipboard:'',updateInfo:null,copiedName:'',batchLog:{gen:null,enhance:null}};
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-/** 与 APK bannedAnnotated 一致：~~词~~ 渲染为删除线并保留原词，其余原样转义 */
-const bannedHtml=s=>{const t=String(s??'');let pos=0,out='';for(const m of t.matchAll(/~~[^~]+~~/g)){
-  out+=esc(t.slice(pos,m.index))+'<s>'+esc(m[0].slice(2,-2))+'</s>';pos=m.index+m[0].length}
+/** 与 APK bannedAnnotated 一致：~词~ / ~~词~~ 渲染为删除线并保留原词，其余原样转义 */
+const bannedHtml=s=>{const t=String(s??'');let pos=0,out='';for(const m of t.matchAll(/~+[^~]+~+/g)){
+  const lead=m[0].match(/^~+/)[0].length,tail=m[0].match(/~+$/)[0].length;
+  out+=esc(t.slice(pos,m.index))+'<s>'+esc(m[0].slice(lead,m[0].length-tail))+'</s>';pos=m.index+m[0].length}
   return out+esc(t.slice(pos));};
 /** 与 APK ImageRepo.originalOf 一致：文件名含 _hd. 时为增强版，推导增强前原图引用 */
 const originalOf=ref=>{const r=String(ref||''),i=r.lastIndexOf('_hd.');return i>=0?r.slice(0,i)+r.slice(i+3):null};
@@ -984,7 +985,7 @@ function renderSettings(){
     <button onclick="cleanOrphans()">清理未引用图片</button>
     <button onclick="showPromptLibrary()">提示词库</button></div></div>
   <div class="card"><div class="sec">应用更新</div>
-    <div class="muted">当前版本 v0.1.221（221）</div>
+    <div class="muted">当前版本 v0.1.223（223）</div>
     <button style="margin-top:8px" onclick="checkUpdate()">检查新版本</button>
     <div class="muted" style="margin-top:8px">启动时会自动检查；更新会保留本地项目、图片与密钥，首次覆盖安装需允许「安装未知应用」权限。新版本需在手机 App 内下载安装。</div>
     ${state.updateInfo?`<div class="muted" style="margin-top:8px">${esc(state.updateInfo)}</div>`:''}</div>`;

@@ -989,7 +989,9 @@ object LanWebServer {
                         ctx!!, android.net.Uri.parse(tree), proj.name, proj.data?.pages.orEmpty(), o,
                     ) { d, t -> taskProgress("导出 $d/$t") }
                     val where = if (res.fallbackToRoot) "所选文件夹根目录（系统限制未建子文件夹）" else "「${proj.name}」子文件夹"
-                    taskProgress("成功 ${res.ok}/${res.total}（水印 PNG，$where）")
+                    val tail = if (res.failedPages.isEmpty()) ""
+                    else "；未写入：${res.failedPages.joinToString("、") { "第 $it 页" }}（系统文件夹限制，重新授权后可调整导出范围仅重导失败页）"
+                    taskProgress("成功 ${res.ok}/${res.total}（水印 PNG，$where）$tail")
                 }.let { "{\"ok\":true,\"started\":true}" }
             }
             "deleteExportedImages" -> {

@@ -458,7 +458,7 @@ object Prompts {
         panelCount: Int = 0,
     ): String {
         val strikeRule = if (hasMark)
-            "\n【违禁词·白色粗删除线】仅对【本页需画删除线的词】每个词保留原字并画一条笔直的白色水平粗实线（粗细约等于汉字笔画），从首字中部横穿到末字中部，只贯穿该词、不延伸、原字仍清晰可读；白线压在浅色底上加一圈极细深色轮廓保证可辨。禁止波浪线、波纹、锯齿、星号、斜杠、双线、虚线等任何标记符号，未列入的词不得有任何删除线或杂线。"
+            "\n【违禁词·白色粗删除线】仅对【本页需画删除线的词】每个词保留原字并画一条笔直的白色水平粗实线（粗细约等于汉字笔画），从首字中部横穿到末字中部，只贯穿该词、不延伸、原字仍清晰可读；白线压在浅色底上加一圈极细深色轮廓保证可辨。气泡与字幕框内只保留原字与这一条直线，不画任何附加符号、标点或辅助线，未列入的词不得有任何删除线或杂线。"
         else ""
         val single = panelCount == 1 || (panelCount <= 0 && !Regex("第\\s*[2-9一二三四]\\s*格").containsMatchIn(desc))
         val layoutRule = if (single) SINGLE_PANEL_RULE
@@ -723,9 +723,10 @@ object Prompts {
                 else -> listOf("旁白：$t")
             }
         }
-        // 违禁词 ~~ 标记只用于数据层标示，绝不进入生图提示词；改为独立清单表达需画删除线的词
+        // 违禁词波浪号标记只用于数据层标示，绝不进入生图提示词；改为独立清单表达需画删除线的词
+        // 兼容解析模型偶发只写单侧单波浪号（~词~）的情况，避免波浪号被照抄进气泡
         val markedWords = (desc + "\n" + authoritative.joinToString("\n"))
-            .let { Regex("~~([^~]+)~~").findAll(it).map { m -> m.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList() }
+            .let { Regex("~{1,}([^~]+)~{1,}").findAll(it).map { m -> m.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList() }
             .distinct()
         val finalDesc = stripBannedMarks(desc) +
             "\n【本页原文文字·唯一权威】\n" +
@@ -933,7 +934,9 @@ object Prompts {
             "【画风景别规则·设定板分区执行·最高优先级】画风要求中声明了五官画法按画面景别切换，本设定板内两种景别并存、按分区各自执行画风对应景别声明的那套画法：①全身三视图（正面/九十度侧面/背面）属于全身构图，按画风描述中「全身/中远景」对应的那套画法画；②「表情」与「头部角度」两组五格属于头肩面部特写，按画风描述中「近景特写」对应的那套画法画。各分区严格采用画风对应景别的画法，不要混用。"
         else ""
 
-    private fun stripBannedMarks(s: String) = s.replace("~~", "")
+    /** 剥除成对波浪号违禁词标记（~词~ / ~~词~~ / ~~~词~~~），保留原词；单个孤立 ~ 不误删 */
+    private fun stripBannedMarks(s: String): String =
+        Regex("~{1,}([^~]+)~{1,}").replace(s, "$1")
 
     /** 场景/道具资产专用精简前置：只声明参考图内容分工，
      *  避免把头身比/五官/火柴肢等人物论述塞进纯空镜场景提示词稀释画法 */

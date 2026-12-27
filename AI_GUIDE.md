@@ -1063,3 +1063,27 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **二次复核**：提取 APK 全部 90+ 项操作/文案关键词与 Web 逐一比对，缺失为 0；49 项前端 action 与服务端 83 项 action 契约核对无缺失；JS 语法检查通过；仅保留 Web 必要的安全与平台差异（apiKey 不回显、电脑端选文件夹与下载 PNG 到电脑）
 - **校验**：Gradle 8.9 离线签名构建 `versionCode=221 / versionName=0.1.221`，v2 签名通过
 - **边界**：浏览器仍无法直接调用 Android SAF 授权目录，首次导出需在手机 App 分镜页点「选择文件夹」授权；Web 端服务商密钥不回显，仅显示「已配置（密钥已脱敏）」，修改密钥留空即保留原值
+
+### 一百一十五、违禁词删除线标记兼容修复（v0.1.222）
+
+- **用户反馈**：实机导出图「一窗微雨 030.png」中，违禁词「钱」显示为 `~钱~` 波浪号而非白色粗删除线
+- **根因**：解析模型偶发只写单侧单波浪号（`~词~`），而 `stripBannedMarks` 只剥除 `~~`、`markedWords` 只识别 `~~([^~]+)~~`，导致：① 展示端不渲染删除线；② 波浪号直接进入生图提示词被模型照抄进气泡；③ 没有生成【本页需画删除线的词】清单，未触发白色粗删除线规则；④ 提示词中列举「禁止波浪线」等反例反而给模型引入了波浪线概念
+- **修复**：
+  1. `ai/Prompts.kt`：`stripBannedMarks` 改为剥除成对 1~N 个波浪号标记（`~{1,}([^~]+)~{1,}` → `$1`），保留原词且不误删孤立 `~`；`autoPagePrompt` 的 `markedWords` 用同一正则提取，保证 `~词~` 同样触发【本页需画删除线的词】与白色粗删除线规则
+  2. `ai/Prompts.kt`：`strikeRule` 去掉「禁止波浪线、波纹、锯齿…」反例列举，改为正向约束「气泡与字幕框内只保留原字与这一条直线，不画任何附加符号、标点或辅助线」
+  3. `ai/Parser.kt`：`normLine` 原文行比对同步剥除成对波浪号，避免解析输出 `~词~` 时误判原文缺失行
+  4. `ui/MainScreen.kt` `bannedAnnotated` 与 `assets/web/index.html` `bannedHtml` 同步放宽为 `~+[^~]+~+`，动态剥除左右波浪号后加删除线，APK 与 Web 展示一致
+- **生效方式**：已解析项目无需重新解析，对出现 `~词~` 的页执行「重生成单页」即可按新提示词画出白色粗删除线
+- **校验**：HTML 内联 JS `node --check` 通过；APK 与 Web 标记正则、提示词剥除口径逐项核对一致；Gradle 8.9 离线签名构建 `versionCode=222 / versionName=0.1.222`，v2 签名通过
+
+### 一百一十六、SAF 导出兼容加固与失败页容错（v0.1.223）
+
+- **用户反馈**：手机浏览器实测导出到文件夹时，进度停在「导出 98/100」，最近失败「系统文件夹授权校验失败，请重新点『选择文件夹』授权目标目录后重试」
+- **根因**：前 98 页已成功写出，说明授权本身有效，属部分厂商 ROM 在 SAF 子目录/中文文件名、删除后立即重建同名文件时偶发 `SecurityException: ... is not a descendant of ...`；原实现仅对 `openOutputStream` 做了非 tree URI 兜底，`createDocument` 未兜底，且单页异常会中断整批导出
+- **修复**（`export/AlbumExporter.kt`）：
+  1. 新增 `plainDocUri` / `createDocumentSafe` / `childUri`，`createDocument` 遇树归属校验失败时改用非 tree 文档 URI 绕过 `enforceTree`；`listChildren` 兼容非 tree parent
+  2. `writeDocument` 候选链扩充为「项目子目录 → 授权根目录 → 非 tree 授权根目录」，并改为**优先直接覆盖同名文件**（不先删后建），仅在覆盖被拒时才删除重建，避免 ROM 删除/创建竞态
+  3. `exportToFolder` 对每页树归属校验抖动最多重试 3 次；第一页即失败仍按原异常提示重新授权，后续个别页失败则收集 `failedPages` 继续导出剩余页，不让整批前功尽弃
+  4. 移除循环内重复的 `BitmapFactory.decodeByteArray`（`watermarkPng` 内部已解码），降低导出内存峰值
+  5. `ExportResult` 新增 `failedPages`，`ui/MainScreen.kt` 与 `web/LanWebServer.kt` 导出结果文案同步显示未写入页码及「重新授权后可调整导出范围仅重导失败页」建议
+- **校验**：HTML 内联 JS `node --check` 通过；APK 与 Web 导出结果口径一致；Gradle 8.9 离线签名构建 `versionCode=223 / versionName=0.1.223`，v2 签名通过
