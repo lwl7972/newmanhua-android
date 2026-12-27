@@ -950,3 +950,15 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
   4. **apiKey 结构化脱敏**：`stateJson()` 由正则替换改为 `Store.data.copy(providers = ...map { it.copy(apiKey = "") })`，拷贝后脱敏，绝不原地改动内存中的真实密钥
 - **校验**：Gradle 8.9 离线签名构建 `versionCode=214 / versionName=0.1.214`，v2 签名通过；HTML 内联 JS `node --check` 通过
 - **边界**：执行记录只展示最近 20 条；无局域网 IP 时手机本机地址仍可用于本机浏览器，但电脑无法访问
+
+### 一百零八、修复电脑访问 HTTP 响应头缺空行导致全部无法访问（v0.1.215）
+
+- **用户实测反馈**：开启电脑访问后，手机浏览器与电脑浏览器都提示「网络出错了」
+- **根因**：`web/LanWebServer.kt` 的 `send()` 与 `sendFile()` 在拼完响应头各行后**未写分隔空行 `\r\n`**，浏览器把正文当成响应头继续解析，导致连接被判定为无效响应；该缺陷自 v0.1.211 引入，此前版本只做静态契约校验，未做真实 HTTP 访问验证
+- **对照实测**：本地 socket 复刻同等响应，缺空行时 `curl` 报 `(18) transfer closed with 15 bytes remaining to read`，补 `\r\n` 后 HTTP 200 正常返回正文
+- **修复**：
+  1. `send()` 与 `sendFile()` 响应头末尾补 `\r\n`（含 200 / 204 / 304 / 404 / JSON / 图片全路径）
+  2. `start()` 改为先启动 accept 监听循环、再启前台服务；前台服务启动异常包 `runCatching` 并记录 `lastError`，不再阻断本机/局域网 HTTP；`handle()` 与监听异常同步记入 `lastError`，并计 `requests`
+  3. 新增 `selfCheck()` 对本机 `127.0.0.1:<port>/api/status` 做真实请求自检；「电脑访问」弹窗显示自检结果与异常信息，并提供「重新自检」按钮
+- **校验**：本地协议对照实测通过；Gradle 8.9 离线签名构建 `versionCode=215 / versionName=0.1.215`，v2 签名通过
+- **边界**：自检通过代表本机监听与 HTTP 格式正常；电脑访问仍需手机与电脑处于同一可达局域网（无 AP 隔离/VPN 拦截）

@@ -63,6 +63,7 @@ import com.newmanhua.app.update.Updater
 import com.newmanhua.app.web.LanWebServer
 import com.newmanhua.app.worker.GenerationService
 import com.newmanhua.app.worker.TaskMonitor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -154,6 +155,10 @@ fun MainScreen(openTasksSignal: Int = 0) {
     var updatePct by remember { mutableIntStateOf(0) }
     var showWeb by remember { mutableStateOf(false) }
     var webRunning by remember { mutableStateOf(LanWebServer.running) }
+    var webSelfCheck by remember { mutableStateOf("") }
+    LaunchedEffect(webRunning, showWeb) {
+        webSelfCheck = if (webRunning) withContext(Dispatchers.IO) { LanWebServer.selfCheck() } else ""
+    }
     // 通知栏「停止服务」或进程状态变化时，顶栏按钮同步刷新；仅在状态真正变化时赋值，不触发多余重组
     LaunchedEffect(Unit) {
         while (true) {
@@ -405,6 +410,18 @@ fun MainScreen(openTasksSignal: Int = 0) {
                                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(phoneUrl)))
                                 }.onFailure { notify("无法打开浏览器：${it.message?.take(80)}") }
                             }) { Text("在手机浏览器打开", fontSize = 12.sp) }
+                            TextButton(onClick = {
+                                scope.launch(Dispatchers.IO) { webSelfCheck = LanWebServer.selfCheck() }
+                            }) { Text("重新自检", fontSize = 12.sp) }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            webSelfCheck,
+                            fontSize = 11.sp,
+                            color = if (webSelfCheck.startsWith("本机自检通过")) AppColors.accent else AppColors.danger,
+                        )
+                        if (LanWebServer.lastError.isNotBlank()) {
+                            Text("服务异常：${LanWebServer.lastError}", fontSize = 11.sp, color = AppColors.danger)
                         }
                     } else {
                         Text("服务未开启", fontSize = 12.sp, color = AppColors.sub)
@@ -422,6 +439,7 @@ fun MainScreen(openTasksSignal: Int = 0) {
                     } else {
                         val ok = LanWebServer.start(context)
                         webRunning = ok
+                        if (ok) webSelfCheck = "自检中…"
                         notify(if (ok) "电脑访问服务已开启，可复制地址到电脑浏览器" else "端口启动失败，请稍后重试")
                     }
                 }) { Text(if (webRunning) "停止服务" else "开启服务") }

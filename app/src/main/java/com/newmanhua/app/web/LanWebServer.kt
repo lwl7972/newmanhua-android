@@ -42,8 +42,10 @@ import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.net.HttpURLConnection
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URL
 import java.net.URLDecoder
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
@@ -67,6 +69,10 @@ object LanWebServer {
     @Volatile var running: Boolean = false
         private set
     @Volatile var port: Int = DEFAULT_PORT
+        private set
+    @Volatile var lastError: String = ""
+        private set
+    @Volatile var requests: Long = 0
         private set
     private var htmlCache: String = ""
 
@@ -129,25 +135,33 @@ object LanWebServer {
         if (sock == null) return false
         server = sock
         running = true
-        val intent = Intent(ctx, WebServerService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx!!.startForegroundService(intent)
-        else ctx!!.startService(intent)
+        lastError = ""
+        requests = 0
+        // 先启动监听循环，再启前台服务；前台服务启动失败（权限/保活限制）不影响本机与局域网 HTTP 访问
         pool.execute {
             while (running) {
                 try {
                     val client = sock.accept()
                     if (!slots.tryAcquire()) { client.close(); continue }
                     pool.execute {
-                        try { handle(client) } catch (_: Exception) {} finally {
+                        try { handle(client) } catch (e: Exception) {
+                            lastError = e.message?.take(160).orEmpty()
+                        } finally {
                             slots.release()
                             runCatching { client.close() }
                         }
                     }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
                     if (!running) break
+                    lastError = e.message?.take(160).orEmpty()
                 }
             }
         }
+        runCatching {
+            val intent = Intent(ctx, WebServerService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx!!.startForegroundService(intent)
+            else ctx!!.startService(intent)
+        }.onFailure { lastError = "前台服务启动失败：${it.message?.take(120)}" }
         // WiFi 切换导致局域网 IP 变化时刷新前台服务通知里的地址，避免旧地址失效
         pool.execute {
             var last = lanUrl()
@@ -167,6 +181,21 @@ object LanWebServer {
         return true
     }
 
+    /** 本机回环自检：确认监听循环与 HTTP 响应格式确实可用，便于界面直接反馈故障 */
+    fun selfCheck(): String {
+        if (!running) return "服务未开启"
+        return runCatching {
+            val conn = URL("http://127.0.0.1:$port/api/status").openConnection() as HttpURLConnection
+            conn.connectTimeout = 3000
+            conn.readTimeout = 3000
+            val code = conn.responseCode
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+            if (code == 200 && body.contains("\"ok\":true")) "本机自检通过（已处理 $requests 次请求）"
+            else "本机自检异常：HTTP $code"
+        }.getOrElse { "本机自检失败：${it.message?.take(100)}" }
+    }
+
     @Synchronized
     fun stop() {
         if (!running) return
@@ -178,6 +207,7 @@ object LanWebServer {
     }
 
     private fun handle(socket: Socket) {
+        requests++
         socket.soTimeout = 45_000
         val input = socket.getInputStream()
         val output = socket.getOutputStream()
@@ -296,6 +326,7 @@ object LanWebServer {
             .append("Cache-Control: no-cache\r\n")
             .append("ETag: $etag\r\n")
             .append("Connection: close\r\n")
+            .append("\r\n")
         output.write(head.toString().toByteArray(Charsets.ISO_8859_1))
         file.inputStream().use { inp ->
             val buf = ByteArray(64 * 1024)
@@ -319,6 +350,7 @@ object LanWebServer {
         if (etag != null) sb.append("ETag: $etag\r\n")
         sb.append("Connection: close\r\n")
         if (cors) sb.append("Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\n")
+        sb.append("\r\n")
         output.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
         output.write(body)
         output.flush()
