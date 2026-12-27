@@ -1109,7 +1109,7 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
   4. Web 端无独立画风解析提示词副本，APK 与电脑浏览器共用服务端 `Prompts.kt` 与 `style_analyze.txt`，一次修改三端生效
 - **校验**：HTML 内联 JS `node --check` 通过；共用规则注入点逐项核对；Gradle 8.9 离线签名构建 `versionCode=225 / versionName=0.1.225`，v2 签名通过
 
-### 一百一十九、局域网服务响应流污染修复与图片删除口径统一（v0.1.226）
+### 一百一十九、局域网服务响应流污染修复与图片删除口径统一
 
 - **用户反馈**：通读源码后提出两处隐患——删除画风时只删主图、漏删 `_hd` 增强原图；图片流式传输中途异常时错误分支会再写一个 JSON 响应
 - **根因**：
@@ -1120,4 +1120,5 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
   2. `handle()` 的 catch 仅在 `!output.started` 时回写 JSON 错误；响应已开始时只记录 `lastError` 并让连接关闭，浏览器按截断处理，不再污染字节流
   3. 删除口径统一为 `ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(ref)))`：`LanWebServer.deleteStyle` / `clearStyleRef`、`StylesTab`（上传覆盖参考图、清空参考图、删除画风）、`MainScreen`（资产图与参考图覆盖上传）共 7 处；上传失败回滚删除的 `stored` 是本次新落盘文件、不含 `_hd`，保持单删
 - **生效方式**：纯本地文件管理与响应写出修复，无需重新解析与重新出图；历史残留的 `_hd` 可在「设置 → 清理未引用图片」一次性回收
-- **校验**：7 处删除点逐项核对与 `withOriginals` 既有口径一致；响应分支确认「未开始写出才回 JSON」；构建与 v2 签名由推送触发的 GitHub Actions 出包，run 记录见仓库 Actions
+- **版本口径**：CI 的 `versionCode = 100 + GITHUB_RUN_NUMBER`、`versionName = 0.1.<同值>`，与本文档按迭代序号书写的名义版本（如 v0.1.225）并不等同；run 号被重置或回退时会重复生成同名 tag 并覆盖既有 Release 资产，导致已装同版本号的手机收不到更新提示，排障时以「设置 → 当前版本」显示的 BuildConfig 版本为准
+- **校验**：7 处删除点逐项核对与 `withOriginals` 既有口径一致；响应分支确认「未开始写出才回 JSON」；GitHub Actions 构建通过并出包 `versionCode=221 / versionName=0.1.221`，v2 签名通过
