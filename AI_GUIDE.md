@@ -902,3 +902,17 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **v0.1.209 复测**：方向已纠正，但同剧情实测女生裙摆/裤脚仍落在全身约 70% 处，黑线腿仅约 27%~30%，未达「与上半身均衡」目标
 - **修复（`ai/Prompts.kt`，四端同步）**：把「腰线大致在中点附近」改为可直接执行的硬界——从头顶量起，腰线/裙摆/裤脚必须落在全身高度 **55%~60% 以内（绝不超过 60%）**，黑细线腿占全身 **40%~45%（不可短于 35%）**；毛衣/上衣收在腰线附近、百褶裙画成短裙（裙长不超过约 0.5 头身），长发可垂至腰侧但不得让腰线视觉下移
 - **真实复测（默认 `gpt-image-2.5-flare-cdn` + 画风参考直传，复现第 41 页同剧情，2048×2730）**：女生保留棕色长卷发＋米白毛衣＋灰格百褶裙＋提水果袋设定，但毛衣明显收短至腰线、百褶裙变为短裙，腰线抬高，黑细线腿与上半身视觉均衡，不再「上身长、下身短短一截」；同框男生短上衣＋长裤＋黑圆球脚同一 Q 版体系；台词逐字保留
+
+### 一百零四、手机内嵌局域网 Web 服务与「电脑访问」按钮（v0.1.211）
+
+- **需求**：安装后后端运行在手机，手机与同 WiFi 电脑可访问；不自动弹出浏览器，由按钮触发；电脑端「选择相册」＝选择电脑文件夹；所有业务数据留在手机
+- **实现**：
+  - `web/LanWebServer.kt`：纯 Java `ServerSocket` 内嵌 HTTP 服务，监听 `0.0.0.0:8899`（被占用顺延最多 12 个端口），随机 24 位十六进制访问口令 `t` 校验（URL query 或 `X-Token`，常量时间比较），API 脱敏返回（清空 `apiKey`）
+    - `GET /` 返回 `assets/web/index.html`；`GET /api/state` 返回全库状态＋任务状态；`GET /api/tasks`；`GET /files/...` 读手机图片；`POST /api/upload` 二进制直传落 `ImageRepo`；`POST /api/action` 分发 selectProject / newProject / saveNovel / analyze / generatePage / generatePages / generateAsset / setAssetImage / setStyleRef / setSetting / queuePause / queueCancel
+    - 生成操作复用 `Parser` 与 `GenerationService` / `TaskMonitor`，手机端前台服务保活；所有写盘都指向手机 `Store`（`filesDir/store.json`）与 `ImageRepo`（`filesDir/images`）
+    - `WebServerService` 前台服务（dataSync）显示访问地址与「停止服务」，切后台/锁屏不断
+  - `assets/web/index.html`：深色主题控制台，含分镜（缩略图/单页重生成/批量生图/队列控制）、资产（设定图/参考图上传/重生成）、小说与设置（保存小说/解析/画风/画幅/水印）；「选择相册」在电脑端用 `<input webkitdirectory>` 选文件夹，列出图片后点选上传到手机并绑定资产，全程不写电脑业务数据
+  - `ui/MainScreen.kt`：TopAppBar 新增「电脑访问」按钮 → 弹窗开关服务、显示电脑地址与手机本机地址、复制电脑地址、点按钮才拉起手机浏览器（绝不自动弹出）
+  - `AndroidManifest.xml`：注册 `WebServerService`，补 `ACCESS_WIFI_STATE`
+- **校验**：APK 内含 `assets/web/index.html`、服务已注册、v2 签名通过；Web 控制台 JS 语法 `node --check` 通过；静态契约校验通过
+- **边界**：手机与电脑需同一局域网；服务仅由用户点按钮开启，停止后地址立即失效；链接含访问口令，请勿公开转发；电脑浏览器选文件夹仅读取本地图片上传手机，不在电脑生成或保存业务数据

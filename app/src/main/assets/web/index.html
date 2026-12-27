@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>漫画故事 · 电脑访问</title>
+<style>
+:root{--bg:#15161b;--bar:#1e2028;--card:#252832;--line:#343845;--text:#e8eaf0;--sub:#9aa0b0;--accent:#e0644a;--ok:#5bc98a;--err:#f07b7b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+header{position:sticky;top:0;z-index:10;background:var(--bar);border-bottom:1px solid var(--line);padding:10px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+header b{font-size:16px;color:var(--accent)}
+select,input,textarea,button{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+button{cursor:pointer;background:#333747}
+button:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button:disabled{opacity:.5;cursor:not-allowed}
+textarea{width:100%;min-height:110px;resize:vertical}
+main{max-width:1240px;margin:0 auto;padding:16px}
+.tabs{display:flex;gap:6px;margin-bottom:14px;flex-wrap:wrap}
+.tabs button.active{background:var(--accent);border-color:var(--accent);color:#fff}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:10px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.muted{color:var(--sub);font-size:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}
+.thumb{width:100%;aspect-ratio:3/4;object-fit:cover;background:#1a1c22;border-radius:6px;border:1px solid var(--line);display:block}
+.badge{display:inline-block;padding:1px 7px;border-radius:20px;font-size:11px;background:#383d4d;color:var(--sub)}
+.badge.done{background:#204232;color:var(--ok)}.badge.error{background:#4a2626;color:var(--err)}
+.badge.generating{background:#4a3d20;color:#f2c46b}
+#status{position:fixed;right:14px;bottom:14px;background:var(--bar);border:1px solid var(--line);border-radius:10px;padding:8px 12px;max-width:360px;font-size:12px;box-shadow:0 6px 20px #0006}
+#status b{color:var(--accent)}
+#toast{position:fixed;left:50%;top:16px;transform:translateX(-50%);background:#2d3340;border:1px solid var(--accent);border-radius:8px;padding:8px 16px;display:none;z-index:30}
+.folder-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px;max-height:320px;overflow:auto;margin-top:10px}
+.folder-item{background:#1b1d24;border:1px solid var(--line);border-radius:8px;padding:6px;cursor:pointer;text-align:center}
+.folder-item img{width:100%;height:96px;object-fit:cover;border-radius:4px}
+.folder-item .nm{font-size:11px;color:var(--sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:4px}
+.folder-item.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.success{color:var(--ok)}.fail{color:var(--err)}
+</style>
+</head>
+<body>
+<div id="toast"></div>
+<header>
+  <b>漫画故事</b>
+  <select id="proj" onchange="act('selectProject',{id:this.value})"></select>
+  <button onclick="newProject()">＋ 新建项目</button>
+  <span class="muted">所有项目与图片保存在手机，电脑端只作为操作界面</span>
+  <button onclick="load()">刷新</button>
+</header>
+<main>
+  <div class="tabs">
+    <button class="active" data-tab="pages" onclick="tab('pages')">分镜</button>
+    <button data-tab="assets" onclick="tab('assets')">资产 / 选择文件夹</button>
+    <button data-tab="novel" onclick="tab('novel')">小说与设置</button>
+  </div>
+  <section id="tab-pages"></section>
+  <section id="tab-assets" style="display:none"></section>
+  <section id="tab-novel" style="display:none"></section>
+</main>
+<div id="status">连接中…</div>
+<input id="folder" type="file" webkitdirectory directory multiple accept="image/*" hidden onchange="onFolder(this)">
+<input id="single" type="file" accept="image/*" hidden onchange="onSingle(this)">
+<script>
+const T = new URLSearchParams(location.search).get('t') || '';
+const state = {store:null, activeTab:'pages', target:null, folderFiles:[], selected:null, singleTarget:null};
+const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const api = (path, opt={}) => fetch(path + (path.includes('?')?'&':'?') + 't=' + encodeURIComponent(T), opt)
+  .then(async r => { const d = await r.json().catch(()=>({ok:false,error:'HTTP '+r.status})); if(!r.ok||d.ok===false) throw new Error(d.error||'请求失败'); return d; });
+function toast(msg){const el=document.getElementById('toast');el.textContent=msg;el.style.display='block';clearTimeout(el._t);el._t=setTimeout(()=>el.style.display='none',2600)}
+async function act(action, body={}){ try{const d=await api('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...body})}); toast('已提交'); setTimeout(load,700); return d;}catch(e){toast('失败：'+e.message);return null} }
+function tab(name){state.activeTab=name;document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active',b.dataset.tab===name));['pages','assets','novel'].forEach(t=>document.getElementById('tab-'+t).style.display=t===name?'':'none')}
+function curProj(){const s=state.store;return s?.projects?.find(p=>p.id===s.activeProjectId)||s?.projects?.[0]||null}
+function img(ref){return ref?('/files/'+ref.replace(/^\/files\//,'').split('?')[0].split('/').map(encodeURIComponent).join('/')+'?t='+encodeURIComponent(T)):''}
+function statusText(s){return ({idle:'未生成',generating:'生成中',done:'已完成',error:'失败'})[s]||s||'未生成'}
+
+async function load(){
+  try{
+    const d=await api('/api/state'); state.store=d.store;
+    const sel=document.getElementById('proj');
+    const pid=curProj()?.id||'';
+    sel.innerHTML=(state.store.projects||[]).map(p=>`<option value="${esc(p.id)}" ${p.id===pid?'selected':''}>${esc(p.name)}</option>`).join('');
+    const a=d.active||[], q=d.queued||0, r=d.running||0;
+    document.getElementById('status').innerHTML=`<b>执行状态</b> · 运行 ${r} / 排队 ${q}`+(a.length? '<br>'+a.map(x=>esc(x.name)+'：'+esc(x.progress||x.status)).join('<br>'):'<br>空闲');
+    renderPages(); renderAssets(); renderNovel();
+  }catch(e){document.getElementById('status').textContent='连接失败：'+e.message}
+}
+function renderPages(){
+  const p=curProj(), pages=p?.data?.pages||[];
+  const el=document.getElementById('tab-pages');
+  el.innerHTML=`<div class="card row"><b>分镜共 ${pages.length} 页</b>
+    <button class="primary" onclick="act('generatePages',{projectId:'${esc(p?.id||'')}',force:false})">批量生图（仅未完成）</button>
+    <button onclick="act('generatePages',{projectId:'${esc(p?.id||'')}',force:true})">强制全部重生成</button>
+    <button onclick="act('queuePause')">暂停 / 恢复队列</button>
+    <span class="muted">重生成会删除该页旧图后按手机当前画幅重画</span></div>
+    <div class="grid">${pages.map((pg,i)=>`<div class="card">
+      ${pg.image?`<img class="thumb" src="${img(pg.image)}">`:'<div class="thumb" style="display:grid;place-items:center;color:#6b7280">未生成</div>'}
+      <div class="row" style="margin-top:8px"><b>第 ${i+1} 页</b><span class="badge ${esc(pg.status)}">${statusText(pg.status)}</span>
+      <button style="margin-left:auto" onclick="act('generatePage',{projectId:'${esc(p?.id||'')}',pageId:'${esc(pg.id)}'})">重新生图</button></div>
+      <div class="muted">${esc((pg.description||pg.panels?.map(x=>x.imagePrompt).join(' ')||'').slice(0,120))}</div>
+    </div>`).join('')}</div>`;
+}
+function renderAssets(){
+  const p=curProj(), d=p?.data; const list=[...(d?.characters||[]).map(a=>['角色',a]),...(d?.scenes||[]).map(a=>['场景',a]),...(d?.props||[]).map(a=>['道具',a])];
+  const el=document.getElementById('tab-assets');
+  el.innerHTML=`<div class="card">
+    <b>选择相册（电脑端＝选择文件夹）</b>
+    <div class="muted">从电脑文件夹里选图片上传到手机，再指定为下方某个资产的设定图 / 参考图；生成的图片、项目数据全部保存在手机，不会写到电脑。</div>
+    <div class="row" style="margin-top:8px">
+      <select id="target" onchange="state.target=this.value"></select>
+      <button class="primary" onclick="pickFolder()">选择文件夹（相册）</button>
+      <button onclick="pickSingle()">选单张图片</button>
+    </div>
+    <div id="folderBox"></div>
+  </div>
+  <div class="grid">${list.map(([type,a])=>`<div class="card">
+    ${a.image?`<img class="thumb" src="${img(a.image)}">`:'<div class="thumb" style="display:grid;place-items:center;color:#6b7280">未生成</div>'}
+    <div class="row" style="margin-top:8px"><b>${esc(a.name)}</b><span class="badge">${type}</span><span class="badge ${esc(a.status)}">${statusText(a.status)}</span></div>
+    <div class="muted">${esc((a.anchor||a.prompt||'').slice(0,90))}</div>
+    <div class="row" style="margin-top:6px">
+      <button onclick="act('generateAsset',{projectId:'${esc(p?.id||'')}',assetId:'${esc(a.id)}'})">重生成</button>
+      <button onclick="pickFor('${esc(a.id)}','image')">传设定图</button>
+      <button onclick="pickFor('${esc(a.id)}','refImage')">传参考图</button>
+    </div>
+  </div>`).join('')}</div>`;
+  const sel=document.getElementById('target');
+  sel.innerHTML='<option value="">先选择目标资产…</option>'+list.map(([type,a])=>`<option value="${esc(a.id)}|${esc(a.name)}">${type} · ${esc(a.name)}</option>`).join('');
+  if(state.target) sel.value=state.target;
+  renderFolder();
+}
+function pickFolder(){state.target=document.getElementById('target')?.value||'';document.getElementById('folder').click()}
+function pickSingle(){state.target=document.getElementById('target')?.value||'';document.getElementById('single').click()}
+function pickFor(id,field){const a=curProj()?.data;const all=[...(a?.characters||[]),...(a?.scenes||[]),...(a?.props||[])].find(x=>x.id===id);state.singleTarget={id,field};document.getElementById('single').click()}
+function onFolder(input){
+  const files=Array.from(input.files||[]).filter(f=>f.type.startsWith('image/'));
+  state.folderFiles=files;state.selected=null;
+  if(!state.target) toast('请先在下拉框选择目标资产');
+  renderFolder();input.value='';
+}
+function renderFolder(){
+  const box=document.getElementById('folderBox');if(!box)return;
+  if(!state.folderFiles.length){box.innerHTML='';return}
+  const sel=state.selected;
+  box.innerHTML=`<div class="muted" style="margin-top:8px">已读取文件夹内 ${state.folderFiles.length} 张图片，点选后上传到手机：</div>
+    <div class="folder-list">${state.folderFiles.map((f,i)=>`<div class="folder-item ${sel===i?'sel':''}" onclick="state.selected=${i};renderFolder()">
+      <img src="${URL.createObjectURL(f)}"><div class="nm">${esc(f.name)}</div></div>`).join('')}</div>
+    <div class="row" style="margin-top:8px">
+      <button class="primary" onclick="uploadSelected()" ${sel==null?'disabled':''}>上传所选图片到手机</button>
+      <button onclick="uploadAll()">全部上传到手机</button>
+      <span class="muted">${esc((state.folderFiles[sel]||{}).name||'')}</span>
+    </div>`;
+}
+async function upload(file,field='refImage',assetId=null){
+  const r=await fetch('/api/upload?name='+encodeURIComponent(file.name)+'&t='+encodeURIComponent(T),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
+  const d=await r.json();if(!d.ok)throw new Error(d.error||'上传失败');
+  const [aid,an]=(state.target||'').split('|');
+  const target=assetId||aid;
+  if(target) await act('setAssetImage',{projectId:curProj()?.id,assetId:target,field,ref:d.ref});
+  return d.ref;
+}
+async function uploadSelected(){
+  const f=state.folderFiles[state.selected];if(!f)return;
+  try{const [aid]= (state.target||'').split('|');await upload(f,aid?'refImage':'refImage',aid||null);toast('已上传到手机'+(aid?'并设为参考图':''));load()}catch(e){toast('上传失败：'+e.message)}
+}
+async function uploadAll(){
+  const [aid]= (state.target||'').split('|');
+  try{for(const f of state.folderFiles) await upload(f,'refImage',aid||null);toast('已上传 '+state.folderFiles.length+' 张到手机');load()}catch(e){toast('上传失败：'+e.message)}
+}
+async function onSingle(input){
+  const f=input.files?.[0];input.value='';if(!f)return;
+  try{
+    if(state.singleTarget){await upload(f,state.singleTarget.field,state.singleTarget.id);toast('已设为设定图并保存到手机');state.singleTarget=null}
+    else{const [aid]=(state.target||'').split('|');await upload(f,'refImage',aid||null);toast('已上传到手机');}
+    load();
+  }catch(e){toast('上传失败：'+e.message)}
+}
+function renderNovel(){
+  const p=curProj(),s=state.store?.settings||{};
+  const styles=(state.store?.styles||[]).filter(x=>x.enabled!==false);
+  const el=document.getElementById('tab-novel');
+  el.innerHTML=`<div class="card"><b>小说文本</b>
+    <textarea id="novel">${esc(p?.novelText||'')}</textarea>
+    <div class="row" style="margin-top:8px">
+      <button class="primary" onclick="saveNovel()">保存到手机</button>
+      <button onclick="act('analyze',{projectId:'${esc(p?.id||'')}'})">解析小说</button>
+      <span class="muted">解析结果写入手机项目数据</span>
+    </div></div>
+    <div class="card"><b>画风与画幅</b>
+      <div class="row" style="margin-top:8px">
+        <label>当前画风 <select onchange="act('setSetting',{key:'styleId',value:this.value})">${styles.map(x=>`<option value="${esc(x.id)}" ${s.styleId===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select></label>
+        <label>整页画幅 <select onchange="act('setSetting',{key:'imageRatio',value:this.value})">${['3:4','2:3','1:1','4:3','9:16'].map(r=>`<option ${s.imageRatio===r?'selected':''}>${r}</option>`).join('')}</select></label>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label><input type="checkbox" ${s.wmNameEnabled?'checked':''} onchange="act('setSetting',{key:'wmNameEnabled',value:String(this.checked)})"> 项目名水印</label>
+        <label><input type="checkbox" ${s.wmDisclaimerEnabled?'checked':''} onchange="act('setSetting',{key:'wmDisclaimerEnabled',value:String(this.checked)})"> 声明水印</label>
+        <input value="${esc(s.wmName||'')}" placeholder="自定义项目名水印" onchange="act('setSetting',{key:'wmName',value:this.value})">
+        <input value="${esc(s.wmDisclaimer||'')}" placeholder="自定义声明水印" onchange="act('setSetting',{key:'wmDisclaimer',value:this.value})">
+      </div>
+    </div>`;
+}
+function saveNovel(){act('saveNovel',{projectId:curProj()?.id,text:document.getElementById('novel').value})}
+function newProject(){const name=prompt('新漫画故事名称：','未命名漫画故事');if(name)act('newProject',{name,novelText:''})}
+load();setInterval(load,4000);
+</script>
+</body>
+</html>

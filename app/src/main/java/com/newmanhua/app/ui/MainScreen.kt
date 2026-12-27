@@ -1,6 +1,8 @@
 package com.newmanhua.app.ui
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -58,6 +60,7 @@ import com.newmanhua.app.data.Store
 import com.newmanhua.app.export.AlbumExporter
 import com.newmanhua.app.model.*
 import com.newmanhua.app.update.Updater
+import com.newmanhua.app.web.LanWebServer
 import com.newmanhua.app.worker.GenerationService
 import com.newmanhua.app.worker.TaskMonitor
 import kotlinx.coroutines.async
@@ -149,6 +152,8 @@ fun MainScreen(openTasksSignal: Int = 0) {
     var update by remember { mutableStateOf<Updater.UpdateInfo?>(null) }
     var updating by remember { mutableStateOf(false) }
     var updatePct by remember { mutableIntStateOf(0) }
+    var showWeb by remember { mutableStateOf(false) }
+    var webRunning by remember { mutableStateOf(LanWebServer.running) }
 
     fun refresh() { tick++ }
     fun notify(msg: String) {
@@ -232,6 +237,11 @@ fun MainScreen(openTasksSignal: Int = 0) {
                     }
                 },
                 actions = {
+                    TextButton(
+                        onClick = { webRunning = LanWebServer.running; showWeb = true },
+                        colors = ButtonDefaults.textButtonColors(contentColor = if (webRunning) AppColors.accent else AppColors.sub),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) { Text(if (webRunning) "电脑访问·开" else "电脑访问", fontSize = 12.sp) }
                     TextButton(
                         onClick = { showLog = true },
                         colors = ButtonDefaults.textButtonColors(contentColor = AppColors.sub),
@@ -353,6 +363,61 @@ fun MainScreen(openTasksSignal: Int = 0) {
         )
     }
 
+    if (showWeb) {
+        val clipboard = LocalClipboardManager.current
+        AlertDialog(
+            onDismissRequest = { showWeb = false },
+            title = { Text("电脑访问") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        "在手机开启局域网服务后，同 WiFi 的电脑浏览器可访问本项目。所有项目、图片与生成数据都保存在手机，电脑端只作操作界面；电脑端「选择相册」即选择电脑文件夹导入图片。服务不会自动弹出浏览器，需点击下方按钮手动打开。",
+                        fontSize = 12.sp, color = AppColors.sub,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    if (webRunning) {
+                        val pcUrl = LanWebServer.lanUrl(context)
+                        val phoneUrl = LanWebServer.localUrl()
+                        Text("电脑访问地址", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(pcUrl, fontSize = 11.sp, color = AppColors.accent)
+                        Spacer(Modifier.height(6.dp))
+                        Text("手机本机地址", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(phoneUrl, fontSize = 11.sp, color = AppColors.sub)
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TextButton(onClick = {
+                                clipboard.setText(AnnotatedString(pcUrl))
+                                notify("电脑地址已复制，可在电脑浏览器粘贴打开")
+                            }) { Text("复制电脑地址", fontSize = 12.sp) }
+                            TextButton(onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(phoneUrl)))
+                                }.onFailure { notify("无法打开浏览器：${it.message?.take(80)}") }
+                            }) { Text("在手机浏览器打开", fontSize = 12.sp) }
+                        }
+                    } else {
+                        Text("服务未开启", fontSize = 12.sp, color = AppColors.sub)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (webRunning) {
+                        LanWebServer.stop()
+                        webRunning = false
+                        notify("电脑访问服务已停止")
+                    } else {
+                        val ok = LanWebServer.start(context)
+                        webRunning = ok
+                        notify(if (ok) "电脑访问服务已开启，可复制地址到电脑浏览器" else "端口启动失败，请稍后重试")
+                    }
+                }) { Text(if (webRunning) "停止服务" else "开启服务") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWeb = false }) { Text("关闭") }
+            },
+        )
+    }
     if (showLog) {
         ExecutionDialog(
             tracker = batchTracker,
