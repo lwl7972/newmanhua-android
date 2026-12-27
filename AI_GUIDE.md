@@ -989,3 +989,13 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
   4. `web/LanWebServer.kt` 新增 `renameProject`、`clearProjectData`、`generateAssets`、`setProjectRatio` action，并扩展 `setSetting` 支持水印位置/字号/不透明度/导出范围
 - **校验**：HTML 内联 JS `node --check` 通过；页面 action 与服务端契约逐项核对无缺失；Gradle 8.9 离线签名构建 `versionCode=217 / versionName=0.1.217`，v2 签名通过
 - **边界**：导出降级到根目录时不再创建「项目名」子文件夹，但文件名仍按「项目名 NNN.png」递增；若系统连根目录也不允许写入，需重新点「选择文件夹」授权目标目录
+
+### 一百一十一、无局域网 IP 时允许开启电脑访问服务（v0.1.218）
+
+- **用户反馈**：手机仅连 4G 移动数据、未连 WiFi 时点「开启服务」被提示「未检测到局域网 IP」，希望仍能开启服务
+- **改动**：
+  1. `ui/MainScreen.kt` 移除开启服务前的 `lanIp == null` 硬拦截；无 IP 时弹窗只显示「手机本机地址」与「在手机浏览器打开」，明确提示「电脑暂不可访问，仅本机可用，连接同一 WiFi 后电脑地址会自动出现；也可开启手机热点供电脑连接」，不显示无效的 `127.0.0.1` 电脑地址与复制按钮
+  2. `MainScreen.kt` 新增 `webLanIp` 状态，服务运行期间每秒在 IO 线程采样局域网 IP，仅在变化时更新；打开弹窗与开启服务时立即刷新一次，连上 WiFi 或热点后电脑地址自动出现
+  3. `web/LanWebServer.kt` 前台服务通知无 IP 时改为「仅本机可用，连接 WiFi 后电脑地址自动更新」，IP 检测刷新周期由 30 秒缩短为 10 秒
+- **校验**：Gradle 8.9 离线签名构建 `versionCode=218 / versionName=0.1.218`，v2 签名通过
+- **边界**：无局域网 IP 时本机自检仍可通过（走 `127.0.0.1`），但电脑无法访问；连接 WiFi 或开启手机热点后无需重启服务，地址会自动刷新

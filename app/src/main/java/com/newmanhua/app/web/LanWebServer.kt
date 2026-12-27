@@ -168,7 +168,7 @@ object LanWebServer {
         pool.execute {
             var last = lanUrl()
             while (running) {
-                try { Thread.sleep(30_000) } catch (_: InterruptedException) { break }
+                try { Thread.sleep(10_000) } catch (_: InterruptedException) { break }
                 if (!running) break
                 val cur = lanUrl()
                 if (cur != last) {
@@ -597,9 +597,12 @@ object LanWebServer {
             context, 1, Intent(context, WebServerService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val ip = lanIp(context)
+        val text = if (ip == null) "仅本机可用，连接 WiFi 后电脑地址自动更新"
+                   else "电脑浏览器打开 http://$ip:$port/"
         return Notification.Builder(context, CHANNEL_ID)
             .setContentTitle("漫画故事 · 电脑访问已开启")
-            .setContentText("电脑浏览器打开 ${lanUrl(context)}")
+            .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setContentIntent(open)
             .setOngoing(true)

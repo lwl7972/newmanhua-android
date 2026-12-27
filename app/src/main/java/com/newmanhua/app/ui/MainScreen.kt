@@ -157,14 +157,19 @@ fun MainScreen(openTasksSignal: Int = 0) {
     var updatePct by remember { mutableIntStateOf(0) }
     var showWeb by remember { mutableStateOf(false) }
     var webRunning by remember { mutableStateOf(LanWebServer.running) }
+    var webLanIp by remember { mutableStateOf<String?>(null) }
     var webSelfCheck by remember { mutableStateOf("") }
     LaunchedEffect(webRunning, showWeb) {
         webSelfCheck = if (webRunning) withContext(Dispatchers.IO) { LanWebServer.selfCheck() } else ""
     }
-    // 通知栏「停止服务」或进程状态变化时，顶栏按钮同步刷新；仅在状态真正变化时赋值，不触发多余重组
+    // 通知栏「停止服务」或进程状态变化时同步顶栏；服务运行期间定时采样局域网 IP，连上 WiFi 后自动出现电脑地址
     LaunchedEffect(Unit) {
         while (true) {
             if (webRunning != LanWebServer.running) webRunning = LanWebServer.running
+            if (webRunning) {
+                val ip = withContext(Dispatchers.IO) { LanWebServer.lanIp(context) }
+                if (webLanIp != ip) webLanIp = ip
+            }
             delay(1000)
         }
     }
@@ -252,7 +257,11 @@ fun MainScreen(openTasksSignal: Int = 0) {
                 },
                 actions = {
                     TextButton(
-                        onClick = { webRunning = LanWebServer.running; showWeb = true },
+                        onClick = {
+                            webRunning = LanWebServer.running
+                            webLanIp = if (webRunning) LanWebServer.lanIp(context) else null
+                            showWeb = true
+                        },
                         colors = ButtonDefaults.textButtonColors(contentColor = if (webRunning) AppColors.accent else AppColors.sub),
                         contentPadding = PaddingValues(horizontal = 8.dp),
                     ) { Text(if (webRunning) "电脑访问·开" else "电脑访问", fontSize = 12.sp) }
@@ -390,26 +399,32 @@ fun MainScreen(openTasksSignal: Int = 0) {
                     )
                     Spacer(Modifier.height(10.dp))
                     if (webRunning) {
-                        val pcUrl = LanWebServer.lanUrl(context)
+                        val pcUrl = webLanIp?.let { "http://$it:${LanWebServer.port}/" }
                         val phoneUrl = LanWebServer.localUrl()
-                        if (LanWebServer.lanIp(context) == null) {
-                            Text("未检测到局域网 IP，请连接同一 WiFi 后再访问", fontSize = 11.sp, color = AppColors.danger)
+                        if (pcUrl == null) {
+                            Text(
+                                "未检测到局域网 IP，电脑暂不可访问。当前仅本机可用，连接同一 WiFi 后电脑地址会自动出现；也可开启手机热点供电脑连接。",
+                                fontSize = 11.sp, color = AppColors.danger,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                        } else {
+                            Text("电脑访问地址", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text(pcUrl, fontSize = 11.sp, color = AppColors.accent)
                             Spacer(Modifier.height(6.dp))
                         }
-                        Text("电脑访问地址", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        Text(pcUrl, fontSize = 11.sp, color = AppColors.accent)
-                        Spacer(Modifier.height(6.dp))
                         Text("手机本机地址", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         Text(phoneUrl, fontSize = 11.sp, color = AppColors.sub)
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TextButton(
-                                onClick = {
-                                    clipboard.setText(AnnotatedString(pcUrl))
-                                    notify("电脑地址已复制，可在电脑浏览器粘贴打开")
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) { Text("复制电脑地址", fontSize = 12.sp, maxLines = 1) }
+                            if (pcUrl != null) {
+                                TextButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(pcUrl))
+                                        notify("电脑地址已复制，可在电脑浏览器粘贴打开")
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("复制电脑地址", fontSize = 12.sp, maxLines = 1) }
+                            }
                             TextButton(
                                 onClick = {
                                     runCatching {
@@ -445,16 +460,19 @@ fun MainScreen(openTasksSignal: Int = 0) {
                         LanWebServer.stop()
                         webRunning = false
                         notify("电脑访问服务已停止")
-                    } else if (LanWebServer.lanIp(context) == null) {
-                        notify("未检测到局域网 IP，请先连接同一 WiFi 后再开启")
                     } else {
                         val ok = LanWebServer.start(context)
                         webRunning = ok
+                        webLanIp = if (ok) LanWebServer.lanIp(context) else null
                         if (ok) {
                             webSelfCheck = "自检中…"
                             scope.launch(Dispatchers.IO) { webSelfCheck = LanWebServer.selfCheck() }
                         }
-                        notify(if (ok) "电脑访问服务已开启，可复制地址到电脑浏览器" else "端口启动失败，请稍后重试")
+                        notify(when {
+                            !ok -> "端口启动失败，请稍后重试"
+                            webLanIp == null -> "电脑访问服务已开启，当前仅本机可用；连接 WiFi 后电脑地址会自动出现"
+                            else -> "电脑访问服务已开启，可复制地址到电脑浏览器"
+                        })
                     }
                 }) { Text(if (webRunning) "停止服务" else "开启服务") }
             },
