@@ -1132,3 +1132,20 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
   2. 新增 `while git rev-parse -q --verify refs/tags/v0.1.$VER` 循环跳过已存在 tag，保证 `versionCode` 严格递增、绝不覆盖历史 Release
   3. 工作流级新增 `concurrency: {group: android-release, cancel-in-progress: false}`，连续推送排队执行，避免并发 run 抢到同一版本号
 - **校验**：`yaml.safe_load` 解析通过；本地按同一命令复算最高 tag 为 225、下一版本 226 且该 tag 未被占用；push 后 CI 出包 `versionCode=226 / versionName=0.1.226`，v2 签名通过
+
+### 一百二十一、生成队列改为事件唤醒，全库图片尺寸加缓存
+
+- **用户反馈**：「看下目前 apk 项目还有没有可优化的」，要求继续处理 P1 两项：队列空转轮询、`/api/state` 逐图 decode
+- **根因**：
+  1. `ai/GenQueue.kt` 的 `gate()` 用 `delay(150)` 轮询抢执行槽：100 页批量排队时每秒约 660 次协程唤醒 + 读 `Store.data.settings` 判断，纯空转，后台长时间批量还会推高电量与 GC
+  2. `web/LanWebServer.kt` 的 `imageSizesJson()` 在每次全量 `/api/state` 时对全库图片（画风参考图＋资产图＋分镜图）逐张 `BitmapFactory.decodeFile(inJustDecodeBounds)`，百页项目下是数百次文件打开；电脑端每次刷新状态、每次换 tab 重连都会重跑一遍
+  3. 并发上限调高（设置页 ±、网页 `setSetting taskConcurrent`）后，新增的空闲槽要等当前任务跑完才被用上，提速不即时
+- **修复**：
+  1. `GenQueue` 排队改为 FIFO 等待队列：`waiters = LinkedHashSet<CompletableDeferred<Unit>>`，`gate()` 在 `slotLock` 内原子完成「判状态＋入队/占槽」（消除丢唤醒）；`taskFinished()` 按 `concurrencyLimit() - activeSlots` 精确唤醒等量等待者，不惊群
+  2. `paused` / `cancelRequested` 改为带 setter 的属性：恢复与取消时摘下并唤醒全部等待者（取消即让排队任务立刻抛「已取消排队」退出），等待期间不再有任何定时唤醒
+  3. 唤醒一律在锁外 `complete()`，避免持锁期间执行到被唤醒协程的后续业务代码；协程被外部取消时 `finally` 自动出队，等待队列不残留失效条目
+  4. 新增 `GenQueue.onConcurrencyChanged()`，在设置页并发 ±（`MainScreen`）与网页 `setSetting taskConcurrent`（`LanWebServer`）写入后调用，补齐新增空闲槽
+  5. `LanWebServer` 新增 `imageSizeCache`（`ConcurrentHashMap<String, SizeEntry>`，stamp = `length * 1_000_003 + lastModified`）：命中只做一次 stat，图被覆盖/替换后戳变化自动重算；每次全量 state 末尾 `keys.retainAll(refs)` 剪掉已删图片的旧条目，缓存规模与存活图片数一致
+  6. 行为不变：并发上限（1..6，默认 2）、暂停后运行中任务跑完为止、取消排队只跳过未开始任务、`queued`/`running` 计数口径与电脑端 `countTasks()` 对齐均保持原语义
+- **生效方式**：队列与缓存均为运行时逻辑，无需重新解析与重新出图；升级后首次打开电脑端会重建一次尺寸缓存，之后命中缓存
+- **校验**：`GenQueue` 全部调用点（`Parser`、`MainScreen`、`LanWebServer`、`GenerationService` 共 20 余处）逐个核对读写兼容；`taskConcurrent` 三处写入点全部补 `onConcurrencyChanged()`；GitHub Actions 构建出包后解包核对 `classes2.dex` 含 `drainFreeSlotsLocked`/`SizeEntry` 标志串，v2 签名通过

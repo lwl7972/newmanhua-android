@@ -2023,6 +2023,7 @@ private fun StoryboardTab(
                                 concurrency = max(1, concurrency - 1)
                                 scope.launch {
                                     Store.update { it.settings.taskConcurrent = concurrency }
+                                    GenQueue.onConcurrencyChanged()
                                     onRefresh()
                                 }
                             }, modifier = Modifier.size(28.dp)) { Text("−", color = AppColors.text) }
@@ -2031,6 +2032,7 @@ private fun StoryboardTab(
                                 concurrency = min(6, concurrency + 1)
                                 scope.launch {
                                     Store.update { it.settings.taskConcurrent = concurrency }
+                                    GenQueue.onConcurrencyChanged()
                                     onRefresh()
                                 }
                             }, modifier = Modifier.size(28.dp)) { Text("＋", color = AppColors.text) }

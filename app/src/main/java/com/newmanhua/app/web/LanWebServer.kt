@@ -446,6 +446,27 @@ object LanWebServer {
             "\"store\":$safe,$sizes,$taskPart}"
     }
 
+    /** 图片宽高缓存条目：stamp = 文件长度 + 修改时间，图被覆盖后自动失效 */
+    private class SizeEntry(val stamp: Long, val w: Int, val h: Int)
+
+    /** 全库图片尺寸缓存：电脑端每次全量 state 都要用到，逐张 decode 边界在百页项目下是数百次文件读；
+     *  命中时只做一次 stat（length/lastModified），未变化的图不再重复解码头 */
+    private val imageSizeCache = java.util.concurrent.ConcurrentHashMap<String, SizeEntry>()
+
+    private fun sizeOfImage(ref: String): SizeEntry? {
+        val f = ImageRepo.abs(ref) ?: return null
+        val stamp = f.length() * 1_000_003L + f.lastModified()
+        imageSizeCache[ref]?.let { if (it.stamp == stamp) return it }
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching { BitmapFactory.decodeFile(f.absolutePath, o) }
+        val w = o.outWidth
+        val h = o.outHeight
+        if (w <= 0 || h <= 0) return null
+        val entry = SizeEntry(stamp, w, h)
+        imageSizeCache[ref] = entry
+        return entry
+    }
+
     /** 只解图片边界读取真实宽高，供电脑端复用与 APK 完全一致的画幅不一致判定（误差 > 1.5%），绝不裁切 */
     private fun imageSizesJson(): String {
         val d = Store.data
@@ -463,13 +484,10 @@ object LanWebServer {
             }
         }
         val pairs = refs.mapNotNull { ref ->
-            val f = ImageRepo.abs(ref) ?: return@mapNotNull null
-            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            runCatching { BitmapFactory.decodeFile(f.absolutePath, o) }
-            val w = o.outWidth
-            val h = o.outHeight
-            if (w <= 0 || h <= 0) null else "${Json.encodeToString(ref)}:[$w,$h]"
+            sizeOfImage(ref)?.let { "${Json.encodeToString(ref)}:[${it.w},${it.h}]" }
         }
+        // 清掉已删除/已换图的旧条目，缓存规模始终跟存活图片数一致
+        imageSizeCache.keys.retainAll(refs)
         return "\"imageSizes\":{${pairs.joinToString(",")}}"
     }
 
@@ -817,7 +835,11 @@ object LanWebServer {
                         "style" -> s.style = value
                         "imageSize" -> if (value in setOf("1K", "2K", "3K", "4K")) s.imageSize = value
                         "maxTokens" -> value.toIntOrNull()?.let { s.maxTokens = it.coerceIn(1024, 131072) }
-                        "taskConcurrent" -> value.toIntOrNull()?.let { s.taskConcurrent = it.coerceIn(1, 6) }
+                        "taskConcurrent" -> value.toIntOrNull()?.let {
+                            s.taskConcurrent = it.coerceIn(1, 6)
+                            // 调高并发后立刻把新增空闲槽让给排队中的任务，不用等下一个任务结束
+                            GenQueue.onConcurrencyChanged()
+                        }
                         "dialogueStyle" -> if (value in setOf("有花纹", "无花纹")) d.project(pid)?.dialogueStyle = value
                         "layoutStyle" -> if (value in setOf("适当斜切", "完全正切")) d.project(pid)?.layoutStyle = value
                     }
