@@ -116,13 +116,22 @@ object ImageRepo {
     }
 
     /** 生图传参专用参考图 data URI：长边缩至 1024、JPEG q85（PNG 保留透明通道），
-     *  大幅减小多参考图时的请求体，降低超时/413 概率；不影响输出分辨率 */
+     *  大幅减小多参考图时的请求体，降低超时/413 概率；不影响输出分辨率。
+     *  解码先解边界算 2 的幂 inSampleSize 再采样解码：4K 原图整图解码要 30~60MB 堆，
+     *  多参考图（画风 + 角色 + 场景 + 分镜）同时编码时极易 OOM/卡顿。 */
     fun dataUriForRef(ref: String?): String? {
         val f = abs(ref) ?: return null
         val keepPng = f.extension.equals("png", ignoreCase = true)
         val mime = if (keepPng) "image/png" else "image/jpeg"
         val bytes = try {
-            val bmp = android.graphics.BitmapFactory.decodeFile(f.absolutePath)
+            val probe = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            runCatching { android.graphics.BitmapFactory.decodeFile(f.absolutePath, probe) }
+            val longSide = maxOf(probe.outWidth, probe.outHeight)
+            if (longSide <= 0) return "data:$mime;base64,${Base64.getEncoder().encodeToString(f.readBytes())}"
+            var sample = 1
+            while (longSide / (sample * 2) >= 1024) sample *= 2
+            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = android.graphics.BitmapFactory.decodeFile(f.absolutePath, opts)
             if (bmp != null) {
                 val maxSide = maxOf(bmp.width, bmp.height)
                 val scale = if (maxSide <= 1024) 1f else 1024f / maxSide

@@ -1150,3 +1150,18 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **生效方式**：队列与缓存均为运行时逻辑，无需重新解析与重新出图；升级后首次打开电脑端会重建一次尺寸缓存，之后命中缓存
 - **校验**：`GenQueue` 全部调用点（`Parser`、`MainScreen`、`LanWebServer`、`GenerationService` 共 20 余处）逐个核对读写兼容；`taskConcurrent` 三处写入点全部补 `onConcurrencyChanged()`；GitHub Actions 构建出包 `versionCode=227 / versionName=0.1.227`（11.24MB），解包核对 `classes2.dex` 含 `drainFreeSlotsLocked`、`LanWebServer$SizeEntry`、`onConcurrencyChanged`、`TrackedOutput` 标志串，APK Signing Block v2 签名块在位
 - **顺带**：`.github/workflows/build-apk.yml` 的 `push` 触发器加 `paths-ignore: ['**.md', 'LICENSE']`，纯文档改动不再触发发布构建、不再白占版本号
+
+### 一百二十二、全库原子落盘、参考图采样解码、解析参数口径如实标注
+
+- **用户反馈**：确认按「不出事」优先做三项：`store.json` 原子写、`dataUriForRef` 采样解码、解析参数设置真正生效
+- **根因**：
+  1. `data/Store.kt` 的 `persistTextLocked` 虽已是「tmp + rename」，但写 tmp 后不 fsync 就直接改名：断电或进程被杀可能出现「文件名已就位、内容长度为 0」的 store.json；rename 失败的兜底分支直接覆盖正本，写到一半失败会把整库截成半截 JSON
+  2. `data/ImageRepo.kt` 的 `dataUriForRef` 先用 `decodeFile` **整图解码**再 `createScaledBitmap` 缩到长边 1024：2K/4K 参考图单张就要 20~60MB 堆，画风＋角色多视图＋场景＋分镜多参考图并发编码时极易 OOM / 触发 GC 卡顿
+  3. `parseChunkChars` / `parseConcurrency` 是 `Provider` 上的旧 Web 兼容字段，`Parser.kt` 里固定 2400 字 / 48 行软切、逐块串行；界面却给输入框，用户调了没有任何反应
+- **修复**：
+  1. `persistTextLocked` 改为：`FileOutputStream` 写 tmp → `flush()` + `fd.sync()` 落盘 → `Files.move(ATOMIC_MOVE + REPLACE_EXISTING)` 原子替换；只有原子替换与 `renameTo` 都失败才退回直接覆盖；`finally` 清理残留 tmp
+  2. `Store.init` 启动时先删上次写入中断留下的 `store.json.tmp`（此刻尚无写盘任务，删除安全）
+  3. `dataUriForRef` 改为两段式解码：`inJustDecodeBounds` 解边界 → 按 2 的幂算 `inSampleSize`（保证解码后长边 ≥1024）→ 采样解码 → 仍需时再精确缩到长边 1024；输出尺寸、格式（PNG 保透明 / JPEG q85）与旧实现完全一致，只省内存；解边界失败退回整图读取
+  4. 解析参数：核对后发现 2400/48 是刻意固定（既有注释写明「不用 provider 自定义值」，默认 provider 值 800 会让分块数×3、解析明显变慢），`parseConcurrency` 更无法生效——逐块请求依赖「known 角色/场景表跨块级联」，并行会打乱资产命名一致性。因此不改解析链路，改为在 APK「编辑服务商」与 Web 控制台如实标注：本机解析固定 2400 字 / 48 行、逐块串行，这两项是旧 Web 兼容字段，不影响解析结果
+- **生效方式**：前两项均为运行时行为，无需重新解析/出图；升级后首次写盘即走原子替换，无需迁移
+- **校验**：`node --check` 校验 web 内联 JS 通过；`Files.move`/`fsync` 失败分支均有兜底与 tmp 清理；GitHub Actions 构建出包后解包核对 `store.json.tmp`、`drainFreeSlotsLocked` 等标志串与 v2 签名

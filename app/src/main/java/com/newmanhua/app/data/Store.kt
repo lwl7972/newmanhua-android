@@ -46,6 +46,8 @@ object Store {
         file = File(context.filesDir, "store.json")
         ioScope.launch {
             val builtin = builtinDefaults()
+            // 清理上次写入中断残留的 store.json.tmp（此时还没有任何写盘任务，删除安全）
+            runCatching { File(context.filesDir, "store.json.tmp").takeIf { it.exists() }?.delete() }
             var corrupt = false
             var loaded: StoreData? = null
             if (file.exists()) {
@@ -332,12 +334,28 @@ object Store {
         persistJob = ioScope.launch { flush() }
     }
 
+    /** 全库原子落盘：先写 tmp 并 fsync 到存储，再 ATOMIC_MOVE 原子替换。
+     *  只写 tmp 不 fsync 时，断电/进程被杀可能留下「已改名但内容为空」的 store.json；
+     *  旧兜底分支直接覆盖正本，中途失败会把整库截断成半截 JSON，改为原子替换失败才兜底。 */
     private fun persistTextLocked(text: String) {
         val tmp = File(file.parentFile, "store.json.tmp")
-        tmp.writeText(text)
-        if (!tmp.renameTo(file)) {
-            file.writeBytes(tmp.readBytes())
-            tmp.delete()
+        try {
+            java.io.FileOutputStream(tmp).use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.flush()
+                // 部分设备/只读卷上 sync 可能抛 IOException，失败不阻断落盘（退回 rename 语义）
+                runCatching { out.fd.sync() }
+            }
+            val moved = runCatching {
+                java.nio.file.Files.move(
+                    tmp.toPath(), file.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                )
+            }.isSuccess
+            if (!moved && !tmp.renameTo(file)) file.writeBytes(tmp.readBytes())
+        } finally {
+            if (tmp.exists()) tmp.delete()
         }
     }
 

@@ -212,6 +212,8 @@ private fun ProviderEditDialog(draft: Provider, onSave: (Provider) -> Unit, onCl
                     OutlinedTextField(value = chunk, onValueChange = { chunk = it }, label = { Text("解析块字数") }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(value = conc, onValueChange = { conc = it }, label = { Text("解析并发") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
+                Text("这两项是旧 Web 兼容字段：本机解析固定 2400 字 / 48 行软切、逐块串行（角色与场景表要跨块级联，并行会打乱资产命名一致性），改它们不影响 APK 的解析结果",
+                    fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(value = maxTokens, onValueChange = { maxTokens = it }, label = { Text("maxTokens（可选，≥256）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 // 对齐 web ModelsPage 编辑弹窗：支持手工填写生文/生图模型（逗号或换行分隔）
                 OutlinedTextField(value = chatModels, onValueChange = { chatModels = it }, label = { Text("生文模型（逗号分隔）") }, maxLines = 3, modifier = Modifier.fillMaxWidth())

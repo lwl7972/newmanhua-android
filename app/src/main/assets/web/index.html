@@ -938,6 +938,7 @@ function editProvider(id){const p=(state.store?.providers||[]).find(x=>x.id===id
     <div class="row" style="margin-top:8px">
       <label class="field">解析块字数<input id="pvChunk" type="number" value="${p?.parseChunkChars??''}"></label>
       <label class="field">解析并发<input id="pvConc" type="number" value="${p?.parseConcurrency??''}"></label></div>
+    <div class="muted" style="margin-top:4px">旧 Web 兼容字段：手机端解析固定 2400 字 / 48 行软切、逐块串行（角色与场景表跨块级联），改这两项不影响解析结果</div>
     <label class="field" style="margin-top:8px">maxTokens（可选，≥256）<input id="pvMax" type="number" value="${p?.maxTokens??''}"></label>
     <label class="field" style="margin-top:8px">生文模型（逗号或换行分隔）<input id="pvChat" value="${esc((p?.chatModels||[]).join(', '))}"></label>
     <label class="field" style="margin-top:8px">生图模型（逗号或换行分隔）<input id="pvImg" value="${esc((p?.imageModels||[]).join(', '))}"></label>
