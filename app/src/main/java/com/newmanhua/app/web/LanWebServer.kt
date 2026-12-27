@@ -42,7 +42,6 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
-import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 
@@ -66,16 +65,15 @@ object LanWebServer {
         private set
     @Volatile var port: Int = DEFAULT_PORT
         private set
-    @Volatile private var token: String = ""
     private var htmlCache: String = ""
 
     /** 手机端地址（本机回环） */
-    fun localUrl(): String = "http://127.0.0.1:$port/?t=$token"
+    fun localUrl(): String = "http://127.0.0.1:$port/"
 
     /** 电脑/同网设备地址（局域网 IP） */
     fun lanUrl(context: Context? = ctx): String {
         val ip = lanIp(context) ?: "127.0.0.1"
-        return "http://$ip:$port/?t=$token"
+        return "http://$ip:$port/"
     }
 
     fun lanIp(context: Context?): String? {
@@ -102,9 +100,6 @@ object LanWebServer {
     fun start(context: Context): Boolean {
         if (running) return true
         ctx = context.applicationContext
-        token = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }.let { bytes ->
-            bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
-        }
         htmlCache = runCatching {
             ctx!!.assets.open("web/index.html").bufferedReader().use { it.readText() }
         }.getOrDefault("<h1>Web 页面资源缺失</h1>")
@@ -158,15 +153,9 @@ object LanWebServer {
         socket.soTimeout = 45_000
         val input = socket.getInputStream()
         val output = socket.getOutputStream()
-        val (method, path, query, headers, body) = readRequest(input) ?: return
+        val (method, path, query, _, body) = readRequest(input) ?: return
         if (method == "OPTIONS") {
             send(output, 204, "text/plain", ByteArray(0), cors = true)
-            return
-        }
-        // 访问口令校验：手机端按钮打开的链接 / 复制给电脑的链接都带 t=<token>
-        val reqToken = query["t"] ?: headers["x-token"] ?: ""
-        if (!MessageDigest.isEqual(reqToken.toByteArray(), token.toByteArray())) {
-            send(output, 401, "text/plain; charset=utf-8", "需要有效访问口令，请从手机 App「电脑访问」获取链接".toByteArray(Charsets.UTF_8), cors = true)
             return
         }
         try {
@@ -278,7 +267,7 @@ object LanWebServer {
     }
 
     private fun reason(code: Int) = when (code) {
-        200 -> "OK"; 204 -> "No Content"; 400 -> "Bad Request"; 401 -> "Unauthorized"
+        200 -> "OK"; 204 -> "No Content"; 400 -> "Bad Request"
         404 -> "Not Found"; else -> "Error"
     }
 

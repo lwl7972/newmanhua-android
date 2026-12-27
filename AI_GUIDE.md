@@ -916,3 +916,13 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
   - `AndroidManifest.xml`：注册 `WebServerService`，补 `ACCESS_WIFI_STATE`
 - **校验**：APK 内含 `assets/web/index.html`、服务已注册、v2 签名通过；Web 控制台 JS 语法 `node --check` 通过；静态契约校验通过
 - **边界**：手机与电脑需同一局域网；服务仅由用户点按钮开启，停止后地址立即失效；链接含访问口令，请勿公开转发；电脑浏览器选文件夹仅读取本地图片上传手机，不在电脑生成或保存业务数据
+
+### 一百零五、局域网 Web 访问取消口令（v0.1.212）
+
+- **用户要求**：「不用口令」——撤销 v0.1.211 的随机访问口令，同 WiFi 直接打开地址即可使用
+- **改动**：
+  - `web/LanWebServer.kt`：删除随机 24 位 token 生成、`t` / `X-Token` 校验与 401 分支，移除 `MessageDigest` 导入；`localUrl()` / `lanUrl()` 直接返回 `http://127.0.0.1:$port/` 与 `http://<局域网IP>:$port/`；`stateJson()` 与前台服务通知中的地址同步变为无口令地址
+  - `assets/web/index.html`：删除 `T` 解析，`api()`、`img()`、`/api/upload` 不再拼接 `t=` 参数
+  - `ui/MainScreen.kt`：「电脑访问」弹窗说明改为「同 WiFi 的电脑浏览器直接打开地址即可访问，无需口令」
+- **校验**：Gradle 8.9 离线签名构建 `versionCode=212 / versionName=0.1.212`，v2 签名通过；HTML 内联 JS `node --check` 通过；APK 内页面无 `?t=` / `&t=` 口令拼接
+- **边界**：无口令后同一 WiFi 内任意设备只要知道地址即可访问并操作手机上的项目与图片；仅在可信局域网开启，用毕点「停止服务」立即关闭；所有数据仍只保存在手机

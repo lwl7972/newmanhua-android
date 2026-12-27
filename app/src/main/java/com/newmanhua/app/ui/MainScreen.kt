@@ -371,7 +371,7 @@ fun MainScreen(openTasksSignal: Int = 0) {
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(
-                        "在手机开启局域网服务后，同 WiFi 的电脑浏览器可访问本项目。所有项目、图片与生成数据都保存在手机，电脑端只作操作界面；电脑端「选择相册」即选择电脑文件夹导入图片。服务不会自动弹出浏览器，需点击下方按钮手动打开。",
+                        "在手机开启局域网服务后，同 WiFi 的电脑浏览器直接打开地址即可访问，无需口令。所有项目、图片与生成数据都保存在手机，电脑端只作操作界面；电脑端「选择相册」即选择电脑文件夹导入图片。服务不会自动弹出浏览器，需点击下方按钮手动打开。",
                         fontSize = 12.sp, color = AppColors.sub,
                     )
                     Spacer(Modifier.height(10.dp))

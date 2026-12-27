@@ -61,16 +61,15 @@ main{max-width:1240px;margin:0 auto;padding:16px}
 <input id="folder" type="file" webkitdirectory directory multiple accept="image/*" hidden onchange="onFolder(this)">
 <input id="single" type="file" accept="image/*" hidden onchange="onSingle(this)">
 <script>
-const T = new URLSearchParams(location.search).get('t') || '';
 const state = {store:null, activeTab:'pages', target:null, folderFiles:[], selected:null, singleTarget:null};
 const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const api = (path, opt={}) => fetch(path + (path.includes('?')?'&':'?') + 't=' + encodeURIComponent(T), opt)
+const api = (path, opt={}) => fetch(path, opt)
   .then(async r => { const d = await r.json().catch(()=>({ok:false,error:'HTTP '+r.status})); if(!r.ok||d.ok===false) throw new Error(d.error||'请求失败'); return d; });
 function toast(msg){const el=document.getElementById('toast');el.textContent=msg;el.style.display='block';clearTimeout(el._t);el._t=setTimeout(()=>el.style.display='none',2600)}
 async function act(action, body={}){ try{const d=await api('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...body})}); toast('已提交'); setTimeout(load,700); return d;}catch(e){toast('失败：'+e.message);return null} }
 function tab(name){state.activeTab=name;document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active',b.dataset.tab===name));['pages','assets','novel'].forEach(t=>document.getElementById('tab-'+t).style.display=t===name?'':'none')}
 function curProj(){const s=state.store;return s?.projects?.find(p=>p.id===s.activeProjectId)||s?.projects?.[0]||null}
-function img(ref){return ref?('/files/'+ref.replace(/^\/files\//,'').split('?')[0].split('/').map(encodeURIComponent).join('/')+'?t='+encodeURIComponent(T)):''}
+function img(ref){return ref?('/files/'+ref.replace(/^\/files\//,'').split('?')[0].split('/').map(encodeURIComponent).join('/')):''}
 function statusText(s){return ({idle:'未生成',generating:'生成中',done:'已完成',error:'失败'})[s]||s||'未生成'}
 
 async function load(){
@@ -150,7 +149,7 @@ function renderFolder(){
     </div>`;
 }
 async function upload(file,field='refImage',assetId=null){
-  const r=await fetch('/api/upload?name='+encodeURIComponent(file.name)+'&t='+encodeURIComponent(T),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
+  const r=await fetch('/api/upload?name='+encodeURIComponent(file.name),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
   const d=await r.json();if(!d.ok)throw new Error(d.error||'上传失败');
   const [aid,an]=(state.target||'').split('|');
   const target=assetId||aid;
