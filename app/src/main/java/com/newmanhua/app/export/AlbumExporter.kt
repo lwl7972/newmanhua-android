@@ -115,6 +115,21 @@ object AlbumExporter {
         if (main != null) drawWmBox(canvas, main, wmText, o, dark = true)
     }
 
+    /** 给单张原图加双水印并编码为 PNG，供导出到文件夹与电脑端直接下载共用 */
+    fun watermarkPng(raw: ByteArray, wmText: String, o: WmOptions): ByteArray {
+        val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, BitmapFactory.Options().apply { inMutable = true })
+            ?: throw IllegalStateException("图片解码失败")
+        return try {
+            val target = if (bmp.isMutable) bmp else bmp.copy(Bitmap.Config.ARGB_8888, true)
+            try {
+                drawExportWatermarks(Canvas(target), target.width, target.height, wmText, o)
+                java.io.ByteArrayOutputStream().also { bos ->
+                    if (!target.compress(Bitmap.CompressFormat.PNG, 100, bos)) throw IllegalStateException("导出编码失败")
+                }.toByteArray()
+            } finally { if (target !== bmp) target.recycle() }
+        } finally { bmp.recycle() }
+    }
+
     private data class Child(val docId: String, val name: String, val mime: String)
 
     private fun listChildren(context: Context, parentDocUri: Uri): List<Child> {
@@ -289,17 +304,7 @@ object AlbumExporter {
                 raw, 0, raw.size,
                 BitmapFactory.Options().apply { inMutable = true },
             ) ?: throw IllegalStateException("第 $no 页图片解码失败")
-            val out = try {
-                val target = if (bmp.isMutable) bmp else bmp.copy(Bitmap.Config.ARGB_8888, true)
-                try {
-                    drawExportWatermarks(Canvas(target), target.width, target.height, wmText, o)
-                    java.io.ByteArrayOutputStream().also { bos ->
-                        if (!target.compress(Bitmap.CompressFormat.PNG, 100, bos)) throw IllegalStateException("导出编码失败")
-                    }.toByteArray()
-                } finally {
-                    if (target !== bmp) target.recycle()
-                }
-            } finally { bmp.recycle() }
+            val out = watermarkPng(raw, wmText, o)
             // 文件名始终按页码递增，自定义水印名只影响水印文字，避免多页互相覆盖
             val (created, fellBack) = writeDocument(context, treeUri, dirUri, root, "$defaultName.png", out, "image/png")
             fallback = fallback || fellBack

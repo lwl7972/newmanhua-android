@@ -12,7 +12,7 @@ header{position:sticky;top:0;z-index:20;background:var(--bar);border-bottom:1px 
 .brand{display:flex;align-items:center;gap:10px;min-width:0;margin-right:auto}
 .logo{width:38px;height:38px;border-radius:10px;background:#8f3f2c;color:#fff;display:grid;place-items:center;font-size:18px;font-weight:700;flex:none}
 .brandname{font-size:16px;font-weight:700;color:var(--accent);line-height:1.2}
-.brandsub{font-size:11px;color:var(--sub);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.brandsub{font-size:11px;color:var(--sub);max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 select,input,textarea,button{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
 button{cursor:pointer;background:#333747}
@@ -75,9 +75,14 @@ label.inline{display:inline-flex;gap:6px;align-items:center;font-size:12px}
 .proj-item.active{background:#2b1d1e;border-color:var(--accent)}
 .proj-item .pname{flex:1;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #modal{position:fixed;inset:0;background:#000a;display:none;z-index:45;align-items:center;justify-content:center;padding:20px}
-#modalBox{background:var(--bar);border:1px solid var(--line);border-radius:12px;padding:16px;width:min(560px,94vw);max-height:86vh;overflow:auto}
+#modalBox{background:var(--bar);border:1px solid var(--line);border-radius:12px;padding:16px;width:min(640px,94vw);max-height:88vh;overflow:auto}
 #modalBox h3{margin:0 0 10px;font-size:15px}
 footer{text-align:center;color:var(--sub);font-size:11px;padding:8px 0 28px}
+.pool-item{display:flex;align-items:center;gap:8px;padding:6px;border-radius:8px;border:1px solid var(--line);background:var(--card2);margin-top:6px}
+.pool-item img{width:44px;height:56px;object-fit:cover;border-radius:4px}
+.pool-item .nm{flex:1;font-size:11px;color:var(--sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.page-check{width:16px;height:16px;accent-color:var(--accent);cursor:pointer;flex:none}
+.tpl{display:flex;gap:6px;align-items:flex-start;justify-content:space-between;border-bottom:1px solid var(--line);padding:8px 0}
 </style>
 </head>
 <body>
@@ -113,21 +118,29 @@ footer{text-align:center;color:var(--sub);font-size:11px;padding:8px 0 28px}
   <section id="tab-banned" style="display:none"></section>
   <section id="tab-models" style="display:none"></section>
   <section id="tab-settings" style="display:none"></section>
-  <footer>漫画故事 · 电脑访问 v0.1.219 · 所有项目与图片保存在手机</footer>
+  <footer>漫画故事 · 电脑访问 v0.1.220 · 所有项目与图片保存在手机</footer>
 </main>
 <div id="status" class="hidden">执行记录加载中…</div>
 <div id="viewer" onclick="closeViewer()"><div class="vtitle" id="viewerTitle"></div><img id="viewerImg" alt="预览"></div>
 <div id="modal" onclick="if(event.target===this)closeModal()"><div id="modalBox"></div></div>
 <input id="folder" type="file" webkitdirectory directory multiple accept="image/*" hidden onchange="onFolder(this)">
 <input id="single" type="file" accept="image/*" hidden onchange="onSingle(this)">
+<input id="multi" type="file" multiple accept="image/*" hidden onchange="onMulti(this)">
 <input id="txtFile" type="file" accept=".txt,text/plain" hidden onchange="onTxt(this)">
 <input id="cfgFile" type="file" accept=".json,application/json,text/plain" hidden onchange="onCfg(this)">
 <script>
 const TABS=['novel','assets','pages','styles','banned','models','settings'];
+const RATIOS=['9:16','3:4','1:1','4:3','16:9'];
+const SIZES=['1K','2K','3K','4K'];
+const PANELS=[1,2,3,4,5,6,9];
 const state={store:null,version:-1,activeTab:'novel',target:null,folderFiles:[],selected:null,singleTarget:null,
   novelDraft:null,novelName:null,blobUrls:[],showHistory:false,tasksSig:'',lastTasks:null,statusOpen:false,
-  filterBanned:'',projSearch:'',assetFilter:'角色',pageFilter:'全部',showGenSettings:false,styleUploads:[]};
+  filterBanned:'',projSearch:'',assetFilter:'角色',pageFilter:'全部',showGenSettings:false,
+  styleUploads:[],styleParsed:null,styleExpanded:{},selectedPages:[],uploadPool:[],providerExpanded:{},
+  exportOpts:null,prompts:null,clipboard:'',updateInfo:null};
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+/** 在 onclick="..." 属性中安全嵌入 JS 字符串字面量（避免双引号截断属性） */
+const jsArg=s=>"'"+String(s??'').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\r?\n/g,'\\n').replace(/"/g,'&quot;').replace(/</g,'&lt;')+"'";
 const friendlyError=msg=>{
   const s=String(msg||'');
   if(/is not a descendant of/i.test(s)) return '系统文件夹授权校验失败，请重新点「选择文件夹」授权目标目录后重试';
@@ -141,7 +154,7 @@ const api=(path,opt={})=>fetch(path,opt)
   .then(async r=>{const d=await r.json().catch(()=>({ok:false,error:'HTTP '+r.status}));if(!r.ok||d.ok===false)throw new Error(friendlyError(d.error||'请求失败'));return d;});
 function toast(msg){const el=document.getElementById('toast');el.textContent=friendlyError(msg);el.style.display='block';clearTimeout(el._t);el._t=setTimeout(()=>el.style.display='none',3200)}
 async function act(action,body={}){
-  if(action==='selectProject'||action==='newProject'||action==='deleteProject'){state.novelDraft=null;state.novelName=null}
+  if(action==='selectProject'||action==='newProject'||action==='deleteProject'){state.novelDraft=null;state.novelName=null;state.selectedPages=[]}
   try{const d=await api('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...body})});if(d.message)toast(d.message);else toast('已提交');setTimeout(load,300);return d;}
   catch(e){toast('失败：'+e.message);return null}
 }
@@ -155,8 +168,26 @@ function showModal(html){document.getElementById('modalBox').innerHTML=html;docu
 function closeModal(){document.getElementById('modal').style.display='none'}
 function toggleStatus(){state.statusOpen=!state.statusOpen;document.getElementById('status').classList.toggle('hidden',!state.statusOpen)}
 function setSetting(key,value){return act('setSetting',{key,value:String(value)})}
-function modelOptions(s,key){const all=[...new Set((state.store?.providers||[]).filter(p=>p.enabled!==false).flatMap(p=>[...(p.imageModels||[]),...(p.chatModels||[])]))];return [...new Set(all.concat(s[key]?[s[key]]:[]))]}
 function heading(title,sub){return `<div class="heading"><h2>${esc(title)}</h2>${sub?`<p>${esc(sub)}</p>`:''}</div>`}
+function copyText(text,label){if(navigator.clipboard?.writeText)navigator.clipboard.writeText(text).then(()=>toast((label||'内容')+'已复制 ✓')).catch(()=>toast('复制失败，请手动选中'));else toast('当前浏览器不支持自动复制')}
+/** 与 APK ModelSelect 一致：选项值为 providerId:model，显示模型名（副标题服务商名），过滤停用模型 */
+function modelOptions(kind,current){
+  const providers=state.store?.providers||[];
+  const out=[];
+  for(const p of providers){if(p.enabled===false)continue;const list=kind==='chat'?(p.chatModels||[]):(p.imageModels||[]);
+    for(const m of list)if(p.modelEnabled?.[m]!==false)out.push({v:p.id+':'+m,label:m,provider:p.name});}
+  if(current&&!out.some(x=>x.v===current)){const [pid,...rest]=current.split(':');out.unshift({v:current,label:rest.join(':')||current,provider:pid+'（已停用/自定义）'})}
+  return out;
+}
+function modelSelectHtml(key,label,current,kind,emptyLabel){
+  const opts=modelOptions(kind,current);
+  return `<label class="field">${esc(label)}<select onchange="setSetting('${key}',this.value)">
+    ${emptyLabel?`<option value="">${esc(emptyLabel)}</option>`:''}
+    ${opts.map(o=>`<option value="${esc(o.v)}" ${o.v===current?'selected':''}>${esc(o.label)} · ${esc(o.provider)}</option>`).join('')}
+  </select></label>`;
+}
+function styleOptions(){return (state.store?.styles||[]).filter(x=>x.enabled!==false)}
+function ratioSelect(cur,onChange){return `<select onchange="${onChange}">${RATIOS.map(r=>`<option ${r===cur?'selected':''}>${r}</option>`).join('')}</select>`}
 
 function renderTasks(d){
   const a=d.active||[],q=d.queued||0,r=d.running||0,h=d.history||[];
@@ -191,12 +222,12 @@ async function load(){
 }
 function renderAll(){renderNovel();renderAssets();renderPages();renderStyles();renderBanned();renderModels();renderSettings()}
 
-// ---------------- 0 小说页：对齐 APK NovelTab ----------------
+// ---------------- 0 小说页 ----------------
 function renderNovel(){
   const p=curProj(),s=state.store?.settings||{};
-  const styles=(state.store?.styles||[]).filter(x=>x.enabled!==false);
+  const styles=styleOptions();
   const search=state.projSearch.trim();
-  const filtered=(state.store?.projects||[]).filter(x=>!search||x.name.includes(search));
+  const filtered=(state.store?.projects||[]).filter(x=>!search||x.name.toLowerCase().includes(search.toLowerCase()));
   const nameVal=state.novelName??p?.name??'';
   document.getElementById('tab-novel').innerHTML=heading('项目与小说','导入或粘贴小说正文，保存项目后解析为资产与分镜。')+`
   <div class="card"><div class="sec">项目信息</div>
@@ -204,7 +235,7 @@ function renderNovel(){
     <div class="row" style="margin-top:8px">
       <label class="field">画风<select onchange="setSetting('styleId',this.value)">
         <option value="">跟随全局</option>
-        ${styles.map(x=>`<option value="${esc(x.id)}" ${p?.styleId===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}
+        ${styles.map(x=>`<option value="${esc(x.id)}" ${s.styleId===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}
       </select></label>
     </div>
     <div class="row" style="margin-top:10px">
@@ -229,6 +260,7 @@ function renderNovel(){
   <div class="card">
     <button class="outline" style="width:100%" onclick="newProject()">＋ 添加漫画故事</button>
     <input style="width:100%;margin-top:8px" value="${esc(search)}" placeholder="搜索项目…" oninput="state.projSearch=this.value;renderNovel()">
+    ${filtered.length?'':`<div class="muted" style="margin-top:8px">没有匹配「${esc(search)}」的项目。</div>`}
     ${filtered.map(x=>`<div class="proj-item ${x.id===p?.id?'active':''}" onclick="act('selectProject',{id:'${esc(x.id)}'})">
       <span class="pname">${esc(x.name)}</span>
       <button style="padding:3px 8px;font-size:11px" onclick="event.stopPropagation();renameProject('${esc(x.id)}','${esc(x.name)}')">重命名</button>
@@ -242,67 +274,81 @@ function saveProject(){
   const text=state.novelDraft??document.getElementById('novel')?.value??'';
   const dup=(state.store.projects||[]).some(x=>x.id!==p?.id&&x.name===name);
   if(dup){toast('已存在同名项目，项目名必须唯一');return}
-  act('renameProject',{projectId:p?.id,name}).then(()=>act('saveNovel',{projectId:p?.id,text}));
+  return act('renameProject',{projectId:p?.id,name}).then(()=>act('saveNovel',{projectId:p?.id,text})).then(()=>toast('已保存'));
 }
 function onTxt(input){const f=input.files?.[0];input.value='';if(!f)return;f.text().then(t=>{state.novelDraft=t;toast('已导入 '+t.length+' 字');renderNovel()})}
 function splitNovel(){
   const text=state.novelDraft??document.getElementById('novel')?.value??'';
   if(!text.trim()){toast('请先导入或粘贴小说正文');return}
   api('/api/split',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})})
-    .then(d=>{state.novelDraft=d.text;renderNovel();toast(d.msg||'智能断句完成，请确认后保存')})
+    .then(d=>showModal(`<h3>断句预览（未保存）</h3>
+      <div class="muted">${esc(d.msg||'')} 确认后点「应用到编辑器」，再点「保存」落盘。</div>
+      <textarea id="splitPreview" style="margin-top:8px;min-height:240px">${esc(d.text)}</textarea>
+      <div class="row" style="margin-top:10px"><button class="primary" onclick="state.novelDraft=document.getElementById('splitPreview').value;closeModal();renderNovel();toast('已应用到编辑器，点「保存」落盘')">应用到编辑器</button><button onclick="closeModal()">取消</button></div>`))
     .catch(e=>toast('失败：'+e.message));
 }
 function confirmAnalyze(){
-  const p=curProj();
   if(confirm('重新解析会立即删除该项目此前的所有分镜、资产与已生成图片（含增强原图与形象参考），不沿用旧图；小说文本保留。确定继续？'))
-    act('analyze',{projectId:p?.id});
+    act('analyze',{projectId:curProj()?.id});
 }
-function confirmClear(){if(confirm('将删除当前项目的全部资产、分镜与生成图（小说正文保留），不可恢复。确定继续？'))act('clearProjectData',{projectId:curProj()?.id})}
+function confirmClear(){if(confirm('将删除当前项目的全部资产（角色/场景/道具）、分镜数据与所有生成图（含增强图与参考图），小说正文保留。此操作不可恢复，确定继续吗？'))act('clearProjectData',{projectId:curProj()?.id})}
 function newProject(){
   showModal(`<h3>添加漫画故事</h3>
     <label class="field">故事标题<input id="npName" value="未命名漫画故事"></label>
     <div class="row" style="margin-top:10px"><label class="field">对白样式<select id="npDs"><option>有花纹</option><option>无花纹</option></select></label>
     <label class="field">版式排版<select id="npLs"><option>适当斜切</option><option>完全正切</option></select></label></div>
+    <div class="muted" style="margin-top:10px">对白样式与版式排版决定分镜描述词的旁白框与画格排布，可在项目「生成设置」中修改；修改后需重新生成分镜描述词并重新生图才生效。</div>
     <div class="row" style="margin-top:12px"><button class="primary" onclick="submitNewProject()">确定</button><button onclick="closeModal()">取消</button></div>`);
 }
-function submitNewProject(){const name=document.getElementById('npName').value.trim();if(!name)return;const ds=document.getElementById('npDs').value,ls=document.getElementById('npLs').value;
-  act('newProject',{name,novelText:''}).then(()=>{if(ds!=='有花纹')act('setSetting',{key:'dialogueStyle',value:ds});if(ls!=='适当斜切')act('setSetting',{key:'layoutStyle',value:ls});closeModal()})}
+function submitNewProject(){const name=document.getElementById('npName').value.trim();if(!name){toast('请输入故事标题');return}
+  const ds=document.getElementById('npDs').value,ls=document.getElementById('npLs').value;
+  act('newProject',{name,novelText:'',dialogueStyle:ds,layoutStyle:ls}).then(()=>closeModal())}
 function renameProject(id,name){const v=prompt('重命名项目',name);if(v&&v.trim())act('renameProject',{projectId:id,name:v.trim()})}
 function deleteProject(id,name){if(confirm(`删除故事「${name}」及其全部生成图？此操作不可恢复。`))act('deleteProject',{projectId:id})}
 function projSettings(){
-  const p=curProj(),s=state.store?.settings||{};
+  const p=curProj();
   showModal(`<h3>生成设置</h3>
-    <div class="row"><label class="field">对白样式<select onchange="setSetting('dialogueStyle',this.value)">
+    <div class="muted">对白样式与版式排版为项目级设置，修改后需重新生成分镜描述词并重新生图才会生效。</div>
+    <div class="row" style="margin-top:10px"><label class="field">对白样式（旁白框）<select id="psDs">
       ${['有花纹','无花纹'].map(x=>`<option ${p?.dialogueStyle===x?'selected':''}>${x}</option>`).join('')}</select></label>
-      <label class="field">版式排版<select onchange="setSetting('layoutStyle',this.value)">
+      <label class="field">版式排版（画格）<select id="psLs">
       ${['适当斜切','完全正切'].map(x=>`<option ${p?.layoutStyle===x?'selected':''}>${x}</option>`).join('')}</select></label></div>
-    <label class="field" style="margin-top:10px">本项目画幅<select onchange="act('setProjectRatio',{projectId:'${esc(p?.id||'')}',ratio:this.value})">
-      ${['','3:4','2:3','1:1','4:3','9:16'].map(r=>`<option value="${r}" ${(p?.imageRatio||'')===r?'selected':''}>${r||'跟随全局'}</option>`).join('')}</select></label>
-    <div class="row" style="margin-top:12px"><button class="primary" onclick="closeModal()">完成</button></div>`);
+    <label class="field" style="margin-top:10px">本项目画幅<select id="psRatio">
+      <option value="">跟随全局（${esc(state.store?.settings?.imageRatio||'')}）</option>
+      ${RATIOS.map(r=>`<option value="${r}" ${(p?.imageRatio||'')===r?'selected':''}>${r}</option>`).join('')}</select></label>
+    <div class="row" style="margin-top:12px"><button class="primary" onclick="saveProjSettings()">保存</button><button onclick="closeModal()">取消</button></div>`);
+}
+function saveProjSettings(){
+  const p=curProj(),ds=document.getElementById('psDs').value,ls=document.getElementById('psLs').value,ratio=document.getElementById('psRatio').value;
+  act('setSetting',{key:'dialogueStyle',value:ds,projectId:p?.id}).then(()=>
+    act('setSetting',{key:'layoutStyle',value:ls,projectId:p?.id})).then(()=>
+    act('setProjectRatio',{projectId:p?.id,ratio})).then(()=>{closeModal();toast('已保存项目生成设置')});
 }
 function aiNames(pid){
   const p=pid?state.store.projects.find(x=>x.id===pid):curProj();
   showModal('<h3>AI 起名 · '+esc(p?.name||'')+'</h3><div class="muted">AI 正在构思四字书名…</div>');
   api('/api/names',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({projectId:p?.id})})
     .then(d=>{if(!d.names?.length){showModal('<h3>AI 起名</h3><div class="muted">没有生成有效名称，请重试。</div><div class="row" style="margin-top:10px"><button class="primary" onclick="aiNames(\''+esc(p?.id||'')+'\')">再生成一批</button><button onclick="closeModal()">关闭</button></div>');return}
-      showModal(`<h3>AI 起名 · ${esc(p?.name||'')}</h3><div class="chips">${d.names.map(n=>`<span class="chip" style="cursor:pointer" onclick="useName('${esc(p?.id||'')}','${esc(n)}')">${esc(n)}</span>`).join('')}</div>
+      showModal(`<h3>AI 起名 · ${esc(p?.name||'')}</h3><div class="muted">已生成 ${d.names.length} 个四字书名</div>
+        <div class="chips">${d.names.map(n=>`<span class="chip" style="cursor:default"><b style="cursor:pointer" onclick="useName('${esc(p?.id||'')}','${esc(n)}')">${esc(n)}</b>
+          <button style="padding:1px 6px;font-size:10px;margin-left:6px" onclick="copyText('${esc(n)}','书名')">复制</button>
+          <button style="padding:1px 6px;font-size:10px;margin-left:4px" onclick="useName('${esc(p?.id||'')}','${esc(n)}')">用作项目名</button></span>`).join('')}</div>
         <div class="row" style="margin-top:12px"><button onclick="aiNames('${esc(p?.id||'')}')">再生成一批</button><button onclick="closeModal()">关闭</button></div>`)})
     .catch(e=>showModal('<h3>AI 起名</h3><div class="fail">'+esc(e.message)+'</div><div class="row" style="margin-top:10px"><button onclick="closeModal()">关闭</button></div>'));
 }
 function useName(pid,name){if(pid===curProj()?.id){state.novelName=name;renderNovel()}act('renameProject',{projectId:pid,name});closeModal()}
 
-// ---------------- 1 资产页：对齐 APK AssetsTab ----------------
+// ---------------- 1 资产页 ----------------
 function allAssets(){const d=curProj()?.data;return [...(d?.characters||[]).map(a=>['角色',a]),...(d?.scenes||[]).map(a=>['场景',a]),...(d?.props||[]).map(a=>['道具',a])]}
 function assetRefs(a,type,pages){return pages.filter(pg=>type==='角色'?pg.panels?.some(x=>(x.characters||[]).includes(a.id)):pg.panels?.some(x=>(x.scene||'').trim()===(a.name||'').trim())).length}
 function renderAssets(){
   const p=curProj(),dd=p?.data||{},pages=dd.pages||[],list=allAssets();
   const enriched=list.map(([t,a])=>({t,a,refs:assetRefs(a,t,pages)})).sort((x,y)=>y.refs-x.refs);
-  const done=enriched.filter(x=>!x.a.image&&x.a.status!=='generating'&&x.refs>=(x.t==='场景'?5:2)).length;
-  const eligible=enriched.filter(x=>x.refs>=(x.t==='场景'?5:2)).length;
+  const eligible=enriched.filter(x=>x.refs>=(x.t==='场景'?5:2));
+  const done=eligible.filter(x=>!!x.a.image).length;
   const shown=enriched.filter(x=>x.t===state.assetFilter);
-  const s=state.store?.settings||{},styles=(state.store?.styles||[]).filter(x=>x.enabled!==false);
-  const models=modelOptions(s,'assetModel');
-  document.getElementById('tab-assets').innerHTML=heading(`资产（${done}/${enriched.length}）· 需出图 ${eligible}`,
+  const s=state.store?.settings||{},styles=styleOptions();
+  document.getElementById('tab-assets').innerHTML=heading(`资产（${done}/${enriched.length}）· 需出图 ${eligible.length}`,
     '角色 / 场景 / 道具的设定提示词与设定图，生成整页漫画时作为一致性参考。按引用页数降序排列。')+`
   <div class="card"><div class="row">
     ${['角色','场景','道具'].map(t=>`<button class="${state.assetFilter===t?'primary':'outline'}" onclick="state.assetFilter='${t}';renderAssets()">${t}</button>`).join('')}
@@ -311,30 +357,43 @@ function renderAssets(){
   </div>
   <div class="row" style="margin-top:10px">
     <label class="field">画风<select onchange="setSetting('styleId',this.value)"><option value="">跟随全局</option>
-      ${styles.map(x=>`<option value="${esc(x.id)}" ${p?.styleId===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select></label>
-    <label class="field">本模块生图模型<select onchange="setSetting('assetModel',this.value)">
-      ${models.map(m=>`<option value="${esc(m)}" ${s.assetModel===m?'selected':''}>${esc(m)}</option>`).join('')}</select></label>
+      ${styles.map(x=>`<option value="${esc(x.id)}" ${s.styleId===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select></label>
+    ${modelSelectHtml('assetModel','本模块生图模型',s.assetModel,'image','默认')}
   </div></div>
   <div class="card"><div class="sec">选择相册（电脑端＝选择文件夹）</div>
-    <div class="muted">从电脑文件夹选图片上传到手机，再指定为资产的设定图 / 参考图；生成图片与项目数据全部保存在手机。</div>
+    <div class="muted">从电脑文件夹选图片上传到手机，再逐张指定为资产的设定图 / 参考图；生成图片与项目数据全部保存在手机。</div>
     <div class="row" style="margin-top:8px"><select id="target" onchange="state.target=this.value"></select>
       <button class="primary" onclick="pickFolder()">选择文件夹（相册）</button>
       <button onclick="pickSingle()">选单张图片</button></div>
     <div id="folderBox"></div>
+    ${state.uploadPool.length?`<div class="sec" style="margin-top:12px">已上传图片库 <small>${state.uploadPool.length} 张 · 可逐张指定用途，避免互相覆盖</small></div>
+      ${state.uploadPool.map((u,i)=>`<div class="pool-item"><img loading="lazy" src="${img(u.ref)}"><span class="nm">${esc(u.name)}</span>
+        <select onchange="state.uploadPool[${i}].target=this.value" style="max-width:180px">
+          <option value="">仅入库…</option>${enriched.map(({t,a})=>`<option value="${esc(a.id)}" ${u.target===a.id?'selected':''}>${t} · ${esc(a.name)}</option>`).join('')}</select>
+        <select onchange="state.uploadPool[${i}].field=this.value">
+          <option value="refImage" ${u.field==='refImage'?'selected':''}>参考图</option>
+          <option value="image" ${u.field==='image'?'selected':''}>设定图</option></select>
+        <button class="primary" onclick="bindPool(${i})">绑定</button>
+        <button class="danger" onclick="state.uploadPool.splice(${i},1);renderAssets()">移除</button></div>`).join('')}
+      <div class="row" style="margin-top:8px"><button onclick="bindPoolAll()">按当前下拉批量绑定</button></div>`:''}
   </div>
   <div class="grid">${shown.length?shown.map(({t,a,refs})=>assetCard(p,a,t,refs)).join(''):`<div class="card muted">暂无${state.assetFilter}资产。先到「小说」页解析小说自动提取。</div>`}</div>`;
   const sel=document.getElementById('target');
-  sel.innerHTML='<option value="">先选择目标资产…</option>'+enriched.map(({t,a})=>`<option value="${esc(a.id)}|${esc(a.name)}">${t} · ${esc(a.name)}</option>`).join('');
+  sel.innerHTML='<option value="">先选择目标资产…</option>'+enriched.map(({t,a})=>`<option value="${esc(a.id)}">${t} · ${esc(a.name)}</option>`).join('');
   if(state.target)sel.value=state.target;
   renderFolder();
 }
 function assetCard(p,a,type,refs){
   const thumb=a.image?`<img class="thumb" loading="lazy" decoding="async" src="${img(a.image)}" onclick="showViewer(this.src,'${esc(a.name)} · ${type}资产')">`:'<div class="thumb empty">未生成</div>';
   const prompt=a.anchor||a.prompt||'';
+  const expanded=!!state.assetExpanded?.[a.id];
   return `<div class="card">${thumb}
     <div class="row" style="margin-top:8px"><b>${esc(a.name)}</b><span class="badge">${type}</span><span class="badge ${esc(a.status)}">${statusText(a.status)}</span></div>
     <div class="muted" style="margin-top:2px">引用 ${refs} 页 · ${refs>=(type==='场景'?5:2)?'达到出图门槛':'未达出图门槛（场景≥5页 / 其他≥2页）'}</div>
-    <div class="desc">${esc(prompt.slice(0,200))}</div>
+    <div class="sec" style="margin-top:8px;font-size:12px">形象提示词
+      <button style="padding:1px 6px;font-size:10px;margin-left:auto" onclick="copyText(${jsArg(prompt)},'形象提示词')">复制</button>
+      <button style="padding:1px 6px;font-size:10px" onclick="state.assetExpanded['${esc(a.id)}']=!state.assetExpanded['${esc(a.id)}'];renderAssets()">${expanded?'收起':'展开'}</button></div>
+    <div class="desc" style="${expanded?'max-height:none':''}">${esc(expanded?prompt:prompt.slice(0,200))}</div>
     ${a.error?`<div class="fail" style="font-size:11px;margin-top:4px">${esc(friendlyError(a.error))}</div>`:''}
     <div class="row" style="margin-top:6px">
       <button class="primary" onclick="act('generateAsset',{projectId:'${esc(p?.id||'')}',assetId:'${esc(a.id)}'})">重生成</button>
@@ -350,13 +409,12 @@ function editAsset(id){const a=allAssets().find(x=>x[1].id===id)?.[1];if(!a)retu
     <label class="field">形象提示词<textarea id="eaPrompt" style="min-height:120px">${esc(a.prompt||'')}</textarea></label>
     <div class="row" style="margin-top:10px"><button class="primary" onclick="saveAsset('${esc(id)}')">保存</button><button onclick="closeModal()">取消</button></div>`);
 }
-function saveAsset(id){const prompt=document.getElementById('eaPrompt').value;
-  act('setAssetPrompt',{assetId:id,prompt}).then(()=>closeModal())}
+function saveAsset(id){const prompt=document.getElementById('eaPrompt').value;act('setAssetPrompt',{assetId:id,prompt}).then(()=>closeModal())}
 function pickFolder(){state.target=document.getElementById('target')?.value||'';document.getElementById('folder').click()}
 function pickSingle(){state.target=document.getElementById('target')?.value||'';document.getElementById('single').click()}
 function pickFor(id,field){state.singleTarget={id,field};document.getElementById('single').click()}
 function onFolder(input){const files=Array.from(input.files||[]).filter(f=>f.type.startsWith('image/'));state.folderFiles=files;state.selected=null;
-  if(!state.target)toast('请先在下拉框选择目标资产');renderFolder();input.value='';}
+  if(!state.target)toast('请先在下拉框选择目标资产，或上传后在图片库中逐张指定');renderFolder();input.value='';}
 function renderFolder(){
   const box=document.getElementById('folderBox');if(!box)return;
   state.blobUrls.forEach(u=>URL.revokeObjectURL(u));state.blobUrls=[];
@@ -367,31 +425,36 @@ function renderFolder(){
       <img loading="lazy" decoding="async" src="${url}"><div class="nm">${esc(f.name)}</div></div>`}).join('')}</div>
     <div class="row" style="margin-top:8px">
       <button class="primary" onclick="uploadSelected()" ${sel==null?'disabled':''}>上传所选图片到手机</button>
-      <button onclick="uploadAll()">全部上传到手机</button>
+      <button onclick="uploadAll()">全部上传到手机（仅入库）</button>
       <span class="muted">${esc((state.folderFiles[sel]||{}).name||'')}</span></div>`;
 }
-async function upload(file,field='refImage',assetId=null){
+async function upload(file,field='refImage',assetId=null,addPool=true){
   const r=await fetch('/api/upload?name='+encodeURIComponent(file.name),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
   const d=await r.json();if(!d.ok)throw new Error(friendlyError(d.error||'上传失败'));
+  if(addPool)state.uploadPool.push({ref:d.ref,name:file.name,field,target:assetId||''});
   const [aid]=(state.target||'').split('|');const target=assetId||aid;
   if(target)await act('setAssetImage',{projectId:curProj()?.id,assetId:target,field,ref:d.ref});
   return d.ref;
 }
 async function uploadSelected(){const f=state.folderFiles[state.selected];if(!f)return;
-  try{const [aid]=(state.target||'').split('|');await upload(f,'refImage',aid||null);toast('已上传到手机'+(aid?'并设为参考图':''));load()}catch(e){toast('上传失败：'+e.message)}}
-async function uploadAll(){const [aid]=(state.target||'').split('|');
-  try{for(const f of state.folderFiles)await upload(f,'refImage',aid||null);toast('已上传 '+state.folderFiles.length+' 张到手机');load()}catch(e){toast('上传失败：'+e.message)}}
+  try{const [aid]=(state.target||'').split('|');await upload(f,'refImage',aid||null);toast('已上传到手机'+(aid?'并设为参考图':'，可在图片库中绑定'));renderAssets()}catch(e){toast('上传失败：'+e.message)}}
+async function uploadAll(){try{for(const f of state.folderFiles)await upload(f,'refImage',null,true);toast('已上传 '+state.folderFiles.length+' 张到手机图片库，请逐张绑定用途');renderAssets()}catch(e){toast('上传失败：'+e.message)}}
+function bindPool(i){const u=state.uploadPool[i];if(!u.target){toast('请先为该图片选择目标资产');return}
+  act('setAssetImage',{projectId:curProj()?.id,assetId:u.target,field:u.field||'refImage',ref:u.ref}).then(()=>toast('已绑定到资产'))}
+function bindPoolAll(){const n=state.uploadPool.filter(u=>u.target).length;if(!n){toast('还没有图片选择目标资产');return}
+  Promise.all(state.uploadPool.filter(u=>u.target).map(u=>act('setAssetImage',{projectId:curProj()?.id,assetId:u.target,field:u.field||'refImage',ref:u.ref})))
+    .then(()=>toast('已绑定 '+n+' 张图片'))}
 async function onSingle(input){const f=input.files?.[0];input.value='';if(!f)return;
   try{
     if(state.singleTarget?.styleUploads){if(state.styleUploads.length>=6){toast('最多 6 张参考图');state.singleTarget=null;return}
       state.styleUploads.push(f);state.singleTarget=null;renderStyles();toast('已选 '+state.styleUploads.length+'/6 张，可继续添加或开始解析')}
-    else if(state.singleTarget?.styleId){const ref=await upload(f);await act('setStyleRef',{styleId:state.singleTarget.styleId,ref});toast('已设为画风参考图并保存到手机');state.singleTarget=null}
-    else if(state.singleTarget){await upload(f,state.singleTarget.field,state.singleTarget.id);toast('已设为资产图片并保存到手机');state.singleTarget=null}
-    else{const [aid]=(state.target||'').split('|');await upload(f,'refImage',aid||null);toast('已上传到手机');}
+    else if(state.singleTarget?.styleId){const ref=await upload(f,'refImage',null,false);await act('setStyleRef',{styleId:state.singleTarget.styleId,ref});toast('已设为画风参考图并保存到手机');state.singleTarget=null}
+    else if(state.singleTarget){await upload(f,state.singleTarget.field,state.singleTarget.id,false);toast('已设为资产图片并保存到手机');state.singleTarget=null}
+    else{const [aid]=(state.target||'').split('|');await upload(f,'refImage',aid||null);toast('已上传到手机，可在图片库中绑定用途')}
     load();
   }catch(e){toast('上传失败：'+e.message)}}
 
-// ---------------- 2 分镜页：对齐 APK StoryboardTab ----------------
+// ---------------- 2 分镜页 ----------------
 function ratioMatch(ref,ratio){const r=ratio.split(':').map(Number);return r.length===2&&r[1]>0&&Math.abs((ref.width||0)/(ref.height||1)-r[0]/r[1])<0.02}
 function renderPages(){
   const p=curProj(),pages=p?.data?.pages||[],s=state.store?.settings||{};
@@ -399,72 +462,169 @@ function renderPages(){
   const mismatch=pages.filter(pg=>pg.image&&(p?.imageRatio||s.imageRatio)&&!ratioMatch(pg.image,p?.imageRatio||s.imageRatio)).length;
   const shown=pages.map((pg,i)=>({pg,i})).filter(({pg})=>
     state.pageFilter==='全部'||(state.pageFilter==='未生成'?!pg.image:!!pg.image));
-  const styles=(state.store?.styles||[]).filter(x=>x.enabled!==false);
-  const models=modelOptions(s,'pageModel');
-  document.getElementById('tab-pages').innerHTML=heading('分镜工作台',`画风：${(state.store?.styles||[]).find(x=>x.id===(p?.styleId||s.styleId))?.name||'默认'} · 模型：${s.pageModel||'默认'} · 并发 ${s.taskConcurrent||2}`)+`
+  const styles=styleOptions();
+  const doneCount=pages.filter(x=>!!x.image).length;
+  document.getElementById('tab-pages').innerHTML=heading('分镜工作台',`全部 ${pages.length} · 已生成 ${doneCount} · 未生成 ${pages.length-doneCount}`)+`
   <div class="card"><div class="row">
     ${['全部','未生成','已生成'].map(f=>`<button class="${state.pageFilter===f?'primary':'outline'}" onclick="state.pageFilter='${f}';renderPages()">${f}</button>`).join('')}
-    <button class="primary" style="margin-left:auto" onclick="act('generatePages',{projectId:'${esc(p?.id||'')}',force:false})">批量生图（仅未完成）</button>
+    <button class="primary" style="margin-left:auto" onclick="confirmBatchPages()">批量生图${state.selectedPages.length?`（已选 ${state.selectedPages.length} 行）`:'（仅未完成）'}</button>
     <button onclick="moreMenu()">更多操作</button>
   </div>
   <div class="row" style="margin-top:8px">
     <button class="outline" onclick="state.showGenSettings=!state.showGenSettings;renderPages()">${state.showGenSettings?'收起生成设置':'展开生成设置'}</button>
     <button onclick="act('queuePause')">暂停 / 恢复队列</button>
     <button onclick="act('queueCancel')">取消排队</button>
-    ${mismatch?`<button onclick="act('generatePages',{projectId:'${esc(p?.id||'')}',force:true})">按 ${esc(ratio)} 重生成不一致页（${mismatch}）</button>`:''}
+    ${mismatch?`<button onclick="confirmRatioFix(${mismatch},'${esc(ratio)}')">按 ${esc(ratio)} 重生成不一致页（${mismatch}）</button>`:''}
   </div>
   ${state.showGenSettings?`<div class="row" style="margin-top:10px">
     <label class="field">画风<select onchange="setSetting('styleId',this.value)"><option value="">跟随全局</option>
-      ${styles.map(x=>`<option value="${esc(x.id)}" ${p?.styleId===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select></label>
-    <label class="field">本模块生图模型<select onchange="setSetting('pageModel',this.value)">
-      ${models.map(m=>`<option value="${esc(m)}" ${s.pageModel===m?'selected':''}>${esc(m)}</option>`).join('')}</select></label>
+      ${styles.map(x=>`<option value="${esc(x.id)}" ${s.styleId===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select></label>
+    ${modelSelectHtml('pageModel','本模块生图模型',s.pageModel,'image','默认（跟随上方）')}
     <label class="field">本项目画幅<select onchange="act('setProjectRatio',{projectId:'${esc(p?.id||'')}',ratio:this.value})">
-      ${['','3:4','2:3','1:1','4:3','9:16'].map(r=>`<option value="${r}" ${(p?.imageRatio||'')===r?'selected':''}>${r||'跟随全局'}</option>`).join('')}</select></label>
+      <option value="">跟随全局（${esc(s.imageRatio||'')}）</option>
+      ${RATIOS.map(r=>`<option value="${r}" ${(p?.imageRatio||'')===r?'selected':''}>${r}</option>`).join('')}</select></label>
     <label class="field">并发<input type="number" min="1" max="8" value="${s.taskConcurrent||2}" onchange="setSetting('taskConcurrent',this.value)"></label>
+    <span class="muted" style="align-self:flex-end">画风：${esc((state.store?.styles||[]).find(x=>x.id===(s.styleId))?.name||'默认')} · 模型：${esc(s.pageModel||'默认')} · 并发 ${s.taskConcurrent||2}</span>
   </div>`:''}
   </div>
-  ${shown.length?`<div class="grid wide">${shown.map(({pg,i})=>pageCard(p,pg,i)).join('')}</div>`:'<div class="card muted">暂无分镜。先到「小说」页解析小说。</div>'}`;
+  ${shown.length?`<div class="grid wide">${shown.map(({pg,i})=>pageCard(p,pg,i)).join('')}</div>`:'<div class="card muted">当前筛选下没有页面，或尚未解析小说。</div>'}`;
 }
 function pageCard(p,pg,i){
   const bubbles=(pg.panels||[]).flatMap(x=>x.bubbles||[]).filter(b=>(b.text||'').trim());
   const text=pg.description||(pg.panels||[]).map(x=>x.imagePrompt).join(' ')||'';
+  const sel=state.selectedPages.includes(pg.id);
   return `<div class="card">
-    ${pg.image?`<img class="thumb" loading="lazy" decoding="async" src="${img(pg.image)}" onclick="showViewer(this.src,'第 ${i+1} 页')">`:'<div class="thumb empty">未生成</div>'}
-    <div class="row" style="margin-top:8px"><b>第 ${i+1} 页</b> <span class="muted">${(pg.panels||[]).length} 格</span>
+    ${pg.image?`<img class="thumb" loading="lazy" decoding="async" src="${img(pg.image)}" onclick="showViewer(this.src,'第 ${i+1} 页')">`:'<div class="thumb empty">无图</div>'}
+    <div class="row" style="margin-top:8px">
+      <input class="page-check" type="checkbox" ${sel?'checked':''} onchange="togglePageSel('${esc(pg.id)}',this.checked)">
+      <b>第 ${i+1} 页</b> <span class="muted">${(pg.panels||[]).length} 格</span>
       <span class="badge ${esc(pg.status)}">${statusText(pg.status)}</span>
-      <button style="margin-left:auto" onclick="act('generatePage',{projectId:'${esc(p?.id||'')}',pageId:'${esc(pg.id)}'})">智能生图</button></div>
+      <button style="margin-left:auto" onclick="act('generatePage',{projectId:'${esc(p?.id||'')}',pageId:'${esc(pg.id)}'})">${pg.image?'重新生图':'智能生图'}</button></div>
     ${bubbles.length?`<div class="bubbles">${bubbles.map(b=>`<div>${esc(b.text)}</div>`).join('')}</div>`:''}
     <div class="desc">${esc(text.slice(0,300))}</div>
     ${pg.error?`<div class="fail" style="font-size:11px;margin-top:4px">${esc(friendlyError(pg.error))}</div>`:''}
     <div class="row" style="margin-top:6px"><button onclick="pageDetail('${esc(pg.id)}',${i+1})">详情</button>
-      <button onclick="act('generatePages',{projectId:'${esc(p?.id||'')}',force:true})">强制全部重生成</button></div>
+      <button class="danger" onclick="deleteRowConfirm('${esc(pg.id)}',${i+1})">删除分镜行</button></div>
   </div>`;
 }
+function togglePageSel(id,on){if(on){if(!state.selectedPages.includes(id))state.selectedPages.push(id)}else state.selectedPages=state.selectedPages.filter(x=>x!==id);renderPages()}
+function confirmBatchPages(){
+  const p=curProj(),ids=state.selectedPages.length?state.selectedPages.slice():(p?.data?.pages||[]).filter(x=>!x.image).map(x=>x.id);
+  if(!ids.length){toast('全部页面都已生成图片，或请先勾选需要生成的页');return}
+  state.pendingBatchIds=ids;
+  showModal(`<h3>批量生图确认</h3><div class="muted">已选 ${ids.length} 行中的未生成页。确定提交批量生图？</div>
+    <div class="row" style="margin-top:12px"><button class="primary" onclick="submitBatchPages()">批量生图</button><button onclick="closeModal()">取消</button></div>`);
+}
+function submitBatchPages(){const ids=state.pendingBatchIds||[];closeModal();act('generatePages',{projectId:curProj()?.id,pageIds:ids,force:false})}
+function confirmRatioFix(n,ratio){if(confirm(`重生成 ${n} 页不一致画幅（按 ${ratio}，不裁切任何原图）？`))act('generatePages',{projectId:curProj()?.id,force:true})}
 function moreMenu(){
   const pid=curProj()?.id||'';
   showModal(`<h3>更多操作</h3><div class="row">
     <button onclick="closeModal();act('enhancePages',{projectId:'${esc(pid)}'})">批量超清增强</button>
-    <button onclick="closeModal();toast('导出到文件夹、删除已导出图片请在手机 App 内执行')">导出到文件夹</button>
-    <button onclick="closeModal();act('regenerateDescriptions',{projectId:'${esc(pid)}',clearOverride:false})">重生成描述词</button>
+    <button class="primary" onclick="closeModal();openExport()">导出到文件夹</button>
+    <button onclick="closeModal();regenDescMenu()">重生成描述词</button>
     <button onclick="closeModal();deletePagesRange()">删页区间</button>
     <button class="danger" onclick="closeModal();deleteAllPageImages()">一键删除全部分镜图</button>
     <button class="danger" onclick="closeModal();act('deleteExportedImages',{projectId:'${esc(pid)}'})">一键删除已导出图片</button>
   </div>`);
 }
 function deleteAllPageImages(){if(confirm('一键删除全部分镜图？将清除所有页图与格图（含增强图与原图），分镜描述数据保留，此操作不可恢复。'))act('deleteAllPageImages',{projectId:curProj()?.id})}
-function deletePagesRange(){const from=prompt('删除起始页码（1 开始）：','1');if(!from)return;const to=prompt('删除结束页码：',String(curProj()?.data?.pages?.length||1));if(!to)return;
-  if(confirm(`删除第 ${from} ~ ${to} 页？（删除后不可恢复）`))act('deletePages',{projectId:curProj()?.id,from,to})}
-function pageDetail(id,no){const pg=(curProj()?.data?.pages||[]).find(x=>x.id===id);if(!pg)return;
+function deletePagesRange(){
+  const total=curProj()?.data?.pages?.length||1;
+  showModal(`<h3>按页码区间删除</h3>
+    <div class="muted">删除范围内的页及其图片（含增强前原图），后续页码自动重排，总页数 ${total}。</div>
+    <div class="row" style="margin-top:10px"><label class="field">起始页<input id="dpFrom" type="number" min="1" max="${total}" value="1"></label>
+      <label class="field">结束页<input id="dpTo" type="number" min="1" max="${total}" value="${total}"></label></div>
+    <div class="row" style="margin-top:12px"><button class="danger" onclick="submitDeleteRange(${total})">删除页区间</button><button onclick="closeModal()">取消</button></div>`);
+}
+function submitDeleteRange(total){const a=Number(document.getElementById('dpFrom').value),b=Number(document.getElementById('dpTo').value);
+  if(!a||!b||a<1||b>total){toast('请输入有效的页码范围');return}
+  if(a>b){toast('起始页大于结束页，未删除');return}
+  if(confirm(`确定删除第 ${a} ~ ${b} 页（共 ${b-a+1} 页）及其图片？删除后不可恢复。`))
+    act('deletePages',{projectId:curProj()?.id,from:a,to:b}).then(()=>closeModal());
+}
+function deleteRowConfirm(id,no){if(confirm(`删除第 ${no} 页？（与桌面端「向上合并」删除行等效，删除后不可恢复）`))act('deletePageRow',{projectId:curProj()?.id,pageId:id})}
+function regenDescMenu(){
+  const pid=curProj()?.id||'',total=curProj()?.data?.pages?.length||0;
+  showModal(`<h3>重新生成分镜描述词</h3><div class="muted">按当前分镜与画风重新生成全部 ${total} 页描述词（FJC 批 20、上文 5）。已有手改提示词会保留，除非选择清空。</div>
+    <div class="row" style="margin-top:12px">
+      <button class="primary" onclick="closeModal();act('regenerateDescriptions',{projectId:'${esc(pid)}',clearOverride:false})">保留手改版</button>
+      <button onclick="closeModal();act('regenerateDescriptions',{projectId:'${esc(pid)}',clearOverride:true})">清空手改并重生成</button>
+      <button onclick="closeModal()">取消</button></div>`);
+}
+function pageDetail(id,no){
+  const p=curProj(),pg=(p?.data?.pages||[]).find(x=>x.id===id);if(!pg)return;
   showModal(`<h3>第 ${no} 页详情</h3>
-    ${pg.image?`<img style="width:100%;max-height:55vh;object-fit:contain;border-radius:8px;cursor:zoom-in" src="${img(pg.image)}" onclick="showViewer(this.src,'第 ${no} 页')">`:''}
-    <div class="desc" style="max-height:220px">${esc(pg.description||'')}</div>
-    <div class="row" style="margin-top:10px"><button class="primary" onclick="closeModal();act('generatePage',{projectId:'${esc(curProj()?.id||'')}',pageId:'${esc(id)}'})">重新生图</button><button onclick="closeModal()">关闭</button></div>`);
+    ${pg.image?`<img style="width:100%;max-height:45vh;object-fit:contain;border-radius:8px;cursor:zoom-in" src="${img(pg.image)}" onclick="showViewer(this.src,'第 ${no} 页')">`:''}
+    <div class="sec" style="margin-top:10px">分镜描述</div><div class="desc" style="max-height:180px">${esc(pg.description||'')}</div>
+    <label class="field" style="margin-top:10px">手改提示词（留空＝使用自动描述）<textarea id="pgPrompt" style="min-height:90px">${esc(pg.promptOverride||'')}</textarea></label>
+    <div class="row" style="margin-top:10px">
+      <button class="primary" onclick="act('setPagePrompt',{projectId:'${esc(p?.id||'')}',pageId:'${esc(id)}',prompt:document.getElementById('pgPrompt').value}).then(()=>closeModal())">保存手改提示词</button>
+      <button onclick="act('generatePage',{projectId:'${esc(p?.id||'')}',pageId:'${esc(id)}'})">重新生图</button>
+      <button class="danger" onclick="if(confirm('清空第 ${no} 页图片（保留分镜数据）？')){act('clearPageImage',{projectId:'${esc(p?.id||'')}',pageId:'${esc(id)}'});closeModal()}">清空第 ${no} 页图片</button>
+      <button onclick="closeModal()">关闭</button></div>`);
+}
+function openExport(){
+  const s=state.store?.settings||{},p=curProj();
+  state.exportOpts={wmAll:s.wmAll!==false,wmFrom:s.wmFrom||1,wmTo:s.wmTo||p?.data?.pages?.length||1,
+    wmName:s.wmName||'',wmNameEnabled:s.wmNameEnabled!==false,wmDisclaimer:s.wmDisclaimer||'',
+    wmDisclaimerEnabled:s.wmDisclaimerEnabled!==false,wmPosition:s.wmPosition||'right',
+    wmFontSize:s.wmFontSize||14,wmOpacity:s.wmOpacity??0.8};
+  renderExportModal();
+}
+function renderExportModal(){
+  const o=state.exportOpts,p=curProj(),total=p?.data?.pages?.length||0;
+  const dir=state.store?.settings?.exportDirUri||'';
+  const dirLabel=dir?decodeURIComponent(dir.split(':').pop()||'已选择的文件夹').split('/').pop():'';
+  const wmSummary=[o.wmNameEnabled?(o.wmName.trim()||(p?.name+' 001')):'',o.wmDisclaimerEnabled?(o.wmDisclaimer.trim()||'本故事为虚构原创漫画，仅供娱乐'):''].filter(Boolean).join(' · ');
+  showModal(`<h3>设置水印</h3>
+    <div class="sec">导出到指定文件夹（按项目名）</div>
+    <div class="muted">所选文件夹下自动创建「${esc(p?.name||'漫画故事')}」子文件夹；全部图片加水印后以 PNG 保存，文件名与创建/更新时间均按页码递增。项目名水印与虚构声明水印默认均开启，可各自开关并修改内容。</div>
+    <div class="row" style="margin-top:8px"><span style="flex:1">${dir?`目标：${esc(dirLabel)}`:'未选择导出文件夹'}</span>
+      <button onclick="toast('请在手机 App「分镜 → 更多操作 → 导出到文件夹 → 选择文件夹」授权目标目录后刷新')">选择文件夹</button>
+      ${dir?`<button class="danger" onclick="act('deleteExportedImages',{projectId:'${esc(p?.id||'')}'})">删除已导出</button>`:''}</div>
+    <div class="sec" style="margin-top:14px">导出范围（镜头序号）</div>
+    <div class="row">第 <input id="exFrom" type="number" min="1" max="${total}" style="width:70px" value="${o.wmFrom}" ${o.wmAll?'disabled':''}> ~
+      <input id="exTo" type="number" min="1" max="${total}" style="width:70px" value="${o.wmTo}" ${o.wmAll?'disabled':''}> 页
+      <button class="${o.wmAll?'primary':'outline'}" onclick="syncExportForm();state.exportOpts.wmAll=true;renderExportModal()">全部</button>
+      <button class="${!o.wmAll?'primary':'outline'}" onclick="syncExportForm();state.exportOpts.wmAll=false;renderExportModal()">自定义范围</button></div>
+    <div class="sec" style="margin-top:14px">导出选项</div>
+    <div class="row">水印位置 ${[['left','底部左侧'],['center','底部中间'],['right','底部右边']].map(([v,t])=>`<button class="${o.wmPosition===v?'primary':'outline'}" onclick="syncExportForm();state.exportOpts.wmPosition='${v}';renderExportModal()">${t}</button>`).join('')}</div>
+    <div class="row" style="margin-top:8px"><label class="inline" style="flex:1"><input type="checkbox" ${o.wmNameEnabled?'checked':''} onchange="syncExportForm();state.exportOpts.wmNameEnabled=this.checked;renderExportModal()"> 项目名水印</label></div>
+    <label class="field" style="margin-top:4px">水印名称<input id="exWmName" value="${esc(o.wmName)}" placeholder="留空显示「${esc(p?.name||'漫画故事')} 001」（仅水印文字，文件名仍按页码递增）" ${o.wmNameEnabled?'':'disabled'} oninput="state.exportOpts.wmName=this.value"></label>
+    <div class="row" style="margin-top:8px"><label class="inline" style="flex:1"><input type="checkbox" ${o.wmDisclaimerEnabled?'checked':''} onchange="syncExportForm();state.exportOpts.wmDisclaimerEnabled=this.checked;renderExportModal()"> 虚构声明水印</label></div>
+    <label class="field" style="margin-top:4px">声明内容<input id="exWmDisc" value="${esc(o.wmDisclaimer)}" placeholder="本故事为虚构原创漫画，仅供娱乐" ${o.wmDisclaimerEnabled?'':'disabled'} oninput="state.exportOpts.wmDisclaimer=this.value"></label>
+    <div class="row" style="margin-top:8px">
+      <label class="field">水印字号<input id="exWmFont" type="number" min="10" max="36" value="${o.wmFontSize}" onchange="state.exportOpts.wmFontSize=Number(this.value)"></label>
+      <label class="field">背景不透明度 ${Math.round(o.wmOpacity*100)}%<input id="exWmOpac" type="number" min="0" max="100" value="${Math.round(o.wmOpacity*100)}" onchange="state.exportOpts.wmOpacity=Number(this.value)/100"></label></div>
+    <div class="muted" style="margin-top:8px">${o.wmNameEnabled||o.wmDisclaimerEnabled?esc(wmSummary)+(o.wmDisclaimerEnabled?' · ':'')+(o.wmDisclaimerEnabled?`背景不透明度 ${Math.round(o.wmOpacity*100)}%`:''):'两个水印均已关闭'}</div>
+    <div class="row" style="margin-top:14px">
+      <button class="primary" onclick="submitExport()">导出到手机文件夹</button>
+      <button onclick="downloadAllPages()">下载带水印 PNG 到电脑</button>
+      <button onclick="closeModal()">返回</button></div>`);
+}
+function syncExportForm(){
+  const g=id=>document.getElementById(id);
+  if(!g('exFrom'))return;
+  Object.assign(state.exportOpts,{wmFrom:Number(g('exFrom').value)||1,wmTo:Number(g('exTo').value)||9999,
+    wmName:g('exWmName').value,wmDisclaimer:g('exWmDisc').value,
+    wmFontSize:Number(g('exWmFont').value)||14,wmOpacity:(Number(g('exWmOpac').value)||80)/100});
+}
+function submitExport(){syncExportForm();act('exportToFolder',{projectId:curProj()?.id,...state.exportOpts}).then(d=>{if(d?.ok)closeModal()})}
+function downloadAllPages(){
+  syncExportForm();const o=state.exportOpts,p=curProj();
+  const from=o.wmAll?1:o.wmFrom,to=o.wmAll?9999:o.wmTo;
+  const pages=(p?.data?.pages||[]).map((pg,i)=>({pg,no:i+1})).filter(({pg,no})=>pg.image&&no>=from&&no<=to);
+  if(!pages.length){toast('导出范围内还没有已生成的分镜图可导出');return}
+  closeModal();toast('开始逐页下载 '+pages.length+' 张带水印 PNG 到电脑（请允许浏览器多文件下载）');
+  const q=new URLSearchParams({name:o.wmName,showName:o.wmNameEnabled,showDisclaimer:o.wmDisclaimerEnabled,
+    disclaimer:o.wmDisclaimer,position:o.wmPosition,fontSize:o.wmFontSize,opacity:o.wmOpacity});
+  pages.forEach(({pg,no},i)=>setTimeout(()=>{const a=document.createElement('a');a.href='/api/download?ref='+encodeURIComponent(pg.image)+'&page='+no+'&'+q;a.download='story-'+String(no).padStart(3,'0')+'.png';a.click()},i*450));
 }
 
-// ---------------- 3 画风页：对齐 APK StylesTab ----------------
+// ---------------- 3 画风页 ----------------
 function renderStyles(){
   const s=state.store?.settings||{},styles=[...(state.store?.styles||[])].sort((a,b)=>(a.enabled===false?1:0)-(b.enabled===false?1:0));
-  const models=modelOptions(s,'refModel');
   document.getElementById('tab-styles').innerHTML=heading(`画风库（${styles.length}）`)+`
   <div class="card"><div class="row">
     <button class="outline" style="flex:1" onclick="styleAnalyze()">图解析</button>
@@ -473,45 +633,77 @@ function renderStyles(){
   ${state.styleUploads.length?`<div class="row" style="margin-top:8px"><span class="muted">已选 ${state.styleUploads.length}/6 张</span>
     <button onclick="styleAnalyzePick()">继续添加</button><button onclick="state.styleUploads=[];renderStyles()">清空</button>
     <button class="primary" onclick="submitStyleAnalyze()">开始解析</button></div>`:''}
-  <div class="row" style="margin-top:10px"><label class="field">参考图生图模型<select onchange="setSetting('refModel',this.value)">
-    <option value="">默认（跟随设置）</option>
-    ${models.map(m=>`<option value="${esc(m)}" ${s.refModel===m?'selected':''}>${esc(m)}</option>`).join('')}</select></label></div></div>
-  <div class="grid wide">${styles.map(st=>`<div class="card">
-    ${st.refImage?`<img class="thumb" loading="lazy" decoding="async" src="${img(st.refImage)}" onclick="showViewer(this.src,'${esc(st.name)} · 画风参考图')">`:'<div class="thumb empty">未上传画风参考图</div>'}
-    <div class="row" style="margin-top:8px"><b>${esc(st.name)}</b><span class="badge">${esc(st.category||'自定义')}</span>
-      ${s.styleId===st.id?'<span class="badge done">当前画风</span>':''}
-      ${st.enabled===false?'<span class="badge">已停用</span>':''}</div>
-    <div class="desc">${esc((st.prompt||st.description||'').slice(0,220))}</div>
+  <div class="row" style="margin-top:10px">${modelSelectHtml('refModel','参考图生图模型',s.refModel,'image','默认（跟随设置）')}</div></div>
+  <div class="grid wide">${styles.map(st=>styleCard(st,s)).join('')}</div>`;
+}
+function styleCard(st,s){
+  const sid=esc(st.id),isDefault=s.styleId===st.id,sys=st.category==='系统',exp=!!state.styleExpanded[st.id];
+  const refDirect=!!(st.useRefImage&&st.refImage);
+  return `<div class="card">
+    ${st.refImage?`<img class="thumb" loading="lazy" decoding="async" src="${img(st.refImage)}" onclick="showViewer(this.src,'画风参考图：${esc(st.name)}')">`:'<div class="thumb empty">无参考</div>'}
+    <div class="row" style="margin-top:8px"><b>${esc(st.name)}</b>${isDefault?'<span class="badge done">★默认</span>':''}${st.enabled===false?'<span class="badge">已停用</span>':''}</div>
+    <div class="muted">${esc(st.category)}${st.description?' · '+esc(st.description):''}</div>
+    <div class="desc">${esc((st.prompt||'').slice(0,180))}</div>
+    ${st.negative?`<div class="muted" style="margin-top:4px">负面约束：${esc(st.negative)}</div>`:''}
     <div class="row" style="margin-top:8px">
-      <button class="${s.styleId===st.id?'':'primary'}" onclick="setSetting('styleId','${esc(st.id)}')">设为当前画风</button>
-      <button onclick="styleRefFor('${esc(st.id)}')">传参考图</button>
-      <button onclick="editStyle('${esc(st.id)}')">编辑</button>
-      <button class="danger" onclick="deleteStyle('${esc(st.id)}','${esc(st.name)}')">删除</button>
+      <button class="${isDefault?'':'primary'}" onclick="setSetting('styleId','${sid}')">设为默认</button>
+      <button onclick="act('setStyleEnabled',{styleId:'${sid}',enabled:${st.enabled===false?'true':'false'}})">${st.enabled===false?'启用':'停用'}</button>
+      <button onclick="styleRefFor('${sid}')">${st.refImage?'换参考图':'上传参考图'}</button>
+      <button onclick="act('setStyleUseRef',{styleId:'${sid}',enabled:${st.useRefImage?'false':'true'}})">直传：${st.useRefImage?'开':'关'}</button>
+      ${st.refImage?`<button onclick="if(confirm('清空该画风的参考图？'))act('clearStyleRef',{styleId:'${sid}'})">清空参考图</button>`:''}
+      <button onclick="act('generateStyleRefTask',{styleId:'${sid}'})">${refDirect?'用旧图直传重绘':'生成参考图'}</button>
+      ${!sys?`<button onclick="editStyle('${sid}')">编辑</button><button class="danger" onclick="deleteStyle('${sid}','${esc(st.name)}')">删除</button>`:''}
+      <button onclick="state.styleExpanded['${sid}']=!state.styleExpanded['${sid}'];renderStyles()">${exp?'收起':'查看画风要求'}</button>
     </div>
-  </div>`).join('')}</div>`;
+    ${exp?`<div class="desc" style="max-height:none">${esc(st.prompt||'（未填写画风要求）')}</div>`:''}
+  </div>`;
 }
 function styleRefFor(sid){state.singleTarget={styleId:sid};document.getElementById('single').click()}
 function styleAnalyze(){state.styleUploads=[];styleAnalyzePick()}
 function styleAnalyzePick(){state.singleTarget={styleUploads:true};document.getElementById('single').click()}
 async function submitStyleAnalyze(){if(!state.styleUploads.length)return;
   try{const refs=[];for(const f of state.styleUploads){const r=await fetch('/api/upload?name='+encodeURIComponent(f.name),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:f});const d=await r.json();if(!d.ok)throw new Error(d.error);refs.push(d.ref)}
-    state.styleUploads=[];await act('analyzeStyle',{refs});closeModal();renderStyles();}catch(e){toast('解析失败：'+e.message)}}
-function editStyle(id){const st=(state.store?.styles||[]).find(x=>x.id===id);
+    state.styleUploads=[];const parsed=await api('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'analyzeStylePreview',refs})});
+    state.styleParsed=parsed;renderStyleParsed();}catch(e){toast('解析失败：'+e.message)}}
+function renderStyleParsed(){const d=state.styleParsed;if(!d)return;
+  showModal(`<h3>解析结果</h3>
+    <div class="muted" style="margin-bottom:8px">名称：${esc(d.name)}</div>
+    <div class="desc" style="max-height:220px">${esc(d.prompt)}</div>
+    ${d.negative?`<div class="muted" style="margin-top:8px">负面约束：${esc(d.negative)}</div>`:''}
+    <div class="muted" style="margin-top:8px">提示：新建画风默认不直传参考图，可在画风卡片开启「直传」提升还原度。</div>
+    <div class="row" style="margin-top:12px">
+      <button class="primary" onclick="applyStyleParsed(true)">应用到当前编辑</button>
+      <button onclick="applyStyleParsed(false)">新建为画风</button>
+      <button onclick="state.styleParsed=null;closeModal()">取消</button></div>`);
+}
+function applyStyleParsed(edit){const d=state.styleParsed;state.styleParsed=null;
+  if(edit){editStyle('',d);toast('已应用到当前编辑，请确认后保存')}
+  else act('saveStyle',{name:d.name,category:'用户',prompt:d.prompt,negative:d.negative||'',enabled:true}).then(()=>closeModal());
+}
+function editStyle(id,parsed){const st=parsed?null:(state.store?.styles||[]).find(x=>x.id===id);
   showModal(`<h3>${id?'编辑画风':'新建画风'}</h3>
-    <label class="field">名称<input id="stName" value="${esc(st?.name||'新画风')}"></label>
-    <label class="field" style="margin-top:8px">分类<input id="stCat" value="${esc(st?.category||'用户')}"></label>
-    <label class="field" style="margin-top:8px">画风提示词<textarea id="stPrompt" style="min-height:120px">${esc(st?.prompt||'')}</textarea></label>
-    <label class="inline" style="margin-top:8px"><input type="checkbox" id="stEnabled" ${st?.enabled!==false?'checked':''}> 启用</label>
+    <label class="field">画风名称<input id="stName" value="${esc(parsed?.name||st?.name||'新画风')}"></label>
+    <label class="field" style="margin-top:8px">简介<input id="stDesc" value="${esc(st?.description||'')}"></label>
+    <label class="field" style="margin-top:8px">风格提示词（生图时使用）<textarea id="stPrompt" style="min-height:140px">${esc(parsed?.prompt||st?.prompt||'')}</textarea></label>
+    <label class="field" style="margin-top:8px">负面约束（画面中不要出现的内容，可留空）<textarea id="stNeg" style="min-height:60px">${esc(parsed?.negative||st?.negative||'')}</textarea></label>
+    <label class="inline" style="margin-top:8px"><input type="checkbox" id="stEnabled" ${st?.enabled!==false?'checked':''}> 启用该画风</label>
+    <label class="inline" style="margin-top:6px"><input type="checkbox" id="stUseRef" ${st?.useRefImage?'checked':''}> 参考图直传（高还原模式）</label>
+    <div class="muted" style="margin-top:4px">开启后资产生图、分镜生图与生成参考图附带本画风参考图（有旧图时直传重绘）；生成的参考图为人物＋场景画法示例板，只取画法，发型与脸型仍按角色设定，场景只提取线条/上色/配色/光影/质感、绝不带入参考图里的人物或场景。</div>
     <div class="row" style="margin-top:12px"><button class="primary" onclick="submitStyle('${esc(id||'')}')">保存</button><button onclick="closeModal()">取消</button></div>`);
 }
-function submitStyle(id){act('saveStyle',{id,name:document.getElementById('stName').value,category:document.getElementById('stCat').value,prompt:document.getElementById('stPrompt').value,enabled:document.getElementById('stEnabled').checked}).then(()=>closeModal())}
-function deleteStyle(id,name){if(confirm(`删除画风「${name}」及其参考图？`))act('deleteStyle',{styleId:id})}
+function submitStyle(id){const name=document.getElementById('stName').value.trim(),prompt=document.getElementById('stPrompt').value.trim();
+  if(!name||!prompt){toast('请填写画风名称与风格提示词');return}
+  act('saveStyle',{id,name,category:(state.store?.styles||[]).find(x=>x.id===id)?.category||'用户',
+    description:document.getElementById('stDesc').value,prompt,negative:document.getElementById('stNeg').value,
+    enabled:document.getElementById('stEnabled').checked,useRefImage:document.getElementById('stUseRef').checked}).then(()=>closeModal())}
+function deleteStyle(id,name){if(confirm(`删除画风「${name}」？已生成参考图会一并移除。`))act('deleteStyle',{styleId:id})}
 
-// ---------------- 4 违禁词页：对齐 APK BannedWordsTab ----------------
+// ---------------- 4 违禁词页 ----------------
 function renderBanned(){
   const words=state.store?.bannedWords||[];const f=state.filterBanned.trim();
   const shown=f?words.filter(w=>w.includes(f)):words;
-  document.getElementById('tab-banned').innerHTML=heading('违禁词')+`
+  document.getElementById('tab-banned').innerHTML=heading('违禁词',
+    '解析小说生成对白气泡时，命中违禁词的内容会被 AI「划掉」保留原词（删除线效果）；资产描述与图片提示词中不出现这些词。对已解析的项目重新解析即可生效。')+`
   <div class="card"><div class="row"><input id="bwInput" style="flex:1" placeholder="输入违禁词后回车" value="${esc(f)}"
       oninput="state.filterBanned=this.value" onkeydown="if(event.key==='Enter')addBanned()">
     <button class="primary" onclick="addBanned()">添加</button></div>
@@ -520,11 +712,11 @@ function renderBanned(){
     <div class="muted" style="margin-top:4px">示例效果：<s>违禁词</s>（保留原词、显示删除线）。图片提示词会自动剥除划线标记。</div>
   </div>`;
 }
-function addBanned(){const el=document.getElementById('bwInput');const w=el?.value.trim();if(!w)return;state.filterBanned='';act('addBannedWord',{word:w})}
+function addBanned(){const w=document.getElementById('bwInput')?.value.trim();if(!w)return;state.filterBanned='';act('addBannedWord',{word:w})}
 
-// ---------------- 5 模型页：对齐 APK ModelsTab ----------------
+// ---------------- 5 模型页 ----------------
 function renderModels(){
-  const providers=state.store?.providers||[],s=state.store?.settings||{};
+  const providers=state.store?.providers||[];
   document.getElementById('tab-models').innerHTML=heading(`服务商与 API Key（${providers.length}）`,
     '密钥与模型配置已内置，开箱即用；每个服务商可分别填写生文模型与生图模型；拉取模型后勾选启用的模型才会出现在模型下拉框。')+`
   <div class="card"><div class="row">
@@ -541,29 +733,41 @@ function renderModels(){
       <button onclick="editProvider('${esc(p.id)}')">编辑</button>
       <button onclick="act('testProvider',{id:'${esc(p.id)}'})">测试</button>
       <button onclick="act('fetchModels',{id:'${esc(p.id)}'})">拉取模型</button>
+      <button onclick="state.providerExpanded['${esc(p.id)}']=!state.providerExpanded['${esc(p.id)}'];renderModels()">${state.providerExpanded[p.id]?'收起模型':'模型开关 ('+[...new Set([...(p.chatModels||[]),...(p.imageModels||[])])].length+')'}</button>
       <button class="danger" onclick="deleteProvider('${esc(p.id)}','${esc(p.name)}')">删除服务商</button>
     </div>
+    ${state.providerExpanded[p.id]?`<div style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px">
+      ${[...new Set([...(p.chatModels||[]),...(p.imageModels||[])])].map(m=>`<div class="row" style="padding:3px 0">
+        <span style="flex:1;font-size:12px">${esc(m)}</span>
+        <label class="inline"><input type="checkbox" ${p.modelEnabled?.[m]!==false?'checked':''} onchange="act('setProviderModelEnabled',{id:'${esc(p.id)}',model:${jsArg(m)},enabled:this.checked})"> 启用</label></div>`).join('')}</div>`:''}
   </div>`).join('')}`;
 }
 function editProvider(id){const p=(state.store?.providers||[]).find(x=>x.id===id);
   showModal(`<h3>${id?'编辑服务商':'新增服务商'}</h3>
     <label class="field">名称<input id="pvName" value="${esc(p?.name||'新服务商')}"></label>
-    <label class="field" style="margin-top:8px">Base URL<input id="pvUrl" value="${esc(p?.baseUrl||'https://api.example.com/v1')}"></label>
-    <label class="field" style="margin-top:8px">官网地址<input id="pvHome" value="${esc(p?.homepage||'')}"></label>
-    <label class="field" style="margin-top:8px">API Key（留空保留原密钥）<input id="pvKey" type="password" placeholder="仅保存在手机"></label>
-    <div class="row" style="margin-top:12px"><button class="primary" onclick="closeModal();toast('服务商配置请在手机 App「模型」页保存密钥')">关闭</button></div>`);
+    <label class="field" style="margin-top:8px">Base URL（OpenAI 兼容）<input id="pvUrl" value="${esc(p?.baseUrl||'https://api.example.com/v1')}"></label>
+    <label class="field" style="margin-top:8px">官网地址（可选）<input id="pvHome" value="${esc(p?.homepage||'')}"></label>
+    <label class="field" style="margin-top:8px">API Key（留空保留原密钥，仅保存在手机）<input id="pvKey" type="password" placeholder="${p?.apiKey?'已配置，留空不修改':'粘贴 API Key'}"></label>
+    <div class="row" style="margin-top:8px">
+      <label class="field">解析块字数<input id="pvChunk" type="number" value="${p?.parseChunkChars??''}"></label>
+      <label class="field">解析并发<input id="pvConc" type="number" value="${p?.parseConcurrency??''}"></label>
+      <label class="field">maxTokens（可选，≥256）<input id="pvMax" type="number" value="${p?.maxTokens??''}"></label></div>
+    <label class="field" style="margin-top:8px">生文模型（逗号分隔）<input id="pvChat" value="${esc((p?.chatModels||[]).join(', '))}"></label>
+    <label class="field" style="margin-top:8px">生图模型（逗号分隔）<input id="pvImg" value="${esc((p?.imageModels||[]).join(', '))}"></label>
+    <div class="row" style="margin-top:12px"><button class="primary" onclick="submitProvider('${esc(id||'')}')">保存</button><button onclick="closeModal()">取消</button></div>`);
 }
+function submitProvider(id){const g=x=>document.getElementById(x).value;
+  act('saveProvider',{id,name:g('pvName'),baseUrl:g('pvUrl'),homepage:g('pvHome'),apiKey:g('pvKey'),
+    parseChunkChars:g('pvChunk'),parseConcurrency:g('pvConc'),maxTokens:g('pvMax'),
+    chatModels:g('pvChat'),imageModels:g('pvImg')}).then(d=>{if(d?.ok)closeModal()});}
 function deleteProvider(id,name){if(confirm(`删除服务商「${name}」？可点「恢复内置配置」还原。`))act('deleteProvider',{id})}
 function confirmRestoreBuiltin(){if(confirm('恢复内置服务商与模型配置？自定义服务商将被覆盖。'))act('restoreBuiltin')}
 function onCfg(input){const f=input.files?.[0];input.value='';if(!f)return;f.text().then(t=>act('importConfig',{text:t}))}
 
-// ---------------- 6 设置页：对齐 APK SettingsTab ----------------
+// ---------------- 6 设置页 ----------------
 function renderSettings(){
   const s=state.store?.settings||{},p=curProj();
-  const def=(state.store?.styles||[]).find(x=>x.id===s.styleId);
-  const modelKeys=[['chatModel','默认文本模型'],['analyzeModel','解析模型（S2C/FJC）'],['styleModel','画风解析模型'],
-    ['reextModel','属性重提取模型'],['pageModel','分镜生图模型'],['assetModel','资产生图模型'],
-    ['refModel','画风参考图模型'],['imageModel','通用生图模型（分镜/资产为空时回退）']];
+  const def=state.store?.styles?.find(x=>x.id===s.styleId);
   document.getElementById('tab-settings').innerHTML=heading('设置','按用途配置模型与生成参数，支持导入 web 端的 store.json 配置。')+`
   <div class="card"><div class="sec">配置导入与恢复</div>
     <div class="muted">服务商密钥与模型已内置，首次安装即可使用；「模型」页可管理服务商。</div>
@@ -572,50 +776,53 @@ function renderSettings(){
   <div class="card"><div class="sec">生成设置</div>
     <div class="row" style="margin-top:8px">
       <label class="field">画风<select onchange="setSetting('styleId',this.value)"><option value="">跟随全局</option>
-        ${(state.store?.styles||[]).map(x=>`<option value="${esc(x.id)}" ${s.styleId===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select></label>
+        ${styleOptions().map(x=>`<option value="${esc(x.id)}" ${s.styleId===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select></label>
       <label class="field">每页最多格数<select onchange="setSetting('maxPanels',this.value)">
-        ${[1,2,3,4,5,6].map(n=>`<option ${s.maxPanels===n?'selected':''}>${n} 格</option>`).join('')}</select></label>
+        ${PANELS.map(n=>`<option ${s.maxPanels===n?'selected':''}>${n} 格</option>`).join('')}</select></label>
       <label class="field">整页画幅比例<select onchange="setSetting('imageRatio',this.value)">
-        ${['3:4','2:3','1:1','4:3','9:16'].map(r=>`<option ${s.imageRatio===r?'selected':''}>${r}</option>`).join('')}</select></label>
+        ${RATIOS.map(r=>`<option ${s.imageRatio===r?'selected':''}>${r}</option>`).join('')}</select></label>
       <label class="field">出图尺寸<select onchange="setSetting('imageSize',this.value)">
-        ${['1K','2K','4K'].map(v=>`<option ${s.imageSize===v?'selected':''}>${v}</option>`).join('')}</select></label>
-      <label class="field">最大输出 tokens<input type="number" min="1024" max="131072" value="${s.maxTokens||65536}" onchange="setSetting('maxTokens',this.value)"></label>
+        ${SIZES.map(v=>`<option ${s.imageSize===v?'selected':''}>${v}</option>`).join('')}</select></label>
+      <label class="field">最大输出 tokens<div class="row"><button onclick="setSetting('maxTokens',Math.max(1024,${s.maxTokens||65536}-4096))">−</button>
+        <span>${s.maxTokens||65536}</span><button onclick="setSetting('maxTokens',Math.min(131072,${s.maxTokens||65536}+4096))">＋</button></div></label>
     </div>
     <label class="field" style="margin-top:10px">统一画风（兜底文本；画风库设为默认时以默认画风为准）
       <textarea id="styleText" style="min-height:80px">${esc(s.style||'')}</textarea></label>
     <button style="margin-top:6px" onclick="setSetting('style',document.getElementById('styleText').value)">保存画风</button>
-    <div class="muted" style="margin-top:8px">${def?`当前默认画风：${esc(def.name)}`:'未设置默认画风。可在上方「画风」下拉选择，或到「画风库」设为默认。'}</div>
+    <div class="muted" style="margin-top:8px">${def?`当前默认画风：${esc(def.name)}${def.category==='系统'?' · 系统':''}`:'未设置默认画风。可在上方「画风」下拉选择，或到「画风库」设为默认。'}</div>
+    <div class="muted">画风库管理在「画风」页；服务商与模型选择（生文/生图可不同平台，每个用途单独持久化）在下方与「模型」页。</div>
     <div class="sec" style="margin-top:14px">按用途选择模型</div>
-    <div class="row">${modelKeys.map(([k,label])=>`<label class="field">${label}<select onchange="setSetting('${k}',this.value)">
-      ${modelOptions(s,k).map(m=>`<option value="${esc(m)}" ${s[k]===m?'selected':''}>${esc(m||'（跟随默认）')}</option>`).join('')}</select></label>`).join('')}</div>
+    <div class="row">${[['chatModel','默认文本模型'],['analyzeModel','解析模型（S2C/FJC）'],['styleModel','画风解析模型'],
+      ['reextModel','属性重提取模型'],['pageModel','分镜生图模型'],['assetModel','资产生图模型'],
+      ['refModel','画风参考图模型'],['imageModel','通用生图模型（分镜/资产为空时回退）']]
+      .map(([k,label])=>modelSelectHtml(k,label,s[k],k.includes('Model')&&!['chatModel','analyzeModel','styleModel','reextModel'].includes(k)?'image':'chat','（跟随默认）')).join('')}</div>
     <div class="row" style="margin-top:10px"><span class="muted">违禁词（${(state.store?.bannedWords||[]).length} 个）</span>
       <button onclick="tab('banned')">前往管理</button></div>
   </div>
   <div class="card"><div class="sec">导出水印</div>
-    <div class="muted">导出时在所选文件夹下按项目名建子文件夹，以双水印 PNG 保存；水印默认均开启、各自可关闭与改内容。</div>
-    <div class="row" style="margin-top:8px">
-      <label class="inline"><input type="checkbox" ${s.wmNameEnabled?'checked':''} onchange="setSetting('wmNameEnabled',this.checked)"> 项目名水印</label>
-      <label class="inline"><input type="checkbox" ${s.wmDisclaimerEnabled?'checked':''} onchange="setSetting('wmDisclaimerEnabled',this.checked)"> 虚构声明水印</label>
-    </div>
-    <div class="row" style="margin-top:8px">
-      <label class="field">项目名水印内容（留空＝项目名 001）<input value="${esc(s.wmName||'')}" onchange="setSetting('wmName',this.value)"></label>
-      <label class="field">声明水印内容（留空＝本故事为虚构原创漫画，仅供娱乐）<input value="${esc(s.wmDisclaimer||'')}" onchange="setSetting('wmDisclaimer',this.value)"></label>
-    </div>
-    <div class="row" style="margin-top:8px">
-      <label class="field">水印位置<select onchange="setSetting('wmPosition',this.value)">
-        ${[['left','左下'],['center','居中'],['right','右下']].map(([v,t])=>`<option value="${v}" ${s.wmPosition===v?'selected':''}>${t}</option>`).join('')}</select></label>
-      <label class="field">字号（${s.wmFontSize||14}）<input type="number" min="8" max="40" value="${s.wmFontSize||14}" onchange="setSetting('wmFontSize',this.value)"></label>
-      <label class="field">不透明度（${Math.round((s.wmOpacity??0.8)*100)}%）<input type="number" min="10" max="100" value="${Math.round((s.wmOpacity??0.8)*100)}" onchange="setSetting('wmOpacity',Number(this.value)/100)"></label>
-    </div>
+    <div class="muted">水印名称/位置/导出范围在「导出到文件夹」时设置；此处为字号与不透明度默认值。项目名水印与虚构声明水印默认均开启、可各自开关并修改内容；导出时在所选文件夹下按项目名建子文件夹，以 PNG 保存。</div>
+    <div class="row" style="margin-top:8px">字号 <button onclick="setSetting('wmFontSize',Math.max(10,${s.wmFontSize||14}-1))">−</button> <span>${s.wmFontSize||14}</span> <button onclick="setSetting('wmFontSize',Math.min(36,${s.wmFontSize||14}+1))">＋</button></div>
+    <div class="row" style="margin-top:8px">不透明度 <button onclick="setSetting('wmOpacity',Math.max(0,${s.wmOpacity??0.8}-0.05))">−</button> <span>${Math.round((s.wmOpacity??0.8)*100)}%</span> <button onclick="setSetting('wmOpacity',Math.min(1,${s.wmOpacity??0.8}+0.05))">＋</button></div>
   </div>
   <div class="card"><div class="row">
     <button onclick="cleanOrphans()">清理未引用图片</button>
-    <button onclick="showPromptLibrary()">提示词库</button>
-    <button onclick="toast('应用更新请在手机 App「设置」页操作')">应用更新</button>
-  </div></div>`;
+    <button onclick="showPromptLibrary()">提示词库</button></div></div>
+  <div class="card"><div class="sec">应用更新</div>
+    <div class="muted">当前版本 v0.1.220（220）</div>
+    <button style="margin-top:8px" onclick="checkUpdate()">检查新版本</button>
+    <div class="muted" style="margin-top:8px">启动时会自动检查；更新会保留本地项目、图片与密钥，首次覆盖安装需允许「安装未知应用」权限。新版本需在手机 App 内下载安装。</div>
+    ${state.updateInfo?`<div class="muted" style="margin-top:8px">${esc(state.updateInfo)}</div>`:''}</div>`;
 }
 function cleanOrphans(){act('cleanOrphanImages').then(d=>{if(d)toast('已清理 '+(d.count??0)+' 张孤儿图片')})}
-function showPromptLibrary(){showModal(`<h3>提示词库</h3><div class="muted">分镜描述词与角色设定图等模板由程序自动组装，完整提示词库请在手机 App「设置 · 提示词库」查看。</div><div class="row" style="margin-top:12px"><button class="primary" onclick="closeModal()">关闭</button></div>`)}
+function showPromptLibrary(){
+  if(!state.prompts){api('/api/prompts').then(d=>{state.prompts=d.templates||[];showPromptLibrary()}).catch(e=>toast('读取失败：'+e.message));return}
+  showModal(`<h3>提示词库</h3><div class="muted">仅供展示与复制，实际生词/生图由代码自动组装。</div>
+    ${state.prompts.map(t=>`<div class="tpl"><div style="flex:1"><div><b>${esc(t.name)}</b> <span class="badge">${esc(t.tag)}</span></div>
+      <div class="muted" style="margin-top:4px;white-space:pre-wrap">${esc(t.text)}</div></div>
+      <button onclick="copyText(${jsArg(t.text)},'模板')">复制模板</button></div>`).join('')}
+    <div class="row" style="margin-top:12px"><button class="primary" onclick="closeModal()">关闭</button></div>`);
+}
+function checkUpdate(){act('checkUpdate').then(d=>{if(!d)return;state.updateInfo=d.update?`发现新版本 v${esc(d.update.versionName)}（${d.update.versionCode}）：${esc(d.update.notes||'')} · 请在手机 App「设置」页下载安装`:'已是最新版本';renderSettings()})}
 load();setInterval(load,1500);
 </script>
 </body>

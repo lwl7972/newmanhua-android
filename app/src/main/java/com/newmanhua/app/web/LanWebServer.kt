@@ -23,6 +23,7 @@ import com.newmanhua.app.ai.fetchModels
 import com.newmanhua.app.ai.generateAssetImage
 import com.newmanhua.app.ai.generatePageImage
 import com.newmanhua.app.ai.generatePagesBatch
+import com.newmanhua.app.ai.generateStyleRef
 import com.newmanhua.app.ai.reextractAsset
 import com.newmanhua.app.ai.regenerateDescs
 import com.newmanhua.app.ai.splitSentences
@@ -31,7 +32,12 @@ import com.newmanhua.app.ai.testProvider
 import com.newmanhua.app.data.AppJson
 import com.newmanhua.app.data.ImageRepo
 import com.newmanhua.app.data.Store
+import com.newmanhua.app.export.AlbumExporter
+import com.newmanhua.app.model.Provider
 import com.newmanhua.app.model.StoreData
+import com.newmanhua.app.model.Style
+import com.newmanhua.app.ui.DESKTOP_PROMPT_TEMPLATES
+import com.newmanhua.app.update.Updater
 import com.newmanhua.app.worker.GenerationService
 import com.newmanhua.app.worker.TaskMonitor
 import com.newmanhua.app.worker.TaskRecord
@@ -258,6 +264,12 @@ object LanWebServer {
                 method == "POST" && path == "/api/split" ->
                     sendJson(output, handleSplit(body))
 
+                method == "GET" && path == "/api/prompts" ->
+                    sendJson(output, handlePrompts())
+
+                method == "GET" && path == "/api/download" ->
+                    handleDownload(output, query)
+
                 else -> send(output, 404, "text/plain; charset=utf-8", "not found".toByteArray(Charsets.UTF_8))
             }
         } catch (e: Exception) {
@@ -358,12 +370,14 @@ object LanWebServer {
     private fun send(
         output: OutputStream, code: Int, contentType: String, body: ByteArray,
         cors: Boolean = false, cacheControl: String? = null, etag: String? = null,
+        contentDisposition: String? = null,
     ) {
         val sb = StringBuilder("HTTP/1.1 $code ${reason(code)}\r\n")
         sb.append("Content-Type: $contentType\r\n")
         sb.append("Content-Length: ${body.size}\r\n")
         sb.append("Cache-Control: ${cacheControl ?: "no-store"}\r\n")
         if (etag != null) sb.append("ETag: $etag\r\n")
+        if (contentDisposition != null) sb.append("Content-Disposition: $contentDisposition\r\n")
         sb.append("Connection: close\r\n")
         if (cors) sb.append("Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\n")
         sb.append("\r\n")
@@ -440,6 +454,42 @@ object LanWebServer {
         }.getOrElse { "{\"ok\":false,\"error\":${Json.encodeToString(friendlyError(it.message.orEmpty()))}}" }
     }
 
+    /** 与手机「设置 · 提示词库」逐字一致的模板列表，供电脑端展示与复制 */
+    private fun handlePrompts(): String {
+        val items = DESKTOP_PROMPT_TEMPLATES.joinToString(",") { tpl ->
+            "{\"name\":${Json.encodeToString(tpl.first.first)},\"tag\":${Json.encodeToString(tpl.first.second)}," +
+                "\"text\":${Json.encodeToString(tpl.second)}}"
+        }
+        return "{\"ok\":true,\"templates\":[$items]}"
+    }
+
+    /** 单页带双水印 PNG 下载：等价于手机端导出结果，解决浏览器无法直接写回本地文件夹的限制 */
+    private fun handleDownload(output: OutputStream, query: Map<String, String>) {
+        val ref = query["ref"].orEmpty()
+        val raw = ImageRepo.readBytes(ref)
+        if (raw == null) {
+            send(output, 404, "text/plain; charset=utf-8", "图片不存在".toByteArray(Charsets.UTF_8))
+            return
+        }
+        val s = Store.data.settings
+        val page = query["page"]?.toIntOrNull() ?: 1
+        val o = AlbumExporter.WmOptions(
+            name = query["name"] ?: s.wmName,
+            showName = (query["showName"] ?: s.wmNameEnabled.toString()).toBoolean(),
+            showDisclaimer = (query["showDisclaimer"] ?: s.wmDisclaimerEnabled.toString()).toBoolean(),
+            disclaimer = query["disclaimer"] ?: s.wmDisclaimer,
+            position = query["position"] ?: s.wmPosition,
+            fontSize = (query["fontSize"] ?: s.wmFontSize.toString()).toIntOrNull()?.coerceIn(8, 40) ?: s.wmFontSize,
+            opacity = (query["opacity"] ?: s.wmOpacity.toString()).toFloatOrNull()?.coerceIn(0.1f, 1f) ?: s.wmOpacity,
+        )
+        val wmText = o.name.trim().ifEmpty {
+            val proj = Store.data.activeProject()?.name ?: "漫画故事"
+            "$proj ${String.format("%03d", page)}"
+        }
+        val png = AlbumExporter.watermarkPng(raw, wmText, o)
+        send(output, 200, "image/png", png, contentDisposition = "attachment; filename=\"story-${String.format("%03d", page)}.png\"")
+    }
+
     private fun handleAction(body: ByteArray): String {
         val obj = runCatching { Json.parseToJsonElement(String(body, Charsets.UTF_8)) as? JsonObject }.getOrNull()
             ?: return "{\"ok\":false,\"error\":\"无效 JSON\"}"
@@ -454,6 +504,13 @@ object LanWebServer {
             }
             "newProject" -> runBlocking(Dispatchers.IO) {
                 val p = Store.newProject(str("name")?.take(80)?.ifBlank { "未命名漫画故事" } ?: "未命名漫画故事", str("novelText").orEmpty())
+                val ds = str("dialogueStyle"); val ls = str("layoutStyle")
+                if (ds != null || ls != null) Store.update(immediate = true) { d ->
+                    d.project(p.id)?.let { proj ->
+                        if (ds != null && ds in setOf("有花纹", "无花纹")) proj.dialogueStyle = ds
+                        if (ls != null && ls in setOf("适当斜切", "完全正切")) proj.layoutStyle = ls
+                    }
+                }
                 "{\"ok\":true,\"id\":${Json.encodeToString(p.id)}}"
             }
             "saveNovel" -> runBlocking(Dispatchers.IO) {
@@ -483,7 +540,10 @@ object LanWebServer {
             }
             "generatePages" -> {
                 val pid = str("projectId"); val force = bool("force")
-                val ids = Store.data.project(pid)?.data?.pages?.map { it.id }.orEmpty()
+                val chosen = (obj["pageIds"] as? kotlinx.serialization.json.JsonArray)
+                    ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+                val ids = if (!chosen.isNullOrEmpty()) chosen
+                    else Store.data.project(pid)?.data?.pages?.map { it.id }.orEmpty()
                 launchTask("批量生图（电脑端）") { generatePagesBatch(ids, ::taskProgress, { _, _, _ -> }, pid, force) }
                 "{\"ok\":true,\"started\":true}"
             }
@@ -533,7 +593,7 @@ object LanWebServer {
             }
             "setProjectRatio" -> runBlocking(Dispatchers.IO) {
                 val pid = str("projectId"); val ratio = str("ratio")
-                if (ratio !in setOf("", "3:4", "2:3", "1:1", "4:3", "9:16"))
+                if (ratio !in setOf("", "9:16", "3:4", "1:1", "4:3", "16:9"))
                     return@runBlocking "{\"ok\":false,\"error\":\"不支持的画幅\"}"
                 Store.update(immediate = true) { it.project(pid)?.imageRatio = ratio.orEmpty() }
                 "{\"ok\":true}"
@@ -576,18 +636,21 @@ object LanWebServer {
                 Store.update(immediate = true) { d ->
                     val s = d.settings
                     when (key) {
-                        "imageRatio" -> if (value in setOf("3:4", "2:3", "1:1", "4:3", "9:16")) s.imageRatio = value
+                        "imageRatio" -> if (value in setOf("9:16", "3:4", "1:1", "4:3", "16:9")) s.imageRatio = value
                         "wmNameEnabled" -> s.wmNameEnabled = value.toBoolean()
                         "wmDisclaimerEnabled" -> s.wmDisclaimerEnabled = value.toBoolean()
                         "wmName" -> s.wmName = value
                         "wmDisclaimer" -> s.wmDisclaimer = value
                         "wmPosition" -> if (value in setOf("left", "center", "right")) s.wmPosition = value
-                        "wmFontSize" -> value.toIntOrNull()?.let { s.wmFontSize = it.coerceIn(8, 40) }
-                        "wmOpacity" -> value.toFloatOrNull()?.let { s.wmOpacity = it.coerceIn(0.1f, 1f) }
+                        "wmFontSize" -> value.toIntOrNull()?.let { s.wmFontSize = it.coerceIn(10, 36) }
+                        "wmOpacity" -> value.toFloatOrNull()?.let { s.wmOpacity = it.coerceIn(0f, 1f) }
                         "wmAll" -> s.wmAll = value.toBoolean()
                         "wmFrom" -> value.toIntOrNull()?.let { s.wmFrom = it.coerceAtLeast(1) }
                         "wmTo" -> value.toIntOrNull()?.let { s.wmTo = it.coerceAtLeast(1) }
-                        "styleId" -> s.styleId = value
+                        "styleId" -> {
+                            s.styleId = value
+                            s.style = d.styles.find { it.id == value }?.prompt ?: s.style
+                        }
                         "pageModel" -> s.pageModel = value
                         "assetModel" -> s.assetModel = value
                         "providerId" -> s.providerId = value
@@ -597,9 +660,9 @@ object LanWebServer {
                         "refModel" -> s.refModel = value
                         "reextModel" -> s.reextModel = value
                         "imageModel" -> s.imageModel = value
-                        "maxPanels" -> value.toIntOrNull()?.let { s.maxPanels = it.coerceIn(1, 8) }
+                        "maxPanels" -> value.toIntOrNull()?.let { s.maxPanels = it.coerceIn(1, 9) }
                         "style" -> s.style = value
-                        "imageSize" -> if (value in setOf("1K", "2K", "4K")) s.imageSize = value
+                        "imageSize" -> if (value in setOf("1K", "2K", "3K", "4K")) s.imageSize = value
                         "maxTokens" -> value.toIntOrNull()?.let { s.maxTokens = it.coerceIn(1024, 131072) }
                         "taskConcurrent" -> value.toIntOrNull()?.let { s.taskConcurrent = it.coerceIn(1, 8) }
                         "dialogueStyle" -> if (value in setOf("有花纹", "无花纹")) d.project(pid)?.dialogueStyle = value
@@ -688,6 +751,68 @@ object LanWebServer {
                 }
                 "{\"ok\":true,\"count\":$n}"
             }
+            "setPagePrompt" -> runBlocking(Dispatchers.IO) {
+                val pid = str("projectId"); val pageId = str("pageId")
+                val prompt = str("prompt")?.trim().orEmpty()
+                var found = false
+                Store.update(immediate = true) { d ->
+                    d.project(pid)?.data?.pages?.find { it.id == pageId }?.let {
+                        it.promptOverride = prompt.ifEmpty { null }; found = true
+                    }
+                }
+                if (found) "{\"ok\":true}" else "{\"ok\":false,\"error\":\"页不存在\"}"
+            }
+            "clearPageImage" -> runBlocking(Dispatchers.IO) {
+                val pid = str("projectId"); val pageId = str("pageId")
+                Store.update(immediate = true) { d ->
+                    d.project(pid)?.data?.pages?.find { it.id == pageId }?.let { pg ->
+                        pg.image?.let { ImageRepo.delete(it) }
+                        pg.image = null
+                        pg.panels.forEach { pn -> pn.image?.let { ImageRepo.delete(it) }; pn.image = null }
+                        pg.status = "idle"; pg.error = null
+                    }
+                }
+                "{\"ok\":true}"
+            }
+            "deletePageRow" -> runBlocking(Dispatchers.IO) {
+                val pid = str("projectId"); val pageId = str("pageId")
+                var n = 0
+                Store.update(immediate = true) { d ->
+                    val pages = d.project(pid)?.data?.pages ?: return@update
+                    val pg = pages.find { it.id == pageId } ?: return@update
+                    pg.image?.let { ImageRepo.delete(it) }
+                    pg.panels.forEach { pn -> pn.image?.let { ImageRepo.delete(it) } }
+                    pages.remove(pg); n = 1
+                }
+                "{\"ok\":true,\"count\":$n}"
+            }
+            "exportToFolder" -> {
+                val pid = str("projectId")
+                val proj = Store.data.project(pid) ?: return@handleAction "{\"ok\":false,\"error\":\"项目不存在\"}"
+                val tree = Store.data.settings.exportDirUri
+                if (tree.isBlank() || ctx == null)
+                    return@handleAction "{\"ok\":false,\"error\":\"请先在手机 App 分镜页点「导出到文件夹」→「选择文件夹」授权目标目录\"}"
+                val s = Store.data.settings
+                val all = bool("wmAll", s.wmAll)
+                val o = AlbumExporter.WmOptions(
+                    name = str("wmName") ?: s.wmName,
+                    showName = bool("wmNameEnabled", s.wmNameEnabled),
+                    showDisclaimer = bool("wmDisclaimerEnabled", s.wmDisclaimerEnabled),
+                    disclaimer = str("wmDisclaimer") ?: s.wmDisclaimer,
+                    position = str("wmPosition") ?: s.wmPosition,
+                    fontSize = str("wmFontSize")?.toIntOrNull()?.coerceIn(10, 36) ?: s.wmFontSize,
+                    opacity = str("wmOpacity")?.toFloatOrNull()?.coerceIn(0f, 1f) ?: s.wmOpacity,
+                    from = if (all) 1 else (str("wmFrom")?.toIntOrNull()?.coerceAtLeast(1) ?: s.wmFrom),
+                    to = if (all) Int.MAX_VALUE else (str("wmTo")?.toIntOrNull()?.coerceAtLeast(1) ?: s.wmTo),
+                )
+                launchTask("导出到文件夹（电脑端触发）") {
+                    val res = AlbumExporter.exportToFolder(
+                        ctx!!, android.net.Uri.parse(tree), proj.name, proj.data?.pages.orEmpty(), o,
+                    ) { d, t -> taskProgress("导出 $d/$t") }
+                    val where = if (res.fallbackToRoot) "所选文件夹根目录（系统限制未建子文件夹）" else "「${proj.name}」子文件夹"
+                    taskProgress("成功 ${res.ok}/${res.total}（水印 PNG，$where）")
+                }.let { "{\"ok\":true,\"started\":true}" }
+            }
             "deleteExportedImages" -> {
                 val pid = str("projectId")
                 val projName = Store.data.project(pid)?.name.orEmpty()
@@ -720,40 +845,106 @@ object LanWebServer {
                 val sid = str("id")?.takeIf { it.isNotBlank() } ?: "st_${System.currentTimeMillis()}"
                 val name = str("name")?.trim()?.ifBlank { "新画风" } ?: "新画风"
                 val category = str("category")?.ifBlank { "用户" } ?: "用户"
-                val prompt = str("prompt").orEmpty()
-                val desc = str("description").orEmpty()
+                val prompt = str("prompt")?.trim().orEmpty()
+                val desc = str("description")?.trim().orEmpty()
+                val negative = str("negative")?.trim()?.ifEmpty { null }
                 val enabled = bool("enabled", true)
+                val useRef = bool("useRefImage", false)
+                if (prompt.isEmpty()) return@runBlocking "{\"ok\":false,\"error\":\"请填写风格提示词\"}"
+                var rejected = false
                 Store.update(immediate = true) { d ->
-                    val s = d.styles.find { it.id == sid }
-                    if (s == null) d.styles.add(com.newmanhua.app.model.Style(
+                    val old = d.styles.find { it.id == sid }
+                    if (old?.category == "系统") { rejected = true; return@update }
+                    if (old == null) d.styles.add(Style(
                         id = sid, name = name, category = category, prompt = prompt,
-                        description = desc, enabled = enabled,
+                        description = desc, negative = negative, enabled = enabled, useRefImage = useRef,
                     )) else {
-                        s.name = name; s.category = category; s.prompt = prompt
-                        s.description = desc; s.enabled = enabled
+                        old.name = name; old.category = category; old.prompt = prompt
+                        old.description = desc; old.negative = negative; old.enabled = enabled; old.useRefImage = useRef
                     }
+                    if (!enabled) {
+                        if (d.settings.styleId == sid)
+                            d.settings.styleId = d.styles.find { it.enabled }?.id ?: ""
+                        for (p in d.projects) if (p.styleId == sid) p.styleId = ""
+                    }
+                    if (d.settings.styleId == sid) d.settings.style = prompt
                 }
-                "{\"ok\":true,\"id\":$sid}"
+                if (rejected) "{\"ok\":false,\"error\":\"系统画风不可修改（仅可切换启用状态）\"}"
+                else "{\"ok\":true,\"id\":${Json.encodeToString(sid)},\"message\":\"画风已保存\"}"
+            }
+            "setStyleEnabled" -> runBlocking(Dispatchers.IO) {
+                val sid = str("styleId").orEmpty(); val enabled = bool("enabled", true)
+                Store.update(immediate = true) { d ->
+                    val s = d.styles.find { it.id == sid } ?: return@update
+                    s.enabled = enabled
+                    if (!enabled && d.settings.styleId == sid)
+                        d.settings.styleId = d.styles.find { it.enabled }?.id ?: ""
+                    if (!enabled) for (p in d.projects) if (p.styleId == sid) p.styleId = ""
+                }
+                "{\"ok\":true}"
+            }
+            "setStyleUseRef" -> runBlocking(Dispatchers.IO) {
+                val sid = str("styleId").orEmpty(); val on = bool("enabled", false)
+                var msg = ""
+                Store.update(immediate = true) { d ->
+                    val s = d.styles.find { it.id == sid } ?: return@update
+                    s.useRefImage = on
+                    msg = if (on) if (s.refImage.isNullOrBlank())
+                        "已开启参考图直传：${s.name}（当前无参考图，请先上传或生成参考图后生效）"
+                    else "已开启参考图直传：${s.name}（新生成的资产图/分镜图将附带该画风参考图）"
+                    else "已关闭参考图直传：${s.name}（恢复仅文字提示词约束）"
+                }
+                "{\"ok\":true,\"message\":${Json.encodeToString(msg)}}"
+            }
+            "generateStyleRefTask" -> {
+                val sid = str("styleId").orEmpty()
+                launchTask("生成画风参考图（电脑端）") {
+                    generateStyleRef(sid, ::taskProgress)
+                    taskProgress("画风参考图已生成：${Store.data.styles.find { it.id == sid }?.name.orEmpty()}")
+                }
+                "{\"ok\":true,\"started\":true}"
             }
             "deleteStyle" -> runBlocking(Dispatchers.IO) {
                 val sid = str("styleId").orEmpty()
+                var rejected = false
                 Store.update(immediate = true) { d ->
-                    d.styles.find { it.id == sid }?.let { s ->
-                        s.refImage?.let { ImageRepo.delete(it) }
-                        d.styles.remove(s)
-                    }
-                    if (d.settings.styleId == sid) d.settings.styleId = ""
+                    val s = d.styles.find { it.id == sid } ?: return@update
+                    if (s.category == "系统") { rejected = true; return@update }
+                    s.refImage?.let { ImageRepo.delete(it) }
+                    d.styles.remove(s)
+                    if (d.settings.styleId == sid)
+                        d.settings.styleId = d.styles.find { it.enabled }?.id ?: d.styles.firstOrNull()?.id ?: ""
+                    for (p in d.projects) if (p.styleId == sid) p.styleId = ""
                 }
-                "{\"ok\":true}"
+                if (rejected) "{\"ok\":false,\"error\":\"系统画风不可删除（仅可切换启用状态）\"}"
+                else "{\"ok\":true,\"message\":\"已删除\"}"
             }
             "clearStyleRef" -> runBlocking(Dispatchers.IO) {
                 val sid = str("styleId").orEmpty()
+                var rejected = false
+                var name = ""
                 Store.update(immediate = true) { d ->
-                    d.styles.find { it.id == sid }?.let { s ->
-                        s.refImage?.let { ImageRepo.delete(it) }; s.refImage = null
-                    }
+                    val s = d.styles.find { it.id == sid } ?: return@update
+                    if (s.category == "系统") { rejected = true; return@update }
+                    s.refImage?.let { ImageRepo.delete(it) }
+                    s.refImage = null; name = s.name
                 }
-                "{\"ok\":true}"
+                if (rejected) "{\"ok\":false,\"error\":\"系统画风不可修改（仅可切换启用状态）\"}"
+                else "{\"ok\":true,\"message\":${Json.encodeToString("已清空参考图：$name")}}"
+            }
+            "analyzeStylePreview" -> {
+                val refs = obj["refs"] as? kotlinx.serialization.json.JsonArray
+                val files = refs?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+                    ?.mapNotNull { ImageRepo.abs(it) }
+                    ?.mapNotNull { f -> runCatching { f.readBytes() }.getOrNull() }.orEmpty()
+                if (files.isEmpty()) "{\"ok\":false,\"error\":\"请先选择 1~6 张参考图并上传到手机\"}"
+                else runCatching {
+                    val (name, prompt, negative) = runBlocking {
+                        analyzeStyleFromImages(files.take(6), ::taskProgress)
+                    }
+                    "{\"ok\":true,\"name\":${Json.encodeToString(name)},\"prompt\":${Json.encodeToString(prompt)}," +
+                        "\"negative\":${Json.encodeToString(negative)}}"
+                }.getOrElse { "{\"ok\":false,\"error\":${Json.encodeToString(friendlyError(it.message.orEmpty()))}}" }
             }
             "analyzeStyle" -> {
                 val refs = obj["refs"] as? kotlinx.serialization.json.JsonArray
@@ -764,12 +955,40 @@ object LanWebServer {
                 else launchTask("图解析画风（电脑端）") {
                     val (name, prompt, negative) = analyzeStyleFromImages(files.take(6), ::taskProgress)
                     Store.update(immediate = true) { d ->
-                        d.styles.add(com.newmanhua.app.model.Style(
+                        d.styles.add(Style(
                             id = "st_${System.currentTimeMillis()}", name = name,
                             category = "用户", prompt = prompt, negative = negative,
                         ))
                     }
                 }.let { "{\"ok\":true,\"started\":true}" }
+            }
+            "saveProvider" -> runBlocking(Dispatchers.IO) {
+                val id = str("id")?.takeIf { it.isNotBlank() } ?: "pv_${System.currentTimeMillis()}"
+                val name = str("name")?.trim()?.ifBlank { "新服务商" } ?: "新服务商"
+                val url = str("baseUrl")?.trim().orEmpty()
+                if (url.isEmpty()) return@runBlocking "{\"ok\":false,\"error\":\"请填写 Base URL\"}"
+                val home = str("homepage")?.trim()?.ifEmpty { null }
+                val key = str("apiKey")?.trim().orEmpty()
+                val split = { v: String? -> v.orEmpty().split(",").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList() }
+                Store.update(immediate = true) { d ->
+                    val p = d.providers.find { it.id == id }
+                    if (p == null) d.providers.add(Provider(
+                        id = id, name = name, baseUrl = url, homepage = home, apiKey = key,
+                        chatModels = split(str("chatModels")), imageModels = split(str("imageModels")),
+                        parseChunkChars = str("parseChunkChars")?.toIntOrNull(),
+                        parseConcurrency = str("parseConcurrency")?.toIntOrNull(),
+                        maxTokens = str("maxTokens")?.toIntOrNull(),
+                    )) else {
+                        p.name = name; p.baseUrl = url; p.homepage = home
+                        if (key.isNotEmpty()) p.apiKey = key
+                        str("chatModels")?.let { p.chatModels = split(it) }
+                        str("imageModels")?.let { p.imageModels = split(it) }
+                        str("parseChunkChars")?.toIntOrNull()?.let { p.parseChunkChars = it }
+                        str("parseConcurrency")?.toIntOrNull()?.let { p.parseConcurrency = it }
+                        str("maxTokens")?.toIntOrNull()?.let { p.maxTokens = it }
+                    }
+                }
+                "{\"ok\":true,\"message\":\"服务商已保存\"}"
             }
             "setProviderEnabled" -> runBlocking(Dispatchers.IO) {
                 val id = str("id").orEmpty(); val on = bool("enabled", true)
@@ -823,6 +1042,16 @@ object LanWebServer {
             "cleanOrphanImages" -> runBlocking(Dispatchers.IO) {
                 val n = Store.gcImages()
                 "{\"ok\":true,\"count\":$n}"
+            }
+            "checkUpdate" -> {
+                val c = ctx ?: return@handleAction "{\"ok\":false,\"error\":\"服务未就绪\"}"
+                val info = try { runBlocking { Updater.check(c, false) } } catch (e: Exception) {
+                    return@handleAction "{\"ok\":false,\"error\":${Json.encodeToString(friendlyError(e.message.orEmpty()))}}"
+                }
+                if (info == null) "{\"ok\":true,\"update\":null,\"message\":\"已是最新版本\"}"
+                else "{\"ok\":true,\"update\":{\"versionName\":${Json.encodeToString(info.versionName)}," +
+                    "\"versionCode\":${info.versionCode},\"apkUrl\":${Json.encodeToString(info.apkUrl)}," +
+                    "\"size\":${info.size},\"notes\":${Json.encodeToString(info.notes)}}}"
             }
             else -> "{\"ok\":false,\"error\":\"未知操作：$action\"}"
         }

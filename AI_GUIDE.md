@@ -1014,3 +1014,23 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
 - **服务端补齐**（`web/LanWebServer.kt`）：新增 `/api/names`（AI 起名同步返回四字候选）、`/api/split`（智能断句预览）；扩展 `setSetting` 至 Settings 全字段；新增 `deleteProject`、`reextractAsset(s)`、`regenerateDescriptions`、`enhancePages`、`deleteAllPageImages`、`deletePages`、`deleteExportedImages`、`add/removeBannedWord`、`saveStyle/deleteStyle/clearStyleRef/analyzeStyle`、`setProviderEnabled/deleteProvider/restoreBuiltin/importConfig/testProvider/fetchModels`、`cleanOrphanImages`、`setAssetPrompt`
 - **校验**：页面 7 Tab 与服务端 action 契约逐项核对无缺失；内联 JS `node --check` 通过
 - **边界**：导出到文件夹与删除已导出图片依赖手机 App 已授权的 SAF 目录；服务商 API Key 与模型勾选编辑为安全考虑仍需在手机 App「模型」页完成，电脑端展示脱敏状态
+
+### 一百一十三、电脑浏览器与手机 APK 操作全量对齐（v0.1.220）
+
+- **用户反馈**：v0.1.219 仅对齐区块骨架，仍存在选项值、交互流程与空壳按钮差异，希望电脑浏览器与手机操作一致
+- **服务端选项与白名单修正**（`web/LanWebServer.kt`）：
+  1. 画幅比例统一 APK 口径 `9:16 / 3:4 / 1:1 / 4:3 / 16:9`（此前误含 2:3、缺 16:9）；出图尺寸统一 `1K / 2K / 3K / 4K`；每页最多格数 `1~9`；水印字号 `10~36`、不透明度 `0~100%`
+  2. `setSetting('styleId')` 同步 `settings.style = 画风.prompt`，与 APK `StylePickerRow` 一致；`newProject` 支持直接落库对白样式与版式排版，消除异步竞态
+  3. 模型选项统一 `providerId:model` 格式，按服务商启用与 `modelEnabled` 过滤，与 APK `ModelSelect` 一致
+- **服务端新增 action**：`setPagePrompt`、`clearPageImage`、`deletePageRow`、`generatePages(pageIds)`（按选中页批量）、`exportToFolder`（手机已授权 SAF 目录 + 完整水印/范围/位置参数）、`setStyleEnabled`、`setStyleUseRef`、`generateStyleRefTask`、`analyzeStylePreview`（同步返回解析结果预览，不落库）、`saveProvider`（全字段与 API Key 只写不回显）、`checkUpdate`；`GET /api/prompts`（与手机提示词库逐字一致）、`GET /api/download`（单页带双水印 PNG 下载）
+- **服务端画风一致性**：`saveStyle` 支持简介/负面约束/直传开关；系统画风仅可启停（不可编辑/清空参考图/删除）；停用或删除默认画风时回退到首个启用画风并清项目级 `styleId`
+- **电脑端页面逐项对齐**（`assets/web/index.html`）：
+  1. 小说：智能断句改为「断句预览（未保存）→ 应用到编辑器」；AI 起名每项补「复制」「用作项目名」；项目生成设置弹窗含对白样式/版式排版/本项目画幅
+  2. 资产：卡片补形象提示词「复制」「展开/收起」；新增上传图片库，批量上传不再互相覆盖，可逐张指定目标资产与设定图/参考图
+  3. 分镜：复选框多选按选中页批量生图 + 确认弹窗；「导出到文件夹」完整弹窗（目标目录/范围/水印位置/双水印开关与内容/字号/不透明度）+「导出到手机文件夹」与「下载带水印 PNG 到电脑」双通道；详情弹窗含手改提示词保存/清空页图/删行；更多操作含描述词重生成选项与删页区间表单
+  4. 画风：补齐设为默认/停用启用/上传换参考图/直传开关/清空参考图/生成参考图或用旧图直传重绘/查看画风要求；编辑弹窗含简介/负面约束/直传；图解析结果先预览再「应用到当前编辑」或「新建为画风」
+  5. 模型：服务商卡片补「模型开关 (N)」逐项勾选；编辑弹窗可真实保存名称/Base URL/官网/解析块字数/解析并发/maxTokens/生文生图模型/API Key（密钥不回显）
+  6. 设置：提示词库读取真实模板并支持复制；应用更新展示当前版本与检查新版本结果；水印区仅保留字号/不透明度默认值，与 APK 一致
+- **抽出公共函数**：`export/AlbumExporter.kt` 新增 `watermarkPng(raw, wmText, o)`，供导出到文件夹与电脑端下载复用；`MainScreen.kt` 的 `DESKTOP_PROMPT_TEMPLATES` 改为 `internal` 供服务端提供
+- **校验**：47 项页面 action 与服务端契约逐项核对无缺失；JS 语法检查通过；本地模拟 StoreData + Chromium 无头渲染验证七页均正常出 DOM 且不泄漏密钥；Gradle 8.9 离线签名构建 `versionCode=220 / versionName=0.1.220`，v2 签名通过
+- **边界**：浏览器无法直接写回电脑本地文件夹，因此「导出到手机文件夹」写手机已授权 SAF 目录（需在手机 App 分镜页授权一次），「下载带水印 PNG 到电脑」由浏览器逐页下载到默认下载目录；新版本安装仍需手机 App 内完成

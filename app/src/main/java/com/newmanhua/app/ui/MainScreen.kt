@@ -732,7 +732,7 @@ private fun ExecutionDialog(
 }
 
 /** 桌面端内置提示词模板（逐字对齐 web App.tsx DESKTOP_PROMPTS；仅供展示与复制，实际生词/生图由代码自动组装） */
-private val DESKTOP_PROMPT_TEMPLATES = listOf(
+internal val DESKTOP_PROMPT_TEMPLATES = listOf(
     "分镜描述词 · 简洁旁白版" to "分镜" to
         "生成专业的多镜头结构。台词使用气泡样式标注，只显示纯中文台词内容部分；旁白或画外音使用方框样式标注，只显示纯中文旁白内容部分。气泡内中文字号统一偏大，约占气泡高度六成，全部气泡字号一致。无旁白 / 无对白 / 无拟声 / 无弹幕。画风与中文标注规则出图。",
     "分镜描述词 · 花纹旁白版" to "分镜" to
