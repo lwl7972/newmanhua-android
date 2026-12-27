@@ -669,7 +669,7 @@ suspend fun generateStyleRef(styleId: String, onProgress: (String) -> Unit): Str
     val directRef = if (style.useRefImage) oldRef?.let { ImageRepo.dataUriForRef(it) } else null
     onProgress(if (directRef != null)
         "用旧参考图直传生成画风参考图「${style.name}」" else "生成画风参考图「${style.name}」")
-    val prompt = Prompts.buildStyleRefPrompt(style.name, style.prompt, withRef = directRef != null)
+    val prompt = Prompts.buildStyleRefPrompt(style.name, style.prompt, style.negative, withRef = directRef != null)
     val ref = retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
         generateImage(provider, model, prompt, settings.imageSize, "3:4",
             listOfNotNull(directRef), "styles", "style_${style.id}_${style.name}")
