@@ -807,7 +807,7 @@ object Prompts {
     /** 现代题材头身比下限：解析模型常把校园/都市少年少女读成 2~3 头身幼儿，
      *  命中现代题材且画风头身比低于该下限时，生成侧按少年体型兜底（只抬高不压低）。
      *  《拉扯开智》实测：5 张现代校园页解析成「青少年 2.5~3 头身」，画风参考图与资产图全变小孩。 */
-    private const val MODERN_HEAD_FLOOR = 4.3f
+    private const val MODERN_HEAD_FLOOR = 5f
 
     /** 上下身比例按画风头身比折算：替代原先写死的「腰线 55%~60%、黑细线腿 40%~45%」。
      *  起因：那条只适用于 3 头身萌体型，画风写 5~6 头身的少年角色会被硬压成大头娃娃＋短腿，
@@ -815,16 +815,16 @@ object Prompts {
     private fun bodyProportionRule(style: String, costume: String = "", minHeads: Float = 0f): String {
         val parsed = headCountRange(style)
         // 画风条没写头身比时，火柴肢/极简五官漫风默认按少年比例 4.5~5 头身——否则模型会按「Q 版」常识画成 2~3 头身幼儿
-        val r = parsed ?: (if (isStickFigureStyle(style)) 4.5f to 5f else return "")
+        val r = parsed ?: (if (isStickFigureStyle(style)) 5f to 6f else return "")
         val noNumberNote = if (parsed == null)
-            "（本画风未写头身比：火柴肢/极简五官漫风一律按 4.5~5 头身绘制，严禁三头身以下大头娃娃）"
+            "（本画风未写头身比：按正常人体比例 5~6 头身绘制，火柴肢只是简化四肢画法、不压缩身高，严禁三头身以下大头娃娃）"
         else ""
         val modern = MODERN_STYLE_RE.containsMatchIn(style + " " + costume)
         val base = if (modern && r.second < MODERN_HEAD_FLOOR) MODERN_HEAD_FLOOR else 0f
         val floor = if (minHeads > maxOf(base, r.second)) minHeads else base
         val max = maxOf(r.second, floor)
         val floorNote = if (floor <= 0f) "" else if (minHeads > maxOf(base, r.second))
-            "（画风条写的 ${fmtNum(r.first)}~${fmtNum(r.second)} 头身低于本图所需体型下限，按 ${fmtNum(floor)} 头身下限执行——成年角色 5 头身、学生/少年 4.6 头身、现代画风参考图 4.8 头身；前后如有更低的头身比数字一律以本条为准）"
+            "（画风条写的 ${fmtNum(r.first)}~${fmtNum(r.second)} 头身低于本图所需体型下限，按 ${fmtNum(floor)} 头身下限执行——成年角色 5.5 头身、学生/少年 5 头身、现代画风参考图 5.2 头身；前后如有更低的头身比数字一律以本条为准）"
         else
             "（画风条写的 ${fmtNum(r.first)}~${fmtNum(r.second)} 头身低估了现代题材的少年少女，那是幼儿比例，本轮按 ${fmtNum(floor)} 头身下限执行，前后如有更低的头身比数字一律以本条为准）"
         val band = when {
@@ -867,8 +867,8 @@ object Prompts {
         val adult = (h != null && h >= 168) || (age != null && age >= 18) || ADULT_TEXT_RE.containsMatchIn(text)
         val teen = TEEN_TEXT_RE.containsMatchIn(text)
         return when {
-            adult -> 5f
-            teen -> 4.6f
+            adult -> 5.5f
+            teen -> 5f
             else -> 0f
         }
     }
@@ -882,10 +882,10 @@ object Prompts {
         val teen = lowestWith(Regex("(?:青少年?|少年|少女|中学生|高中生)[^。；，]{0,24}头身[^。；]*"))
         val adult = lowestWith(Regex("(?<!未)(?:成年人?|成人)[^。；，]{0,24}头身[^。；]*"))
         return when {
-            teen != null && teen < 3.4f ->
-                "上一版把头身比写低了：图中青少年/少年/少女是少年体型，不是幼儿，青少年档不得低于 3.5 头身。请按「头顶到脚底总身高 ÷ 头长」重新数一遍，只修正头身比与上下身比例（腰线位置、腿长占比），其余画法与场景描述保持原样，重新输出完整 JSON。"
-            adult != null && adult < 3.9f ->
-                "上一版把头身比写低了：成年角色不得低于 4 头身。请按「头顶到脚底总身高 ÷ 头长」重新数一遍，只修正头身比与上下身比例，其余保持原样，重新输出完整 JSON。"
+            teen != null && teen < 4.6f ->
+                "上一版把头身比写低了：图中青少年/少年/少女是少年体型，不是幼儿，青少年档不得低于 5 头身。请按「头顶到脚底总身高 ÷ 头长」重新数一遍，只修正头身比与上下身比例（腰线位置、腿长占比），其余画法与场景描述保持原样，重新输出完整 JSON。"
+            adult != null && adult < 5f ->
+                "上一版把头身比写低了：成年角色不得低于 5.5 头身。请按「头顶到脚底总身高 ÷ 头长」重新数一遍，只修正头身比与上下身比例，其余保持原样，重新输出完整 JSON。"
             else -> null
         }
     }
@@ -977,7 +977,7 @@ object Prompts {
         if (Regex("青少年?与成(年|人)|成(年|人)与青少年?").containsMatchIn(prompt))
             w += "头身比把青少年与成人并成一档，建议拆开写"
         if (negative.isBlank()) w += "没有负面约束，写实五指手等常见缺陷不会被排除"
-        styleRatioFixHint(prompt)?.let { w += "头身比偏低（青少年<3.5、成人<4），已按纠正说明重算；仍偏低请手动改高" }
+        styleRatioFixHint(prompt)?.let { w += "头身比偏低（青少年<5、成人<5.5），已按纠正说明重算；仍偏低请手动改高" }
         return w
     }
 
@@ -1094,7 +1094,7 @@ object Prompts {
         else ""
         // 头身比按画风写的数字折算（Q 版 ≠ 幼儿：5~6 头身的少年不能被画成三头身大头娃娃）；
         // 参考图是画风门面，现代题材再抬高到 4.8 头身下限，避免样张人物仍是大头娃娃
-        val refMinHeads = if (MODERN_STYLE_RE.containsMatchIn(prompt + " " + costume.orEmpty())) 4.8f else 0f
+        val refMinHeads = if (MODERN_STYLE_RE.containsMatchIn(prompt + " " + costume.orEmpty())) 5.2f else 0f
         val proportionRule = bodyProportionRule(prompt, costume.orEmpty(), refMinHeads)
         // 直传重绘走 images/edits 时，模型默认把输入图当底图改；任务类型写在最前，中文长段规则在后强化
         val redrawHead = if (withRef)
