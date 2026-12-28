@@ -1082,6 +1082,7 @@ object Prompts {
         else if (COSTUME_ERA_KW.count { it.second.containsMatchIn(costume) } >= 2)
             w += "服装体系被写成跨时代混搭，建议改为单一体系"
         if (limbs.contains("不确定")) w += "四肢体系未能判定（参考图多为近景），已在画风文字里留空，请在画风卡手动确认是否火柴肢"
+        if (!Regex("色彩基调|主色相").containsMatchIn(prompt)) w += "缺色彩基调（主色相/饱和度），出图色调容易偏离参考图"
         styleRatioFixHint(prompt)?.let { w += "头身比偏低（青少年<5、成人<5.5），已按纠正说明重算；仍偏低请手动改高" }
         styleLimbRatioFixHint(prompt)?.let { w += "缺上下身比例（腰线位置/腿长占比），已补写重算；仍缺请手动加一句" }
         return w

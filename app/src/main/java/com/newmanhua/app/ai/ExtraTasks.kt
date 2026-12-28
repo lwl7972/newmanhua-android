@@ -774,4 +774,3 @@ suspend fun generateStyleRef(styleId: String, onProgress: (String) -> Unit): Str
     if (oldRef != null && oldRef != ref) ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(oldRef)))
     ref
 }
-        if (!Regex("色彩基调|主色相").containsMatchIn(prompt)) w += "缺色彩基调（主色相/饱和度），出图色调容易偏离参考图"
