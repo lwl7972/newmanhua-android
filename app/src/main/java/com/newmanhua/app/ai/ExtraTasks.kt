@@ -52,6 +52,7 @@ suspend fun regenerateDescs(projectId: String, clearOverride: Boolean, onProgres
                 project.dialogueStyle.ifBlank { "有花纹" },
                 project.layoutStyle.ifBlank { "适当斜切" },
                 styleText,
+                Prompts.costumeTable(data.characters),
             )
             val got = retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
                 onProgress("重生成描述词 ${b + 1}-$end/${shots.size}")

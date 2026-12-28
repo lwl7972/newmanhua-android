@@ -407,6 +407,7 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
             project.dialogueStyle.ifBlank { "有花纹" },
             project.layoutStyle.ifBlank { "适当斜切" },
             styleText,
+            Prompts.costumeTable(project.data?.characters ?: emptyList()),
         )
         val got = retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
             onProgress("生成分镜描述词 ${b + 1}-$end/${shots.size}")
@@ -579,7 +580,7 @@ suspend fun generateAssetImage(
         }
     }
     val refPurpose = when (asset.type) {
-        "character" -> "仅用于保持人物长相与形象的一致性，发型长短、脸型轮廓与五官以该角色参考图及设定为准，不受画风参考图发型影响"
+        "character" -> "仅用于保持人物长相与形象的一致性，发型长短、脸型轮廓与五官以该角色参考图及设定为准；参考图只核对长相，绝不照抄它身上的衣服、鞋与配饰——本页服装以画面文字与该角色造型的文字设定为准，文字写了什么就画什么"
         "scene" -> "仅用于保持场景环境与陈设布局的一致性"
         else -> "仅用于保持道具造型与材质的一致性"
     }
