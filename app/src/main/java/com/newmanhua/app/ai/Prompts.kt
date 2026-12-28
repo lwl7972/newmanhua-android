@@ -982,9 +982,28 @@ object Prompts {
     fun isAncientStyle(text: String?): Boolean = ANCIENT_STYLE_RE.containsMatchIn(text ?: "")
 
     /** 服装体系标签规整：去空白与引号、超 16 字截断；「不限/任意/无/无特定」视为未指定（返回空串） */
+    /** 服装体系关键词分档：按优先级排列，越靠前越优先（款式特征越硬）
+     *  起因：解析把「洛丽塔洋装」的人物配上现代街景，写成「现代日常与欧式混搭」，
+     *  这类跨时代并列标签会让服装规则两头落空，出图退回普通日常款。 */
+    private val COSTUME_ERA_KW = listOf(
+        "欧式宫廷" to Regex("欧式|宫廷|维多利亚|洛丽塔|洋装|礼裙|束腰|蕾丝"),
+        "国风古装" to Regex("国风|古风|古装|汉服|汉元素|襦裙|曲裾|旗袍|仙侠|武侠"),
+        "奇幻长袍" to Regex("奇幻|长袍|法师|魔法|精灵"),
+        "军装制服" to Regex("军装|制服|水手服"),
+        "赛博机能" to Regex("赛博|机能|科幻|未来|朋克"),
+        "校园制服" to Regex("校园|学院|校服|学生"),
+        "现代日常" to Regex("现代|日常|都市|通勤|职场|运动|休闲|牛仔"),
+    )
+
     fun normalizeCostume(raw: String?): String {
         val c = (raw ?: "").trim().trim('"', '“', '”', '「', '」', '【', '】').take(16)
-        return if (Regex("^(不限|任意|无|无特定|未指定|none|any)$", RegexOption.IGNORE_CASE).containsMatchIn(c)) "" else c
+        if (Regex("^(不限|任意|无|无特定|未指定|none|any)$", RegexOption.IGNORE_CASE).containsMatchIn(c)) return ""
+        // 跨时代并列（A 与 B 混搭）：只保留优先级最高的单一体系，避免服装规则互相抵消
+        if (c.contains("与") || c.contains("和") || c.contains("加") || c.contains("混搭")) {
+            val hits = COSTUME_ERA_KW.filter { it.second.containsMatchIn(c) }.map { it.first }
+            if (hits.size >= 2) return hits.first()
+        }
+        return c
     }
 
     /** 解析结果的负面约束清洗：气泡/字幕框是分镜必须画的元素，不能进画风负面约束。
@@ -1007,7 +1026,7 @@ object Prompts {
     }
 
     /** 解析结果的结构性自检（只提示不改写）：rubric 的硬性项缺了会让后续资产/分镜出图漂移 */
-    fun stylePromptWarnings(prompt: String, negative: String): List<String> {
+    fun stylePromptWarnings(prompt: String, negative: String, costume: String = ""): List<String> {
         val w = mutableListOf<String>()
         if (!Regex("场景/背景|背景：").containsMatchIn(prompt)) w += "缺「场景/背景：」句，场景会按默认厚涂漂移"
         if (Regex("火柴肢|火柴人").containsMatchIn(prompt) &&
@@ -1016,6 +1035,9 @@ object Prompts {
         if (Regex("青少年?与成(年|人)|成(年|人)与青少年?").containsMatchIn(prompt))
             w += "头身比把青少年与成人并成一档，建议拆开写"
         if (negative.isBlank()) w += "没有负面约束，写实五指手等常见缺陷不会被排除"
+        if (costume.isBlank()) w += "服装体系为空（不限），出图会退回普通日常款"
+        else if (COSTUME_ERA_KW.count { it.second.containsMatchIn(costume) } >= 2)
+            w += "服装体系被写成跨时代混搭，建议改为单一体系"
         styleRatioFixHint(prompt)?.let { w += "头身比偏低（青少年<5、成人<5.5），已按纠正说明重算；仍偏低请手动改高" }
         return w
     }

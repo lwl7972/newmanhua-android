@@ -697,7 +697,7 @@ suspend fun analyzeStyleFromImages(images: List<ByteArray>, onProgress: (String)
         if (prompt.isEmpty()) throw IllegalStateException("画风解析结果为空")
         // 服装体系：解析模型看过图，标签由它给最准；通用约束，任何体系（现代/校园/古装/赛博…）都走同一套规则
         val costume = Prompts.normalizeCostume(textOf(obj["costume"]))
-        val warnings = Prompts.stylePromptWarnings(prompt, negative)
+        val warnings = Prompts.stylePromptWarnings(prompt, negative, costume)
         if (warnings.isNotEmpty()) onProgress("自检提示：${warnings.joinToString("；")}")
         StyleAnalysis(name, prompt, negative, costume)
     }
