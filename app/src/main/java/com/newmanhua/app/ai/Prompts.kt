@@ -493,9 +493,9 @@ object Prompts {
             .replace("[\$2]", sceneName)
             .replace("[\$3]", envText)
         val styleHead = if (styleText.isNotBlank())
-            "【唯一画法依据·画风全文】场景/背景的线条、上色、配色、光影与质感一律严格按下面这份画风全文执行；若画风全文未单独写明场景画法，则沿用与人物同一套线条、上色与质感体系，禁止套用写实厚涂默认风格。\n画风全文：\n$styleText\n\n"
+            "【唯一画法依据·画风全文】场景的线条、描边、上色技法、光影处理方式与质感一律严格按下面这份画风全文执行，配色只取其中的饱和度区间、色相按场景真实环境色；若画风全文未单独写明场景画法，则沿用与人物同一套线条、上色与质感体系，禁止套用写实厚涂默认风格。\n画风全文：\n$styleText\n\n"
         else ""
-        return styleHead + BACKGROUND_PALETTE_RULE + tpl
+        return styleHead + SCENE_NATURAL_PALETTE_RULE + tpl
     }
 
     fun buildDesktopCharacterSheetPrompt(
@@ -756,6 +756,13 @@ object Prompts {
         "按场景与情绪确定光源方向与明暗渐变（可用侧光、逆光、光斑、浅景深等层次手段，但不得锁死某一种光效），避免均匀平光；" +
         "同一组多格/多页共用同一温调与色系，允许明暗与点缀色随情绪变化，严禁把某一份参考图或某一页的配色复制成全篇固定背景。\n"
 
+    /** 场景资产配色·自然固有色：只借画风的线条/上色技法/质感，不借画风（或画风参考图、人物设定板）的色调与滤镜。
+     *  起因：解析出的画风带着参考图那套蓝紫/粉雾色调，场景资产（宿舍、走廊）被整片染成同一色偏，用户要的只是画风 */
+    private const val SCENE_NATURAL_PALETTE_RULE =
+        "【场景配色·自然固有色·只借画法不借色调·最高优先级】本图是场景资产：配色按场景自身的真实环境色与光照呈现（日光/室内灯光下墙面、地面、家具、布艺、玻璃、金属、植被的固有色），明暗按光源方向自然过渡；" +
+        "画风只提供线条、描边、上色技法（厚涂/平涂/笔触质感）、光影处理方式与饱和度区间，严禁把画风参考图、人物设定板或画风文字里举例的色调、滤镜、色偏、主色倾向整片套到场景上——" +
+        "不得整体偏蓝紫、偏粉、偏青灰或统一罩一层色雾，除非该场景自身设定就是这种固有色（如夜戏、霓虹、地下室）；同一场景的不同角度保持同一套自然光，不同场景各按环境色呈现，不统一压成一个色偏。\n"
+
     /** 画风强制前缀：资产设定板与分镜生图共用，与角色设定板同口径把画风全文前置为唯一画法依据；
      *  也用于手改提示词分支，避免手改词绕过画风规则导致分镜画风漂移 */
     fun styleEnforcementPrefix(styleText: String): String {
@@ -805,14 +812,16 @@ object Prompts {
     /** 上下身比例按画风头身比折算：替代原先写死的「腰线 55%~60%、黑细线腿 40%~45%」。
      *  起因：那条只适用于 3 头身萌体型，画风写 5~6 头身的少年角色会被硬压成大头娃娃＋短腿，
      *  参考图与资产图都跟着变小孩。 */
-    private fun bodyProportionRule(style: String, costume: String = ""): String {
+    private fun bodyProportionRule(style: String, costume: String = "", minHeads: Float = 0f): String {
         val r = headCountRange(style) ?: return ""
         val modern = MODERN_STYLE_RE.containsMatchIn(style + " " + costume)
-        val floor = if (modern && r.second < MODERN_HEAD_FLOOR) MODERN_HEAD_FLOOR else 0f
+        val base = if (modern && r.second < MODERN_HEAD_FLOOR) MODERN_HEAD_FLOOR else 0f
+        val floor = if (minHeads > maxOf(base, r.second)) minHeads else base
         val max = maxOf(r.second, floor)
-        val floorNote = if (floor > 0f)
+        val floorNote = if (floor <= 0f) "" else if (minHeads > maxOf(base, r.second))
+            "（画风条写的 ${fmtNum(r.first)}~${fmtNum(r.second)} 头身低于该角色设定所需——成年角色 5 头身、学生/少年 4.6 头身，按该下限执行，前后如有更低的头身比数字一律以本条为准）"
+        else
             "（画风条写的 ${fmtNum(r.first)}~${fmtNum(r.second)} 头身低估了现代题材的少年少女，那是幼儿比例，本轮按 ${fmtNum(floor)} 头身下限执行，前后如有更低的头身比数字一律以本条为准）"
-        else ""
         val band = when {
             max <= 3.2f -> "腰线（上衣下摆/裙摆/裤脚顶端）落在全身 55%~62%，双腿（至脚底或黑圆球底）占 38%~45%（约 1.3~1.6 头身腿）"
             max <= 4.2f -> "腰线落在全身 50%~56%，双腿占 44%~50%"
@@ -824,10 +833,42 @@ object Prompts {
             "本画风头身比已达 ${fmtNum(r.first)}~${fmtNum(max)}，角色是少年/青少年或成年体型：$headCap，肩宽明显大于头宽、脖子可见，严禁画成三头身大头娃娃、幼儿脸或幼态大眼萌娃；宽松外套、蓬松头发、长裙只能缩小体积，绝不允许用压缩腿长或放大头部来容纳"
         else
             "按画风写明的头身比绘制：$headCap，不得擅自拉长成写实成人头身，也不得再压成更极端的极端大头"
-        return "【上下身比例·按画风头身比折算·最高优先级】本页执行头身比 ${fmtNum(r.first)}~${fmtNum(max)} 头身$floorNote：$band；衣服长度服从该腰线（上衣下摆不越过腰线、长裙不得垂到小腿以下）。$posture；同一页所有角色保持同一套比例，全身入画时等比缩放整个人物。\n"
+        return "【上下身比例·按画风头身比折算·最高优先级】本图执行头身比 ${fmtNum(r.first)}~${fmtNum(max)} 头身$floorNote：$band；衣服长度服从该腰线（上衣下摆不越过腰线、长裙不得垂到小腿以下）。$posture；同一页所有角色保持同一套比例，全身入画时等比缩放整个人物。\n"
     }
 
-    /** 解析结果头身比体检：模型常凭「Q 版=2~3 头身」的常识低估少年/成人档，命中时返回纠正提示用于一次定向重试 */
+    private val ADULT_TEXT_RE = Regex("成年|成人|父亲|母亲|爸爸|妈妈|老师|医生|经理|总裁|老板|教授|大叔|大婶|中年|老年|老爷爷|老奶奶")
+    private val TEEN_TEXT_RE = Regex("学生|高中|中学|初中|校园|少年|少女|青少年|大一|大二|大三|大学|新生")
+
+    private fun heightCm(text: String): Int? {
+        Regex("身高\\D{0,4}(\\d{2,3})\\s*(?:厘米|cm|CM|公分)").find(text)?.let {
+            it.groupValues[1].toIntOrNull()?.let { v -> if (v in 120..230) return v }
+        }
+        Regex("身高\\D{0,4}([12])\\.(\\d{2})\\s*(?:米|m)").find(text)?.let {
+            val v = (it.groupValues[1].toInt() * 100) + it.groupValues[2].toInt()
+            if (v in 120..230) return v
+        }
+        return null
+    }
+
+    private fun ageOf(text: String): Int? =
+        Regex("(?:年龄|年纪)[^\\d]{0,4}(\\d{1,3})").find(text)?.groupValues?.get(1)?.toIntOrNull()
+            ?: Regex("(\\d{1,2})\\s*岁").find(text)?.groupValues?.get(1)?.toIntOrNull()
+
+    /** 角色体型下限：解析出的画风头身比常把成年人也画成 3~4 头身（看着像小孩），
+     *  这里按角色设定的年龄/身高给下限——身高 170cm 以上或成年的按 5 头身，学生/少年按 4.6 头身。 */
+    private fun characterMinHeads(text: String): Float {
+        val h = heightCm(text)
+        val age = ageOf(text)
+        val adult = (h != null && h >= 168) || (age != null && age >= 18) || ADULT_TEXT_RE.containsMatchIn(text)
+        val teen = TEEN_TEXT_RE.containsMatchIn(text)
+        return when {
+            adult -> 5f
+            teen -> 4.6f
+            else -> 0f
+        }
+    }
+
+    /** 解析结果头身比体检    /** 解析结果头身比体检：模型常凭「Q 版=2~3 头身」的常识低估少年/成人档，命中时返回纠正提示用于一次定向重试 */
     fun styleRatioFixHint(prompt: String): String? {
         fun lowestWith(keyword: Regex): Float? = keyword.findAll(prompt)
             .flatMap { m -> Regex("\\d+(?:\\.\\d+)?").findAll(m.value).mapNotNull { it.value.toFloatOrNull() } }
@@ -1118,19 +1159,22 @@ object Prompts {
         val desc = sanitizeForImage(stripBannedMarks(asset.prompt))
         if (asset.type == "character") {
             val stick = stickLimbOverride(style)
+            // 体型下限按角色设定（年龄/身高）算：成年男性常被画成 3~4 头身小孩，这里兜到 5 头身
+            val proportionRule = bodyProportionRule(style, costume = "", minHeads = characterMinHeads("$anchor $desc ${asset.brief.orEmpty()}"))
             if (!sheet) {
-                return "${stick}${mixedStyleRule(style, "全身")}角色设定立绘，全身正面站姿，自然放松。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}浅灰纯色背景，光线均匀，高清细节。$NO_TEXT"
+                return "${stick}${proportionRule}${mixedStyleRule(style, "全身")}角色设定立绘，全身正面站姿，自然放松。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}浅灰纯色背景，光线均匀，高清细节。$NO_TEXT"
             }
             val extraRules = listOf(mixedSheetRule(style), faceConsistencyRule(style)).filter { it.isNotBlank() }.joinToString("\n")
-            val head = if (stick.isNotBlank() || extraRules.isNotBlank()) "$stick$extraRules\n\n" else ""
+            val head = if (stick.isNotBlank() || extraRules.isNotBlank() || proportionRule.isNotBlank())
+                "$stick$proportionRule$extraRules\n\n" else ""
             return head + buildDesktopCharacterSheetPrompt(sanitizeForImage(asset.name), sanitizeForImage(asset.brief.orEmpty()), anchor, style, "3:2")
         }
         if (asset.type == "scene") {
             val sceneStyleHead = if (style.isNotBlank())
-                "【唯一画法依据·画风全文】场景/背景的线条、上色、配色、光影与质感严格按下面画风全文执行；画风未单独写明场景画法时，沿用与人物同一套线条、上色与质感体系，禁止套用写实厚涂默认风格。\n画风全文：\n$style\n"
+                "【唯一画法依据·画风全文】场景的线条、描边、上色技法、光影处理方式与质感严格按下面画风全文执行；配色只取该画风允许的饱和度区间，具体色相一律按场景真实环境色（见【场景配色】条），画风或画风参考图举例的具体色调不外溢到场景；画风未单独写明场景画法时，沿用与人物同一套线条、上色与质感体系，禁止套用写实厚涂默认风格。\n画风全文：\n$style\n"
             else ""
             if (!sheet) {
-                return "$SCENE_NO_PEOPLE${sceneStyleHead}${BACKGROUND_PALETTE_RULE}漫画场景空镜设定图。场景：$desc。${OBJECT_STYLE_NOTE}画面充满整张画布，边缘到边缘，上下左右不留白边、不加边框。构图完整、光照自然，高清细节。$NO_TEXT"
+                return "$SCENE_NO_PEOPLE${sceneStyleHead}${SCENE_NATURAL_PALETTE_RULE}漫画场景空镜设定图。场景：$desc。${OBJECT_STYLE_NOTE}画面充满整张画布，边缘到边缘，上下左右不留白边、不加边框。构图完整、光照自然，高清细节。$NO_TEXT"
             }
             // 最高优先级纯空镜规则前置，防止环境描述里的「学生/老师」或画风参考图带的人物被画进场景资产
             return "$SCENE_NO_PEOPLE\n" + buildDesktopScenePrompt(style, sanitizeForImage(asset.name), desc.ifBlank { anchor })
