@@ -1182,6 +1182,7 @@ object Prompts {
             // 比例条款放在最前会被长模板稀释，这里在末尾再压一条自检式复述（模型对末尾指令权重更高）
             val tail = if (proportionRule.isNotBlank())
                 "\n\n【成图自检·比例·最后执行】出图前按这四条核对整张设定板：① 裤腰在全身高度约一半处，衬衫下摆只到裤腰、不盖住臀部大半；② 裤裆到鞋底这一段，与「下巴到裤腰」那一段长度接近（下半身不许明显长过上半身）；③ 裤管从腰线一路包到鞋口，裤脚下面直接接鞋，绝不露出细长的黑细线小腿；④ 头高不小于全身的 1/6.5、头宽约为肩宽一半。哪一条不达标就重画到达标，宁可腿短一点也不能腿长。"
+            else ""
             return head + buildDesktopCharacterSheetPrompt(sanitizeForImage(asset.name), sanitizeForImage(asset.brief.orEmpty()), anchor, style, "3:2") + tail
         }
         if (asset.type == "scene") {
