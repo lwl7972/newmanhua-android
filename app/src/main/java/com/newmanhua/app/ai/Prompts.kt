@@ -376,7 +376,7 @@ object Prompts {
     /** 角色穿着表：分镜描述词生成与生图提示词共用，保证「同一角色全篇同一套穿着」有唯一文字来源 */
     fun costumeTable(chars: List<Asset>): String = chars.joinToString("；") { c ->
         val cos = costumeOf(c)
-        "「${c.name}」=${if (cos.isNotEmpty()) cos else "按造型文字与常识穿着（长裤/长裙画到踝，不露细黑线腿）"}"
+        "「${c.name}」=${if (cos.isNotEmpty()) cos else "未写服装：长袖上衣＋长裤或长裙（到踝）＋鞋，手臂与腿全部被衣物覆盖，不露细黑线腿与肉色四肢"}"
     }
 
     fun buildFjcMessages(
@@ -397,7 +397,7 @@ object Prompts {
             "- 台词内容写「台词：内容」——画面中以气泡样式呈现，不带角色名前缀\n" +
             "- 【】内的心声写「心声：内容」——以内心气泡（虚线/云朵气泡）呈现\n" +
             "【心声归属铁律·最高优先级】心声（【】）必须画**发出这段心声的角色**，不是默认画叙述者「我」：若原文设定「我」能听到某人的心声，则【】里的内容是被听到心声那个人的心理活动——心声里用「她/这小模样」等第三人称指代「我」、或以「我」自称说要帮「她」，都是心声发出者的视角，该格画面主体必须是这位发出者（在描述词中明确写出其姓名），听到心声的人只能作为次要元素或背景；只有叙述者本人亲历的感叹/心理才画「我」。禁止出现「心声是男主的、画面却画成女主」的错配。\n" +
-            "【画面服装锁定·最高优先级】每个在场角色的穿着必须逐格写进描述词：格式为「角色名＋上装（颜色材质款式）＋下装（颜色款式）＋鞋/配饰要点」，不能只写动作与表情。【穿着唯一来源】user 里【角色穿着表】写明的穿着；表里没有的角色才按剧情合理穿着。同一角色全篇同一套穿着，场景变化不换装，只有原文明确写换装/洗衣/替换时才能变；多人同框各穿各的，禁止把 A 的服饰或配饰画到 B 身上（如星星发卡只能戴在设定里写明有发卡的角色头上）。禁止写「穿着校服/穿着休闲装」这类没颜色的笼统词，必须写出主色与款式。\n" +
+            "【画面服装锁定·最高优先级】每个在场角色的穿着必须逐格写进描述词：格式为「角色名＋上装（颜色材质款式）＋下装（颜色款式）＋鞋/配饰要点」，不能只写动作与表情。【穿着唯一来源】user 里【角色穿着表】写明的穿着；表里没有的角色才按剧情合理穿着。同一角色全篇同一套穿着，场景变化不换装，只有原文明确写换装/洗衣/替换时才能变；多人同框各穿各的，禁止把 A 的服饰或配饰画到 B 身上（如星星发卡只能戴在设定里写明有发卡的角色头上）。禁止写「穿着校服/穿着休闲装」这类没颜色的笼统词，必须写出主色与款式。表里没有、或原文没写服装时，默认写「长袖上衣＋长裤或长裙（到踝）＋鞋」，让手臂与腿被衣物遮住，不要写短袖短裤短裙。\n" +
             "- 拟声词写「拟声：词」\n" +
             "- 本条没有的类别写「无旁白」「无台词」「无拟声」；描述词里禁止英文\n" +
             "【版式】格子" + (if (skew) "适当斜切排布（错落有致）" else "完全正切排布（整齐网格）") + "；每条分镜的格数严格等于该条原文行数（一句一格），禁止多画或少画格子。" +
@@ -716,7 +716,7 @@ object Prompts {
             )
         }
         if (chars.isNotEmpty()) refParts.add(
-            "【身份对应】" + chars.joinToString("；") { "「${it.name}」=长相：${appearanceOf(it).ifEmpty { "见参考图" }}；穿着：${costumeOf(it).ifEmpty { "按造型文字" }}" } +
+            "【身份对应】" + chars.joinToString("；") { "「${it.name}」=长相：${appearanceOf(it).ifEmpty { "见参考图" }}；穿着：${costumeOf(it).ifEmpty { "长袖上衣＋长裤或长裙到踝＋鞋（默认穿着，覆盖手臂与腿）" }}" } +
                 "；参考图只核对长相与发型发色，服装、鞋与配饰不照抄参考图：本格画面文字写了谁的什么衣服就以文字为准，没写才用上面的造型文字；身体画法一律按画风铁律"
         )
         val noImgNotes = mutableListOf<String>()
@@ -772,6 +772,10 @@ object Prompts {
         )
     }
 
+    /** 默认穿着铁律：分镜/资产没写服装时的兜底——长袖＋长裤或长裙到踝，四肢被衣物覆盖，
+     *  既不裸露四肢，也不出现「短裤/短裙＋细黑线腿」的怪异组合；文字写明服装时以文字为准 */
+    const val DEFAULT_DRESS_RULE =
+        "【默认穿着·覆盖四肢·最高优先级】当画面文字或角色设定没有写明具体服装时，一律给角色画「长袖上衣（长袖 T 恤/衬衫/毛衣/卫衣/外套）＋长裤或长裙（裤脚、裙摆到脚踝附近）＋鞋」这一套完整穿着，手臂与腿必须被衣物覆盖，只在袖口露出双手、鞋口露出鞋；严禁短袖＋短裤/短裙之后接出裸露的四肢，严禁用细黑线腿或肉色腿脚充当「没穿裤子的下半身」。文字已写明服装时以文字为准（含短袖、短裤、短裙、泳装、睡衣等款式），本条只作兜底：写明的服装本身较短时，露出的手臂与腿仍须按画风的比例与画法绘制，不得单独拉长。"
     private const val NO_TEXT = "画面中绝对不要出现任何文字、字母、数字或水印。"
 
     /** 画风统一画法与参考图内容分工（资产图/分镜图共用）：压过参考图像素风格，避免资产图把画风带偏 */
@@ -812,7 +816,7 @@ object Prompts {
         val shotRule = if (Regex("景别切换|按镜头景别|按画面景别").containsMatchIn(styleText))
             "【逐格景别】五官按景别切换：近景特写用精致虹膜睫毛高光，全身与中远景为极简符号化、不画鼻子、眼睛随表情呈黑圆点或粗线条。\n"
         else ""
-        return fullStyle + refSplit + shotStickLimbRule(styleText) + shotRule + BACKGROUND_PALETTE_RULE + shotProportionRule(styleText)
+        return fullStyle + refSplit + DEFAULT_DRESS_RULE + "\n" + shotStickLimbRule(styleText) + shotRule + BACKGROUND_PALETTE_RULE + shotProportionRule(styleText)
     }
 
     /** 从画风文本抓头身比数值（支持「2.5~3 头身」「约 4 头身」），返回 (最小, 最大)；抓不到返回 null */
@@ -1204,11 +1208,11 @@ object Prompts {
             // 体型下限按角色设定（年龄/身高）算：成年男性常被画成 3~4 头身小孩，这里兜到 5 头身
             val proportionRule = bodyProportionRule(style, costume = "", minHeads = characterMinHeads("$anchor $desc ${asset.brief.orEmpty()}"))
             if (!sheet) {
-                return "${stick}${proportionRule}${mixedStyleRule(style, "全身")}角色设定立绘，全身正面站姿，自然放松。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}浅灰纯色背景，光线均匀，高清细节。$NO_TEXT"
+                return "${stick}${proportionRule}${DEFAULT_DRESS_RULE}\n${mixedStyleRule(style, "全身")}角色设定立绘，全身正面站姿，自然放松。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}浅灰纯色背景，光线均匀，高清细节。$NO_TEXT"
             }
             val extraRules = listOf(mixedSheetRule(style), faceConsistencyRule(style)).filter { it.isNotBlank() }.joinToString("\n")
             val head = if (stick.isNotBlank() || extraRules.isNotBlank() || proportionRule.isNotBlank())
-                "$stick$proportionRule$extraRules\n\n" else ""
+                "$stick$proportionRule$DEFAULT_DRESS_RULE\n$extraRules\n\n" else ""
             // 比例条款放在最前会被长模板稀释，这里在末尾再压一条自检式复述（模型对末尾指令权重更高）
             val tail = if (proportionRule.isNotBlank())
                 "\n\n【成图自检·比例·最后执行】出图前按这四条核对整张设定板：① 裤腰在全身高度约一半处，衬衫下摆只到裤腰、不盖住臀部大半；② 裤裆到鞋底这一段，与「下巴到裤腰」那一段长度接近（下半身不许明显长过上半身）；③ 裤管从腰线一路包到鞋口，裤脚下面直接接鞋，绝不露出细长的黑细线小腿；④ 头高不小于全身的 1/6.5、头宽约为肩宽一半。哪一条不达标就重画到达标，宁可腿短一点也不能腿长。"
