@@ -642,7 +642,14 @@ suspend fun analyzeStyleFromImages(images: List<ByteArray>, onProgress: (String)
         val d = Store.data
         val (provider, model) = resolveModel(d.settings.styleModel.ifEmpty { d.settings.chatModel }, "chat")
         val dataUris = images.take(6).map { "data:${imageMimeOf(it)};base64," + Base64.getEncoder().encodeToString(it) }
-        val msgs = Prompts.buildStyleAnalyzeMessages(dataUris)
+        // 第一遍：逐格核对（只出核对表）。模型若不先看清每格，会按「火柴肢=极简五官」的常识把精致近景写成无虹膜黑点眼
+        val audit = runCatching {
+            onProgress("正在逐格核对五官、比例与服装细节")
+            retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
+                chat(provider, model, Prompts.buildStyleAuditMessages(dataUris), 2048)
+            }
+        }.getOrNull()?.trim()
+        val msgs = Prompts.buildStyleAnalyzeMessages(dataUris, audit)
         onProgress(if (images.size > 1) "正在综合解析 ${images.size} 张参考图的画风" else "正在解析参考图画风")
         val raw = try {
             retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
@@ -687,6 +694,33 @@ suspend fun analyzeStyleFromImages(images: List<ByteArray>, onProgress: (String)
                             if (keepCostume.isNotBlank()) put("costume", JsonPrimitive(keepCostume))
                         })
                     }
+                }
+            }
+        }
+        // 上下身比例缺失体检：解析常只写头身比、漏掉腰线与腿长占比，生成侧就只剩一个数字可依（实测塌到 3~4 头身）
+        run {
+            val cur = textOf(obj["prompt"])
+            val hint2 = if (cur.isNotBlank()) Prompts.styleLimbRatioFixHint(cur) else null
+            if (hint2 != null) {
+                onProgress("缺上下身比例，正在补写后重算一次")
+                val retryMsgs = msgs + JsonObject(mapOf(
+                    "role" to JsonPrimitive("user"),
+                    "content" to JsonPrimitive(hint2),
+                ))
+                val raw3 = runCatching {
+                    retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
+                        chat(provider, model, retryMsgs, minOf(provider.maxTokens ?: d.settings.maxTokens, 4096))
+                    }
+                }.getOrNull()
+                val obj3 = raw3?.let { runCatching { Prompts.extractJson(it) }.getOrNull() }
+                if (obj3 != null && textOf(obj3["prompt"]).isNotBlank()) {
+                    val keepName = textOf(obj["name"]).ifBlank { textOf(obj3["name"]) }
+                    val keepCostume = Prompts.normalizeCostume(textOf(obj["costume"]).ifBlank { textOf(obj3["costume"]) })
+                    obj = JsonObject(obj3.toMutableMap().apply {
+                        put("name", JsonPrimitive(keepName))
+                        if (keepCostume.isNotBlank()) put("costume", JsonPrimitive(keepCostume))
+                        put("negative", JsonPrimitive(textOf(obj["negative"]).ifBlank { textOf(obj3["negative"]) }))
+                    })
                 }
             }
         }
