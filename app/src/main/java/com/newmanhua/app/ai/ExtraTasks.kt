@@ -643,12 +643,21 @@ suspend fun analyzeStyleFromImages(images: List<ByteArray>, onProgress: (String)
         val (provider, model) = resolveModel(d.settings.styleModel.ifEmpty { d.settings.chatModel }, "chat")
         val dataUris = images.take(6).map { "data:${imageMimeOf(it)};base64," + Base64.getEncoder().encodeToString(it) }
         // 第一遍：逐格核对（只出核对表）。模型若不先看清每格，会按「火柴肢=极简五官」的常识把精致近景写成无虹膜黑点眼
-        val audit = runCatching {
-            onProgress("正在逐格核对五官、比例与服装细节")
-            retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
-                chat(provider, model, Prompts.buildStyleAuditMessages(dataUris), 2048)
+        // 核对表偶尔只返回表头（模型空转），这里要求至少覆盖半数图片的格子行，否则重试一次；两次都空则退回单遍解析
+        var audit = ""
+        for (attempt in 1..2) {
+            val got = runCatching {
+                onProgress(if (attempt == 1) "正在逐格核对五官、比例与服装细节" else "核对表太短，重新核对一次")
+                retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
+                    chat(provider, model, Prompts.buildStyleAuditMessages(dataUris), 2048)
+                }
+            }.getOrNull()?.trim().orEmpty()
+            val rows = got.lines().count { it.contains("格") || it.contains("①") }
+            if (rows >= minOf(maxOf(images.size / 2, 2), 3)) {
+                audit = got
+                break
             }
-        }.getOrNull()?.trim()
+        }
         val msgs = Prompts.buildStyleAnalyzeMessages(dataUris, audit)
         onProgress(if (images.size > 1) "正在综合解析 ${images.size} 张参考图的画风" else "正在解析参考图画风")
         val raw = try {
