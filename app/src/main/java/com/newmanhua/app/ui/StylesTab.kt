@@ -440,26 +440,38 @@ fun StylesTab(
                         Text("自检提示：${warn.joinToString("；")}", fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.error)
                     }
-                    Text("提示：新建画风默认不直传参考图（与 Web 一致），可在画风卡片开启「直传」提升还原度。",
+                    Text("提示：解析用的这张原图会存为「画法锚」并默认开启直传——生成参考图、资产图与分镜图时都以它锁画法与色调（人物与场景重画，不照抄原图）。文字描述只能做到接近，直传才能做到一致。",
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    editing = Style(id = "st_${System.currentTimeMillis()}", name = name, category = "用户",
-                        prompt = prompt, negative = negative.ifEmpty { null }, costume = costume.ifEmpty { null })
-                    parsed = null; showEdit = true
+                    scope.launch {
+                        val id = "st_${System.currentTimeMillis()}"
+                        val anchor = a.anchor?.let {
+                            runCatching { ImageRepo.save(it, "styles", "styleanchor_$id") }.getOrNull()
+                        }
+                        editing = Style(id = id, name = name, category = "用户",
+                            prompt = prompt, negative = negative.ifEmpty { null }, costume = costume.ifEmpty { null },
+                            anchorImage = anchor, useRefImage = anchor != null)
+                        parsed = null; showEdit = true
+                    }
                 }) { Text("应用到当前编辑") }
             },
             dismissButton = {
                 TextButton(onClick = {
                     scope.launch {
-                        Store.update { d ->
-                            d.styles.add(Style(id = "st_${System.currentTimeMillis()}", name = name, category = "用户",
-                                prompt = prompt, negative = negative.ifEmpty { null }, costume = costume.ifEmpty { null },
-                                enabled = true))
+                        val id = "st_${System.currentTimeMillis()}"
+                        val anchor = a.anchor?.let {
+                            runCatching { ImageRepo.save(it, "styles", "styleanchor_$id") }.getOrNull()
                         }
-                        parsed = null; onRefresh(); onNotify("已新建画风：$name")
+                        Store.update { d ->
+                            d.styles.add(Style(id = id, name = name, category = "用户",
+                                prompt = prompt, negative = negative.ifEmpty { null }, costume = costume.ifEmpty { null },
+                                enabled = true, anchorImage = anchor, useRefImage = anchor != null))
+                        }
+                        parsed = null; onRefresh()
+                        onNotify(if (anchor != null) "已新建画风：$name（解析原图已设为画法锚，出图直传锁风格）" else "已新建画风：$name")
                     }
                 }) { Text("新建为画风") }
             },

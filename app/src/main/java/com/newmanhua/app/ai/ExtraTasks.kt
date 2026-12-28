@@ -635,6 +635,10 @@ data class StyleAnalysis(
     val prompt: String,
     val negative: String,
     val costume: String = "",
+    /** 解析来源图（第一张）：保存为画风的「画法锚」，直传生成样张/资产/分镜时用它锁画法与色调。
+     *  起因：解析只产文字，文字能到「接近」到不了「一致」；来源图丢掉后整条链再没有视觉锚，
+     *  生成图与原图的风格差距会一路放大。 */
+    val anchor: ByteArray? = null,
 )
 
 suspend fun analyzeStyleFromImages(images: List<ByteArray>, onProgress: (String) -> Unit): StyleAnalysis =
@@ -747,7 +751,7 @@ suspend fun analyzeStyleFromImages(images: List<ByteArray>, onProgress: (String)
         val costume = Prompts.normalizeCostume(textOf(obj["costume"]))
         val warnings = Prompts.stylePromptWarnings(prompt, negative, costume, limbs)
         if (warnings.isNotEmpty()) onProgress("自检提示：${warnings.joinToString("；")}")
-        StyleAnalysis(name, prompt, negative, costume)
+        StyleAnalysis(name, prompt, negative, costume, anchor = images.firstOrNull())
     }
 
 /** 生成画风参考图（对齐 web /styles/:id/generate-ref） */
@@ -759,9 +763,12 @@ suspend fun generateStyleRef(styleId: String, onProgress: (String) -> Unit): Str
     // 可选高还原模式：开启「直传：开」且已有参考图时，以旧参考图作为 refs 重绘；
     // 默认关闭时与 web /styles/:id/generate-ref 一致（纯文生图）
     val oldRef = style.refImage
-    val directRef = if (style.useRefImage) oldRef?.let { ImageRepo.dataUriForRef(it) } else null
+    // 画法锚优先：解析用的来源原图才是「用户给的那张图」，比上一版样张更接近目标风格；
+    // 只取它的画法/色调，人物与场景按 redraw 提示词重画。没有锚时才退回旧参考图直传。
+    val anchorRef = style.anchorImage?.let { ImageRepo.dataUriForRef(it) }
+    val directRef = anchorRef ?: if (style.useRefImage) oldRef?.let { ImageRepo.dataUriForRef(it) } else null
     onProgress(if (directRef != null)
-        "用旧参考图直传生成画风参考图「${style.name}」" else "生成画风参考图「${style.name}」")
+        "用画法锚（解析来源原图）直传生成画风参考图「${style.name}」" else "生成画风参考图「${style.name}」")
     val prompt = Prompts.buildStyleRefPrompt(style.name, style.prompt, style.negative, style.costume, withRef = directRef != null)
     val ref = retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
         generateImage(provider, model, prompt, settings.imageSize, "3:4",

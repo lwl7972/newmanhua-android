@@ -134,6 +134,9 @@ data class Style(
     var costume: String? = null,
     var enabled: Boolean = true,
     var refImage: String? = null,
+    /** 画法锚：图解析用的来源原图。生成画风样张时优先直传它（只取画法与色调、人物场景重画），
+     *  保证样张与用户给的参考图风格一致；与 refImage（样张，会被重新生成覆盖）分开存，避免锚被样张顶掉。 */
+    var anchorImage: String? = null,
     /** 高还原模式：开启后资产生图与分镜生图会把本画风参考图一并直传生图模型；
      *  默认关闭以对齐 web 口径（画风只由提示词文字约束） */
     var useRefImage: Boolean = false,
@@ -210,7 +213,7 @@ data class StoreData(
             out += ref
             ImageRepo.originalOf(ref)?.let { out += it }
         }
-        for (s in styles) add(s.refImage)
+        for (s in styles) { add(s.refImage); add(s.anchorImage) }
         for (p in projects) {
             val d = p.data ?: continue
             for (a in d.characters + d.scenes + d.props) {
