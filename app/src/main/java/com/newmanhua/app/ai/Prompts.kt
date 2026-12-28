@@ -868,7 +868,7 @@ object Prompts {
         }
     }
 
-    /** 解析结果头身比体检    /** 解析结果头身比体检：模型常凭「Q 版=2~3 头身」的常识低估少年/成人档，命中时返回纠正提示用于一次定向重试 */
+    /** 解析结果头身比体检：模型常凭「Q 版=2~3 头身」的常识低估少年/成人档，命中时返回纠正提示用于一次定向重试 */
     fun styleRatioFixHint(prompt: String): String? {
         fun lowestWith(keyword: Regex): Float? = keyword.findAll(prompt)
             .flatMap { m -> Regex("\\d+(?:\\.\\d+)?").findAll(m.value).mapNotNull { it.value.toFloatOrNull() } }
