@@ -26,6 +26,7 @@ import coil.compose.AsyncImage
 import com.newmanhua.app.ai.analyzeStyleFromImages
 import com.newmanhua.app.ai.generateStyleRef
 import com.newmanhua.app.ai.isSupportedImage
+import com.newmanhua.app.ai.Prompts
 import com.newmanhua.app.data.ImageRepo
 import com.newmanhua.app.data.Store
 import com.newmanhua.app.model.Style
@@ -203,7 +204,7 @@ fun StylesTab(
                         Column(Modifier.weight(1f)) {
                             Text(
                                 "${s.name}${if (isDefault) "  ★默认" else ""}${if (!s.enabled) "（已停用）" else ""}",
-                                fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
                             )
                             Text("${s.category}${if (s.description.isNotBlank()) " · ${s.description}" else ""}",
                                 fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -415,6 +416,12 @@ fun StylesTab(
                     Text(prompt, fontSize = 12.sp)
                     if (negative.isNotBlank()) {
                         Text("负面约束：$negative", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    // 结构性自检：rubric 硬性项缺失会导致后续资产/分镜出图漂移，这里直接提示，不改写解析结果
+                    val warn = Prompts.stylePromptWarnings(prompt, negative)
+                    if (warn.isNotEmpty()) {
+                        Text("自检提示：${warn.joinToString("；")}", fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.error)
                     }
                     Text("提示：新建画风默认不直传参考图（与 Web 一致），可在画风卡片开启「直传」提升还原度。",
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -463,7 +463,7 @@ object Prompts {
         val single = panelCount == 1 || (panelCount <= 0 && !Regex("第\\s*[2-9一二三四]\\s*格").containsMatchIn(desc))
         val layoutRule = if (single) SINGLE_PANEL_RULE
         else "\n【格数】恰好 ${panelCount.coerceAtLeast(1)} 格，从上到下竖排，格间极细深色线分隔，无白边、页边距或分格框增减，顺序与描述词一致。"
-        val textRule = "\n【文字】只画【本页原文文字】的旁白/台词/心声，逐字完整、一条不落不多；旁白入纯白底黑描边圆角矩形字幕框、台词入纯白底黑描边气泡、心声入纯白云朵虚线气泡；白底黑字每行≤10字、不遮挡面部、不越界，整体在横向8%~92%、纵向8%~92%安全区内；禁止米黄底、花纹框、其他文字、标题、水印、英文日文韩文。"
+        val textRule = "\n【文字】只画【本页原文文字】的旁白/台词/心声，逐字完整、一条不落不多；旁白入纯白底黑描边圆角矩形字幕框、台词入纯白底黑描边气泡、心声入纯白云朵虚线气泡；白底黑字每行≤10字、不遮挡面部、不越界，整体在横向8%~92%、纵向8%~92%安全区内；禁止米黄底、花纹框、其他文字、标题、水印、英文日文韩文。本条气泡与字幕规则优先于画风负面约束里涉及气泡、对话框、字幕、文字的条目：即使画风负面约束写了「不要气泡」「不要文字」，台词、心声、旁白仍必须按本条画出。"
         val qualityRule = "\n【画质】高清，线稿锐利、文字清晰。"
         // FJC 在「有花纹」风格下写出「带花纹边框的方框」，生图阶段覆盖为纯白简洁字幕框，避免花纹大框
         val cleanedDesc = normalizeStickHandGestures(
@@ -830,6 +830,38 @@ object Prompts {
     )
 
     fun isAncientStyle(text: String?): Boolean = ANCIENT_STYLE_RE.containsMatchIn(text ?: "")
+
+    /** 解析结果的负面约束清洗：气泡/字幕框是分镜必须画的元素，不能进画风负面约束。
+     *  分镜文字规则要求台词入纯白气泡、心声入云朵虚线气泡，而解析常把参考图里的「白框气泡」当成画法缺陷
+     *  写进 negative，两处规则打架时会把整页台词气泡禁掉。 */
+    fun sanitizeStyleNegative(raw: String): String {
+        if (raw.isBlank()) return ""
+        val drop = Regex("气泡|对白框|对话框|对话框|字幕框|字幕|台词框|文字框|画框|分格线|格线")
+        return raw.split('，', ',', '、', '；', ';')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !drop.containsMatchIn(it) }
+            .distinct()
+            .joinToString("，")
+    }
+
+    /** 画风名规整：去引号与包裹符号，超 12 字截断（列表名称按两行显示，8 字硬限会截断词尾） */
+    fun normalizeStyleName(raw: String): String {
+        val n = raw.trim().trim('"', '“', '”', '「', '」', '『', '』', '【', '】').take(12)
+        return n.ifEmpty { "解析画风" }
+    }
+
+    /** 解析结果的结构性自检（只提示不改写）：rubric 的硬性项缺了会让后续资产/分镜出图漂移 */
+    fun stylePromptWarnings(prompt: String, negative: String): List<String> {
+        val w = mutableListOf<String>()
+        if (!Regex("场景/背景|背景：").containsMatchIn(prompt)) w += "缺「场景/背景：」句，场景会按默认厚涂漂移"
+        if (Regex("火柴肢|火柴人").containsMatchIn(prompt) &&
+            (!Regex("手[为是].{0,14}黑圆").containsMatchIn(prompt) || !Regex("脚[为是].{0,14}黑圆").containsMatchIn(prompt))
+        ) w += "火柴肢画风少了手、脚分写两句，穿鞋规则可能失效"
+        if (Regex("青少年?与成(年|人)|成(年|人)与青少年?").containsMatchIn(prompt))
+            w += "头身比把青少年与成人并成一档，建议拆开写"
+        if (negative.isBlank()) w += "没有负面约束，写实五指手等常见缺陷不会被排除"
+        return w
+    }
 
     /** 画风解析提示词（逐字对齐 web buildStyleAnalyzeMessages：通用画风规则 / 体系判断 / 混合画风 / 火柴肢判定） */
     fun buildStyleAnalyzeMessages(images: List<String>): List<JsonObject> {

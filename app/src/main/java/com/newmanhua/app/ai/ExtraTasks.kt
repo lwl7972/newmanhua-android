@@ -650,10 +650,13 @@ suspend fun analyzeStyleFromImages(images: List<ByteArray>, onProgress: (String)
             throw e
         }
         val obj = Prompts.extractJson(raw)
-        val name = textOf(obj["name"]).ifEmpty { "解析画风" }
+        val name = Prompts.normalizeStyleName(textOf(obj["name"]))
         val prompt = textOf(obj["prompt"])
-        val negative = textOf(obj["negative"])
+        // 负面约束清洗：气泡/字幕类条目与分镜「必须画台词气泡」的规则冲突，剔除后再入库
+        val negative = Prompts.sanitizeStyleNegative(textOf(obj["negative"]))
         if (prompt.isEmpty()) throw IllegalStateException("画风解析结果为空")
+        val warnings = Prompts.stylePromptWarnings(prompt, negative)
+        if (warnings.isNotEmpty()) onProgress("自检提示：${warnings.joinToString("；")}")
         Triple(name, prompt, negative)
     }
 
