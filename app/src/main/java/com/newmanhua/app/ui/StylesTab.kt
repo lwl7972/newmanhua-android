@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.newmanhua.app.ai.analyzeStyleFromImages
+import com.newmanhua.app.ai.StyleAnalysis
 import com.newmanhua.app.ai.generateStyleRef
 import com.newmanhua.app.ai.isSupportedImage
 import com.newmanhua.app.ai.Prompts
@@ -54,7 +55,7 @@ fun StylesTab(
     var refBusy by remember { mutableStateOf<String?>(null) }
     var refError by remember { mutableStateOf<Pair<String, String>?>(null) }
     // 对齐 web StylesPage analyzed：图解析结果先确认，再「应用到当前编辑」或「新建为画风」
-    var parsed by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+    var parsed by remember { mutableStateOf<StyleAnalysis?>(null) }
     // 相册多选在部分机型会退化为单选，先暂存已选图片，支持多次「继续添加」累积到 6 张
     var pendingImages by remember { mutableStateOf<List<ByteArray>>(emptyList()) }
     var analyzing by remember { mutableStateOf(false) }
@@ -72,8 +73,7 @@ fun StylesTab(
         runTask("图解析画风") { _ ->
             try {
                 onProgress(if (imgs.size > 1) "综合解析 ${imgs.size} 张参考图画风" else "解析参考图画风")
-                val (name, prompt, negative) = analyzeStyleFromImages(imgs, onProgress)
-                parsed = Triple(name, prompt, negative)
+                parsed = analyzeStyleFromImages(imgs, onProgress)
                 pendingImages = emptyList()
                 onNotify("解析完成（${imgs.size} 张图），请确认后应用")
             } finally {
@@ -405,7 +405,8 @@ fun StylesTab(
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("取消") } },
         )
     }
-    parsed?.let { (name, prompt, negative) ->
+    parsed?.let { a ->
+        val name = a.name; val prompt = a.prompt; val negative = a.negative; val costume = a.costume
         AlertDialog(
             onDismissRequest = { parsed = null },
             title = { Text("解析结果") },
@@ -413,6 +414,10 @@ fun StylesTab(
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("名称：$name", fontWeight = FontWeight.Medium)
+                    if (costume.isNotBlank()) {
+                        Text("服装体系：$costume（只用于画风参考图，不影响角色设定）", fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     Text(prompt, fontSize = 12.sp)
                     if (negative.isNotBlank()) {
                         Text("负面约束：$negative", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -430,7 +435,7 @@ fun StylesTab(
             confirmButton = {
                 TextButton(onClick = {
                     editing = Style(id = "st_${System.currentTimeMillis()}", name = name, category = "用户",
-                        prompt = prompt, negative = negative.ifEmpty { null })
+                        prompt = prompt, negative = negative.ifEmpty { null }, costume = costume.ifEmpty { null })
                     parsed = null; showEdit = true
                 }) { Text("应用到当前编辑") }
             },
@@ -439,7 +444,8 @@ fun StylesTab(
                     scope.launch {
                         Store.update { d ->
                             d.styles.add(Style(id = "st_${System.currentTimeMillis()}", name = name, category = "用户",
-                                prompt = prompt, negative = negative.ifEmpty { null }, enabled = true))
+                                prompt = prompt, negative = negative.ifEmpty { null }, costume = costume.ifEmpty { null },
+                                enabled = true))
                         }
                         parsed = null; onRefresh(); onNotify("已新建画风：$name")
                     }
@@ -457,6 +463,7 @@ private fun StyleEditDialog(draft: Style, onSave: (Style) -> Unit, onClose: () -
     var desc by remember { mutableStateOf(draft.description) }
     var prompt by remember { mutableStateOf(draft.prompt) }
     var negative by remember { mutableStateOf(draft.negative.orEmpty()) }
+    var costume by remember { mutableStateOf(draft.costume.orEmpty()) }
     var enabled by remember { mutableStateOf(draft.enabled) }
     var useRefImage by remember { mutableStateOf(draft.useRefImage) }
     AlertDialog(
@@ -470,6 +477,9 @@ private fun StyleEditDialog(draft: Style, onSave: (Style) -> Unit, onClose: () -
                     modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 320.dp))
                 OutlinedTextField(value = negative, onValueChange = { negative = it }, label = { Text("负面约束（画面中不要出现的内容，可留空）") },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp, max = 120.dp))
+                OutlinedTextField(value = costume, onValueChange = { costume = it },
+                    label = { Text("服装体系（参考图用，如 现代日常 / 校园制服 / 国风古装 / 赛博机能，留空=不限）") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = enabled, onCheckedChange = { enabled = it })
                     Text("启用该画风")
@@ -490,8 +500,8 @@ private fun StyleEditDialog(draft: Style, onSave: (Style) -> Unit, onClose: () -
                 if (name.isBlank() || prompt.isBlank()) return@TextButton
                 onSave(draft.copy(
                     name = name.trim(), description = desc.trim(), prompt = prompt.trim(),
-                    negative = negative.trim().ifEmpty { null }, enabled = enabled,
-                    useRefImage = useRefImage,
+                    negative = negative.trim().ifEmpty { null }, costume = costume.trim().ifEmpty { null },
+                    enabled = enabled, useRefImage = useRefImage,
                 ))
             }) { Text("保存") }
         },

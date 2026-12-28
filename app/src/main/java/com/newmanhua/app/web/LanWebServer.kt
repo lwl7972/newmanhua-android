@@ -1077,6 +1077,7 @@ object LanWebServer {
                 val prompt = str("prompt")?.trim().orEmpty()
                 val desc = str("description")?.trim().orEmpty()
                 val negative = str("negative")?.trim()?.ifEmpty { null }
+                val costume = str("costume")?.trim()?.ifEmpty { null }
                 val enabled = bool("enabled", true)
                 val useRef = bool("useRefImage", false)
                 if (prompt.isEmpty()) return@runBlocking "{\"ok\":false,\"error\":\"请填写风格提示词\"}"
@@ -1086,10 +1087,13 @@ object LanWebServer {
                     if (old?.category == "系统") { rejected = true; return@update }
                     if (old == null) d.styles.add(Style(
                         id = sid, name = name, category = category, prompt = prompt,
-                        description = desc, negative = negative, enabled = enabled, useRefImage = useRef,
+                        description = desc, negative = negative, costume = costume,
+                        enabled = enabled, useRefImage = useRef,
                     )) else {
                         old.name = name; old.category = category; old.prompt = prompt
                         old.description = desc; old.negative = negative; old.enabled = enabled; old.useRefImage = useRef
+                        // 前端未提交 costume 时保留原值（旧 Web 兼容），避免编辑画风把服装体系清空
+                        if (costume != null) old.costume = costume
                     }
                     if (!enabled) {
                         if (d.settings.styleId == sid)
@@ -1169,11 +1173,11 @@ object LanWebServer {
                     ?.mapNotNull { f -> runCatching { f.readBytes() }.getOrNull() }.orEmpty()
                 if (files.isEmpty()) "{\"ok\":false,\"error\":\"请先选择 1~6 张参考图并上传到手机\"}"
                 else runCatching {
-                    val (name, prompt, negative) = runBlocking {
+                    val a = runBlocking {
                         analyzeStyleFromImages(files.take(6), ::taskProgress)
                     }
-                    "{\"ok\":true,\"name\":${Json.encodeToString(name)},\"prompt\":${Json.encodeToString(prompt)}," +
-                        "\"negative\":${Json.encodeToString(negative)}}"
+                    "{\"ok\":true,\"name\":${Json.encodeToString(a.name)},\"prompt\":${Json.encodeToString(a.prompt)}," +
+                        "\"negative\":${Json.encodeToString(a.negative)},\"costume\":${Json.encodeToString(a.costume)}}"
                 }.getOrElse { "{\"ok\":false,\"error\":${Json.encodeToString(friendlyError(it.message.orEmpty()))}}" }
             }
             "analyzeStyle" -> {
@@ -1183,11 +1187,12 @@ object LanWebServer {
                     ?.mapNotNull { f -> runCatching { f.readBytes() }.getOrNull() }.orEmpty()
                 if (files.isEmpty()) "{\"ok\":false,\"error\":\"请先选择 1~6 张参考图并上传到手机\"}"
                 else launchTask("图解析画风（电脑端）") {
-                    val (name, prompt, negative) = analyzeStyleFromImages(files.take(6), ::taskProgress)
+                    val a = analyzeStyleFromImages(files.take(6), ::taskProgress)
                     Store.update(immediate = true) { d ->
                         d.styles.add(Style(
-                            id = "st_${System.currentTimeMillis()}", name = name,
-                            category = "用户", prompt = prompt, negative = negative,
+                            id = "st_${System.currentTimeMillis()}", name = a.name,
+                            category = "用户", prompt = a.prompt, negative = a.negative,
+                            costume = a.costume.ifEmpty { null },
                         ))
                     }
                 }.let { "{\"ok\":true,\"started\":true}" }

@@ -129,6 +129,9 @@ data class Style(
     var description: String = "",
     var prompt: String = "",
     var negative: String? = null,
+    /** 服装/年代体系（图解析产出，如「现代日常」「校园制服」「国风古装」「赛博机能」）：
+     *  只用于画风参考图里的人物服装，避免画风与服装体系错位；留空表示不限，按画风文本自由发挥 */
+    var costume: String? = null,
     var enabled: Boolean = true,
     var refImage: String? = null,
     /** 高还原模式：开启后资产生图与分镜生图会把本画风参考图一并直传生图模型；

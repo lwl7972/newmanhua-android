@@ -628,7 +628,15 @@ fun isSupportedImage(buf: ByteArray): Boolean {
         (buf[0] == 0x42.toByte() && buf[1] == 0x4d.toByte())
 }
 
-suspend fun analyzeStyleFromImages(images: List<ByteArray>, onProgress: (String) -> Unit): Triple<String, String, String> =
+/** 图解析结果：画法规则 + 负面约束 + 服装体系（costume 只用于画风参考图，避免服装与画风错位） */
+data class StyleAnalysis(
+    val name: String,
+    val prompt: String,
+    val negative: String,
+    val costume: String = "",
+)
+
+suspend fun analyzeStyleFromImages(images: List<ByteArray>, onProgress: (String) -> Unit): StyleAnalysis =
     withContext(Dispatchers.IO) {
         val d = Store.data
         val (provider, model) = resolveModel(d.settings.styleModel.ifEmpty { d.settings.chatModel }, "chat")
@@ -655,9 +663,11 @@ suspend fun analyzeStyleFromImages(images: List<ByteArray>, onProgress: (String)
         // 负面约束清洗：气泡/字幕类条目与分镜「必须画台词气泡」的规则冲突，剔除后再入库
         val negative = Prompts.sanitizeStyleNegative(textOf(obj["negative"]))
         if (prompt.isEmpty()) throw IllegalStateException("画风解析结果为空")
+        // 服装体系：解析模型看过图，标签由它给最准；通用约束，任何体系（现代/校园/古装/赛博…）都走同一套规则
+        val costume = Prompts.normalizeCostume(textOf(obj["costume"]))
         val warnings = Prompts.stylePromptWarnings(prompt, negative)
         if (warnings.isNotEmpty()) onProgress("自检提示：${warnings.joinToString("；")}")
-        Triple(name, prompt, negative)
+        StyleAnalysis(name, prompt, negative, costume)
     }
 
 /** 生成画风参考图（对齐 web /styles/:id/generate-ref） */
@@ -672,7 +682,7 @@ suspend fun generateStyleRef(styleId: String, onProgress: (String) -> Unit): Str
     val directRef = if (style.useRefImage) oldRef?.let { ImageRepo.dataUriForRef(it) } else null
     onProgress(if (directRef != null)
         "用旧参考图直传生成画风参考图「${style.name}」" else "生成画风参考图「${style.name}」")
-    val prompt = Prompts.buildStyleRefPrompt(style.name, style.prompt, style.negative, withRef = directRef != null)
+    val prompt = Prompts.buildStyleRefPrompt(style.name, style.prompt, style.negative, style.costume, withRef = directRef != null)
     val ref = retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
         generateImage(provider, model, prompt, settings.imageSize, "3:4",
             listOfNotNull(directRef), "styles", "style_${style.id}_${style.name}")
