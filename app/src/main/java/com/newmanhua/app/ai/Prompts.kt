@@ -778,6 +778,72 @@ object Prompts {
         return fullStyle + refSplit + shotStickLimbRule(styleText) + shotRule + BACKGROUND_PALETTE_RULE + shotProportionRule(styleText)
     }
 
+    /** 从画风文本抓头身比数值（支持「2.5~3 头身」「约 4 头身」），返回 (最小, 最大)；抓不到返回 null */
+    private fun headCountRange(style: String): Pair<Float, Float>? {
+        val nums = mutableListOf<Float>()
+        Regex("(\\d+(?:\\.\\d+)?)\\s*(?:~|～|-|—|–|至)\\s*(\\d+(?:\\.\\d+)?)\\s*头身").findAll(style).forEach { m ->
+            m.groupValues[1].toFloatOrNull()?.let { nums += it }
+            m.groupValues[2].toFloatOrNull()?.let { nums += it }
+        }
+        Regex("(?<![~～\\-—–至\\d.])(\\d+(?:\\.\\d+)?)\\s*头身").findAll(style).forEach { m ->
+            m.groupValues[1].toFloatOrNull()?.let { nums += it }
+        }
+        val valid = nums.filter { it >= 1.5f && it <= 8f }
+        if (valid.isEmpty()) return null
+        return valid.min() to valid.max()
+    }
+
+    private fun fmtNum(v: Float): String = if (kotlin.math.abs(v - v.toInt()) < 0.01f) v.toInt().toString() else v.toString()
+
+    private val MODERN_STYLE_RE = Regex("现代|校园|学院|校服|通勤|都市|职场|恋爱|青春|日常|时装|便利店|街景", RegexOption.IGNORE_CASE)
+
+    /** 现代题材头身比下限：解析模型常把校园/都市少年少女读成 2~3 头身幼儿，
+     *  命中现代题材且画风头身比低于该下限时，生成侧按少年体型兜底（只抬高不压低）。
+     *  《拉扯开智》实测：5 张现代校园页解析成「青少年 2.5~3 头身」，画风参考图与资产图全变小孩。 */
+    private const val MODERN_HEAD_FLOOR = 4.3f
+
+    /** 上下身比例按画风头身比折算：替代原先写死的「腰线 55%~60%、黑细线腿 40%~45%」。
+     *  起因：那条只适用于 3 头身萌体型，画风写 5~6 头身的少年角色会被硬压成大头娃娃＋短腿，
+     *  参考图与资产图都跟着变小孩。 */
+    private fun bodyProportionRule(style: String, costume: String = ""): String {
+        val r = headCountRange(style) ?: return ""
+        val modern = MODERN_STYLE_RE.containsMatchIn(style + " " + costume)
+        val floor = if (modern && r.second < MODERN_HEAD_FLOOR) MODERN_HEAD_FLOOR else 0f
+        val max = maxOf(r.second, floor)
+        val floorNote = if (floor > 0f)
+            "（画风条写的 ${fmtNum(r.first)}~${fmtNum(r.second)} 头身低估了现代题材的少年少女，那是幼儿比例，本轮按 ${fmtNum(floor)} 头身下限执行，前后如有更低的头身比数字一律以本条为准）"
+        else ""
+        val band = when {
+            max <= 3.2f -> "腰线（上衣下摆/裙摆/裤脚顶端）落在全身 55%~62%，双腿（至脚底或黑圆球底）占 38%~45%（约 1.3~1.6 头身腿）"
+            max <= 4.2f -> "腰线落在全身 50%~56%，双腿占 44%~50%"
+            max <= 5.2f -> "腰线落在全身 47%~53%，双腿占 47%~53%"
+            else -> "腰线落在全身 45%~50%，双腿占 50%~55%"
+        }
+        val headCap = "头高（发顶到下巴）约为全身的 1/${fmtNum(max)}"
+        val posture = if (max >= 4.3f)
+            "本画风头身比已达 ${fmtNum(r.first)}~${fmtNum(max)}，角色是少年/青少年或成年体型：$headCap，肩宽明显大于头宽、脖子可见，严禁画成三头身大头娃娃、幼儿脸或幼态大眼萌娃；宽松外套、蓬松头发、长裙只能缩小体积，绝不允许用压缩腿长或放大头部来容纳"
+        else
+            "按画风写明的头身比绘制：$headCap，不得擅自拉长成写实成人头身，也不得再压成更极端的极端大头"
+        return "【上下身比例·按画风头身比折算·最高优先级】本页执行头身比 ${fmtNum(r.first)}~${fmtNum(max)} 头身$floorNote：$band；衣服长度服从该腰线（上衣下摆不越过腰线、长裙不得垂到小腿以下）。$posture；同一页所有角色保持同一套比例，全身入画时等比缩放整个人物。\n"
+    }
+
+    /** 解析结果头身比体检：模型常凭「Q 版=2~3 头身」的常识低估少年/成人档，命中时返回纠正提示用于一次定向重试 */
+    fun styleRatioFixHint(prompt: String): String? {
+        fun lowestWith(keyword: Regex): Float? = keyword.findAll(prompt)
+            .flatMap { m -> Regex("\\d+(?:\\.\\d+)?").findAll(m.value).mapNotNull { it.value.toFloatOrNull() } }
+            .filter { it in 1.5f..8f }
+            .minOrNull()
+        val teen = lowestWith(Regex("(?:青少年?|少年|少女|中学生|高中生)[^。；，]{0,24}头身[^。；]*"))
+        val adult = lowestWith(Regex("(?<!未)(?:成年人?|成人)[^。；，]{0,24}头身[^。；]*"))
+        return when {
+            teen != null && teen < 3.4f ->
+                "上一版把头身比写低了：图中青少年/少年/少女是少年体型，不是幼儿，青少年档不得低于 3.5 头身。请按「头顶到脚底总身高 ÷ 头长」重新数一遍，只修正头身比与上下身比例（腰线位置、腿长占比），其余画法与场景描述保持原样，重新输出完整 JSON。"
+            adult != null && adult < 3.9f ->
+                "上一版把头身比写低了：成年角色不得低于 4 头身。请按「头顶到脚底总身高 ÷ 头长」重新数一遍，只修正头身比与上下身比例，其余保持原样，重新输出完整 JSON。"
+            else -> null
+        }
+    }
+
     /** 头身比铁律：从画风全文抽出头身比/体型句，紧贴【画面】锁定，防止近景特写或角色资产参考图把 Q 版带成写实成人比例；
      *  火柴肢画风再追加【上下身比例·躯干压缩铁律】，防止过长衣裙把腰线压低、造成「上身长、下身短」 */
     private fun shotProportionRule(style: String): String {
@@ -785,15 +851,14 @@ object Prompts {
             .map { it.trim() }
             .firstOrNull { Regex("头身|Q\\s*版|萌系比例|体型比例").containsMatchIn(it) }
             ?: return ""
-        val bodyRatio = if (isStickFigureStyle(style)) {
-            "【上下身比例·躯干压缩·腿长铁律·最高优先级】Q 版/萌系比例下，身体纵向分配必须均衡：从头顶量起，腰线/裙摆/裤脚必须落在全身高度的 55%~60% 以内（绝不超过 60%），裙摆/裤脚至黑圆球脚底的黑细线腿长占全身高度的 40%~45%（约 1.5~2 头身），严禁短于 35%；绝不允许把外套、上衣或裙袍画得过长过宽、把腰线压到全身 2/3 以下，形成「大头＋超长上身＋短短两根黑线腿」的上身长下身短失衡体型。长发、宽松上衣、长裙袍等服装款式按角色设定保留，但纵向长度必须服从该腰线位置——上衣下摆收在腰线附近、下装画短（下装长度不超过约 0.5 头身），长发可垂至腰侧但不得让腰线/裙摆视觉下移，绝不靠压缩腿部来容纳长衣服；全身入画时等比缩放整个人物，既不拉长腿也不压短腿。同一页不同景别、不同角色的上下身比例必须一致。\n"
-        } else ""
+        // 上下身比例按画风头身比折算（原写死 55%~60%/40%~45% 只适用 3 头身，会把 5~6 头身少年压成大头娃娃）
+        val bodyRatio = bodyProportionRule(style)
         return "【头身比铁律·最高优先级】本画风的头身比与体型规则为：$sentence。本页每一格、每一个角色（含父母、配角、近景与特写）一律严格按该头身比与体型规则绘制，画风按年龄/身高分档时逐角色对应、不强行压成单一数值；严禁因近景特写、精致五官、剧情氛围或角色资产参考图把人物改成写实成人头身（6~7 头身）或其他画风体系；近景特写只切换五官精细度，绝不改变头身比与体型；同一页所有角色必须保持同一套头身比体系，禁止一格 Q 版、一格写实成人。\n" + bodyRatio
     }
 
     private fun shotStickLimbRule(style: String): String {
         if (!isStickFigureStyle(style)) return ""
-        return "【火柴肢铁律】每人袖口裤脚下伸出的四肢都是单根等粗纯黑细线，无体积、无肌肉、无肤色、无关节；手与脚一律是肢端实心纯黑圆球，绝不画手指、手掌、五指、肉色手、肉色脚掌、脚踝或脚趾；实心黑圆球就是整只手，不是掌心、手背或握拳，绝不允许从黑圆球上长出任何肉色/浅色/白色/黑色细棍状手指、指头、指节、指甲或火柴棍指头，严禁「黑圆球＋几根手指」的半黑半肉混合怪手；即使剧情写「光脚」「赤脚」「低头看脚」「光着的脚」，脚也仍是黑圆球脚，绝不据此画肉色写实脚与脚趾。仅当角色设定明确要求穿鞋时，才可把黑圆球脚画成简化纯黑鞋形接在黑细线腿末端，且绝不露出肉色脚踝与脚趾。即使动作描述或参考图里画了五指手、肉色手臂或肉色写实脚，也必须改画成黑细线＋黑圆球手与黑圆球脚；剧情、旁白或台词写「比划手语」「比手势」「比 V」「伸出手指」「竖起食指」「指向」「摊开手掌」「握住」时，一律只用黑细线手臂的角度、抬手位置与一颗实心纯黑圆球表达动作，绝不据此画出任何手指或手掌细节。上下身纵向分配必须均衡：按【头身比铁律】把上衣下摆收在腰线附近、下装（裙裾、袍角或裤脚）画短，腰线/下摆落在全身高度 55%~60% 以内，保证黑细线腿占全身 40%~45%，严禁上衣/裙子过长把腰线压低造成「上身长、下身短」，全身入画时等比缩放整个人物。\n"
+        return "【火柴肢铁律】每人袖口裤脚下伸出的四肢都是单根等粗纯黑细线，无体积、无肌肉、无肤色、无关节；手与脚一律是肢端实心纯黑圆球，绝不画手指、手掌、五指、肉色手、肉色脚掌、脚踝或脚趾；实心黑圆球就是整只手，不是掌心、手背或握拳，绝不允许从黑圆球上长出任何肉色/浅色/白色/黑色细棍状手指、指头、指节、指甲或火柴棍指头，严禁「黑圆球＋几根手指」的半黑半肉混合怪手；即使剧情写「光脚」「赤脚」「低头看脚」「光着的脚」，脚也仍是黑圆球脚，绝不据此画肉色写实脚与脚趾。仅当角色设定明确要求穿鞋时，才可把黑圆球脚画成简化纯黑鞋形接在黑细线腿末端，且绝不露出肉色脚踝与脚趾。即使动作描述或参考图里画了五指手、肉色手臂或肉色写实脚，也必须改画成黑细线＋黑圆球手与黑圆球脚；剧情、旁白或台词写「比划手语」「比手势」「比 V」「伸出手指」「竖起食指」「指向」「摊开手掌」「握住」时，一律只用黑细线手臂的角度、抬手位置与一颗实心纯黑圆球表达动作，绝不据此画出任何手指或手掌细节。上下身纵向分配必须按【上下身比例·按画风头身比折算】执行：上衣下摆收在腰线附近、下装长度服从该腰线，严禁靠压缩腿长或放大头部来容纳长衣服，全身入画时等比缩放整个人物。\n"
     }
 
     /** 发型与脸型归属：画风只统一画法体系，具体发型长短与脸型轮廓以角色设定为准 */
@@ -816,12 +881,12 @@ object Prompts {
      *  手臂、手、腿、脚一律严格锁定火柴肢，手脚同为实心黑圆球；仅明确穿鞋时画简化纯黑鞋形且不露肉色 */
     private fun stickLimbOverride(style: String): String {
         if (!isStickFigureStyle(style)) return ""
-        return "【最高优先级·火柴肢·覆盖下面一切角色设定、绘图描述词与参考图】当前画风为火柴肢：所有角色的手臂与腿一律是从袖口/裤脚直接长出的单根等粗纯黑细线（火柴棍），无体积、无厚度、无肌肉、无肤色、无关节球、无写实衣袖或裤管包裹四肢；手与脚一律是肢端一颗实心纯黑圆球，绝对不画手指、手掌、指节、五指张开、肉色手、肉色脚掌、肉色脚踝或脚趾；实心黑圆球就是整只手而非掌心，严禁从黑圆球上长出任何细棍或肉色手指，严禁半黑半肉的混合手。剧情写「光脚」「赤脚」「低头看脚」「光着的脚」时脚也仍画黑圆球脚，绝不据此画肉色写实脚；仅当角色设定明确要求穿鞋时，才可把黑圆球脚画成简化纯黑鞋形接在黑细线腿末端，且绝不露出肉色脚踝与脚趾。即使外貌设定、动作描述（如「伸手指向」「握住」「比划手语」「比 V」「一脚踹翻」「五指」「手腕纹身」）、FJC 描述词或传参参考图里画了写实手臂、五指手或肉色腿脚，也必须改画成黑细线＋黑圆球手与黑圆球脚，用手臂角度与黑圆球位置表达手势，不得照抄。Q 版/萌系比例下上下身纵向分配必须均衡：上衣下摆收在腰线附近、下装（裙裾、袍角或裤脚）画短，腰线/下摆落在全身高度 55%~60% 以内，保证黑细线腿占全身 40%~45%，严禁过长衣裙把腰线压低造成「上身长、下身短」；全身入画时等比缩放整个人物。\n\n"
+        return "【最高优先级·火柴肢·覆盖下面一切角色设定、绘图描述词与参考图】当前画风为火柴肢：所有角色的手臂与腿一律是从袖口/裤脚直接长出的单根等粗纯黑细线（火柴棍），无体积、无厚度、无肌肉、无肤色、无关节球、无写实衣袖或裤管包裹四肢；手与脚一律是肢端一颗实心纯黑圆球，绝对不画手指、手掌、指节、五指张开、肉色手、肉色脚掌、肉色脚踝或脚趾；实心黑圆球就是整只手而非掌心，严禁从黑圆球上长出任何细棍或肉色手指，严禁半黑半肉的混合手。剧情写「光脚」「赤脚」「低头看脚」「光着的脚」时脚也仍画黑圆球脚，绝不据此画肉色写实脚；仅当角色设定明确要求穿鞋时，才可把黑圆球脚画成简化纯黑鞋形接在黑细线腿末端，且绝不露出肉色脚踝与脚趾。即使外貌设定、动作描述（如「伸手指向」「握住」「比划手语」「比 V」「一脚踹翻」「五指」「手腕纹身」）、FJC 描述词或传参参考图里画了写实手臂、五指手或肉色腿脚，也必须改画成黑细线＋黑圆球手与黑圆球脚，用手臂角度与黑圆球位置表达手势，不得照抄。上下身纵向分配必须按【上下身比例·按画风头身比折算】执行：上衣下摆收在腰线附近、下装长度服从该腰线，严禁靠压缩腿长或放大头部来容纳长衣服；全身入画时等比缩放整个人物。\n\n"
     }
 
     /** 画风参考图专用：火柴肢最高优先级覆盖（对齐 web STICK_OVERRIDE_STYLE_REF，放在提示词最前压过次要描述） */
     private const val STICK_OVERRIDE_STYLE_REF =
-        "【最高优先级·四肢形态，覆盖下面一切描述】本画风是火柴人：手臂和腿必须是单根等粗的纯黑细线（火柴棍），从袖口/裤脚边缘直接长出，没有体积、没有厚度、没有关节球、没有肤色、没有肌肉；手与脚一律是肢端一颗实心小黑圆点（无手指、无手掌、无手套、无脚趾、无肉色脚掌与脚踝）；实心黑圆点就是整只手，不是掌心，严禁从圆点上长出任何手指或细棍，严禁半黑半肉混合手；即使剧情写「光脚」「赤脚」「低头看脚」，脚也仍是黑圆点，绝不画肉色写实脚。仅当设定明确要求穿鞋时，才可画简化纯黑鞋形接在黑细线腿末端、不露肉色脚踝脚趾。绝对不要画五指、肉色皮肤或肉色腿脚。Q 版/萌系比例下上下身纵向分配必须均衡：上衣下摆收在腰线附近、下装（裙裾、袍角或裤脚）画短，腰线/下摆落在全身高度 55%~60% 以内，保证黑细线腿占全身 40%~45%，严禁过长衣裙把腰线压低造成「上身长、下身短」；全身入画时等比缩放整个人物。即使下面的画风描述里写了服装、鞋子、头发或五官，四肢也必须严格按本条画。\n" +
+        "【最高优先级·四肢形态，覆盖下面一切描述】本画风是火柴人：手臂和腿必须是单根等粗的纯黑细线（火柴棍），从袖口/裤脚边缘直接长出，没有体积、没有厚度、没有关节球、没有肤色、没有肌肉；手与脚一律是肢端一颗实心小黑圆点（无手指、无手掌、无手套、无脚趾、无肉色脚掌与脚踝）；实心黑圆点就是整只手，不是掌心，严禁从圆点上长出任何手指或细棍，严禁半黑半肉混合手；即使剧情写「光脚」「赤脚」「低头看脚」，脚也仍是黑圆点，绝不画肉色写实脚。仅当设定明确要求穿鞋时，才可画简化纯黑鞋形接在黑细线腿末端、不露肉色脚踝脚趾。绝对不要画五指、肉色皮肤或肉色腿脚。上下身纵向分配必须按【上下身比例·按画风头身比折算】执行：上衣下摆收在腰线附近、下装长度服从该腰线，严禁靠压缩腿长或放大头部来容纳长衣服；全身入画时等比缩放整个人物。即使下面的画风描述里写了服装、鞋子、头发或五官，四肢也必须严格按本条画。\n" +
         "HIGHEST PRIORITY - STICK FIGURE LIMBS: Arms and legs must be single uniform-thickness pure black lines (matchsticks) emerging from the sleeve/hem edges, with no volume, no joints, no flesh, no muscle. Both hands AND feet are solid black dots (no fingers, no palms, no gloves, no toes, no flesh feet or ankles); the solid black dot IS the entire hand, never a palm with sticks or fingers growing out of it. Even if the story mentions bare feet, feet remain solid black dots, never flesh-colored realistic feet. Simplified black shoes are allowed only when explicitly specified and must never expose flesh ankles or toes. Never draw five-finger hands, half-black-half-flesh hybrid hands, or flesh-colored limbs. This rule overrides every other description below.\n\n"
 
     // ---------- 国风/古装画风检测（决定画风参考图里人物服装与场景的年代，防止国风画风配上现代便装） ----------
@@ -866,6 +931,7 @@ object Prompts {
         if (Regex("青少年?与成(年|人)|成(年|人)与青少年?").containsMatchIn(prompt))
             w += "头身比把青少年与成人并成一档，建议拆开写"
         if (negative.isBlank()) w += "没有负面约束，写实五指手等常见缺陷不会被排除"
+        styleRatioFixHint(prompt)?.let { w += "头身比偏低（青少年<3.5、成人<4），已按纠正说明重算；仍偏低请手动改高" }
         return w
     }
 
@@ -954,12 +1020,12 @@ object Prompts {
         val stick = isStickFigureStyle(all)
         val head = if (stick) STICK_OVERRIDE_STYLE_REF else ""
         val limbNote = if (stick)
-            "全身从头到脚完整入画（通过等比缩小整个人物实现），手和脚必须清晰可见且同为实心纯黑圆球，四肢严格按最上方的火柴肢规则绘制，禁止肉色四肢、五指手、肉色脚掌与脚趾；仅明确穿鞋时画简化纯黑鞋形且不露肉色脚踝。上衣下摆收在腰线附近、下装画短，腰线/下摆落在全身高度 55%~60% 以内，给黑细线腿留出占全身 40%~45% 的长度，严禁「上身长、下身短短一截」的失衡体型。"
+            "全身从头到脚完整入画（通过等比缩小整个人物实现），手和脚必须清晰可见且同为实心纯黑圆球，四肢严格按最上方的火柴肢规则绘制，禁止肉色四肢、五指手、肉色脚掌与脚趾；仅明确穿鞋时画简化纯黑鞋形且不露肉色脚踝。上衣下摆收在腰线附近、下装长度服从腰线，腰线与腿长按【上下身比例·按画风头身比折算】绘制，严禁靠压缩腿长容纳长衣服、也严禁为凑比例放大大头。"
         else
             "全身从头到脚完整入画，手和脚必须清晰可见。"
         val isChibi = Regex("Q\\s*版|萌系|3\\s*[~～-]\\s*4\\s*头身|3\\s*头身|大头").containsMatchIn(all)
         val proportionNote = if (isChibi)
-            "严格按画风写明的 Q 版/萌系头身比与体型绘制，不要擅自拉长成写实成人头身，也不要过度压成极端大头；上下身纵向分配均衡——腰线/裙摆落在全身高度 55%~60% 以内、上衣下摆收在腰线附近、下装画短，黑线腿占全身 40%~45%，绝不允许长上衣＋长裙裾把上身拉得过长、黑线腿只剩短短一截"
+            "严格按画风写明的头身比与体型绘制：Q 版/萌系只是简化画法，不等于幼儿——画风写 4 头身以上时必须是少年/青年体型（头高约全身 1/N，肩宽大于头宽），不要擅自拉长成写实成人头身，更不允许再压成三头身大头娃娃或幼儿脸；上下身比例按【上下身比例·按画风头身比折算】表绘制，腰线与腿长随头身数变化，绝不允许长上衣＋长裙裾把上身拉过长、腿只剩一小截"
         else
             "严格按上面画风描述里的头身比与体型绘制，不要擅自改成 Q 版大头，也不要把头画得特别大；上下身比例与腿长同样严格按画风头身比绘制，腰线不得压得过低"
         // 示例人物身份中性化：有服装体系时发饰与配饰须同体系（古装缺发饰会像现代人，现代版绑古簪也违和）
@@ -980,11 +1046,13 @@ object Prompts {
         val negativeNote = if (!negative.isNullOrBlank())
             "\n【负面约束·最高优先级】画面中绝对不要出现：${negative.trim()}。"
         else ""
+        // 头身比按画风写的数字折算（Q 版 ≠ 幼儿：5~6 头身的少年不能被画成三头身大头娃娃）
+        val proportionRule = bodyProportionRule(prompt, costume.orEmpty())
         // 直传重绘走 images/edits 时，模型默认把输入图当底图改；任务类型写在最前，中文长段规则在后强化
         val redrawHead = if (withRef)
             "STYLE REDRAW TASK, NOT IMAGE EDIT: the attached picture is only a style reference. Keep its line weight, coloring method, palette, lighting and texture, but redraw a DIFFERENT character and a DIFFERENT scene. Do not copy or lightly modify the input image.\n"
         else ""
-        return redrawHead + head + mixedStyleRule(prompt, "全身") +
+        return redrawHead + head + proportionRule + mixedStyleRule(prompt, "全身") +
             "画法示例参考图·上下分区样本板，展示「$name」画风的典型画法。画风与画法设定（体型比例、五官画法体系、上色技法、场景/背景画法均以此为准，逐条画准；脸型轮廓与发型长短仅为示例、不锁死）：$prompt。\n" +
             "【版式】竖版 3:4，上下两区用一条极细浅灰横线分隔，不加任何文字标题或标签：\n" +
             "① 上方约 3/5：该画风的一位典型角色单人全身立绘，居中构图、人物大小适中完整入画（$proportionNote），$limbNote" +

@@ -657,7 +657,38 @@ suspend fun analyzeStyleFromImages(images: List<ByteArray>, onProgress: (String)
             }
             throw e
         }
-        val obj = Prompts.extractJson(raw)
+        val objFirst = Prompts.extractJson(raw)
+        var obj = objFirst
+        // 头身比低估体检：模型常凭「Q 版=2~3 头身」的常识把少年少女写成幼儿比例，
+        // 命中规则（青少年 <3.5 头身 / 成人 <4 头身）时带纠正说明重试一次，只修正比例
+        run {
+            val firstPrompt = textOf(obj["prompt"])
+            val hint = if (firstPrompt.isNotBlank()) Prompts.styleRatioFixHint(firstPrompt) else null
+            if (hint != null && firstPrompt.isNotBlank()) {
+                onProgress("头身比偏低，正在按纠正说明重算一次")
+                val retryMsgs = msgs + JsonObject(mapOf(
+                    "role" to JsonPrimitive("user"),
+                    "content" to JsonPrimitive(hint),
+                ))
+                val raw2 = runCatching {
+                    retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
+                        chat(provider, model, retryMsgs, minOf(provider.maxTokens ?: d.settings.maxTokens, 4096))
+                    }
+                }.getOrNull()
+                if (raw2 != null) {
+                    val obj2 = runCatching { Prompts.extractJson(raw2) }.getOrNull()
+                    if (obj2 != null && textOf(obj2["prompt"]).isNotBlank()) {
+                        // 只采纳重算后的画法描述；名称/服装体系沿用首轮（首轮两者通常已准，重算易漂移）
+                        val keepName = textOf(objFirst["name"]).ifBlank { textOf(obj2["name"]) }
+                        val keepCostume = textOf(objFirst["costume"]).ifBlank { textOf(obj2["costume"]) }
+                        obj = JsonObject(obj2.toMutableMap().apply {
+                            put("name", JsonPrimitive(keepName))
+                            if (keepCostume.isNotBlank()) put("costume", JsonPrimitive(keepCostume))
+                        })
+                    }
+                }
+            }
+        }
         val name = Prompts.normalizeStyleName(textOf(obj["name"]))
         val prompt = textOf(obj["prompt"])
         // 负面约束清洗：气泡/字幕类条目与分镜「必须画台词气泡」的规则冲突，剔除后再入库
