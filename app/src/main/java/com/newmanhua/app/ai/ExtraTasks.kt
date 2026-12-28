@@ -734,13 +734,15 @@ suspend fun analyzeStyleFromImages(images: List<ByteArray>, onProgress: (String)
             }
         }
         val name = Prompts.normalizeStyleName(textOf(obj["name"]))
-        val prompt = textOf(obj["prompt"])
+        // 四肢体系：以 limbs 字段为准，正文因看不清而默认「正常人体」时按字段纠正
+        val limbs = textOf(obj["limbs"]).ifBlank { obj["limbs"]?.toString()?.trim('"').orEmpty() }
+        val prompt = Prompts.reconcileLimbs(textOf(obj["prompt"]), limbs)
         // 负面约束清洗：气泡/字幕类条目与分镜「必须画台词气泡」的规则冲突，剔除后再入库
-        val negative = Prompts.sanitizeStyleNegative(textOf(obj["negative"]))
+        val negative = Prompts.reconcileNegative(Prompts.sanitizeStyleNegative(textOf(obj["negative"])), limbs)
         if (prompt.isEmpty()) throw IllegalStateException("画风解析结果为空")
         // 服装体系：解析模型看过图，标签由它给最准；通用约束，任何体系（现代/校园/古装/赛博…）都走同一套规则
         val costume = Prompts.normalizeCostume(textOf(obj["costume"]))
-        val warnings = Prompts.stylePromptWarnings(prompt, negative, costume)
+        val warnings = Prompts.stylePromptWarnings(prompt, negative, costume, limbs)
         if (warnings.isNotEmpty()) onProgress("自检提示：${warnings.joinToString("；")}")
         StyleAnalysis(name, prompt, negative, costume)
     }

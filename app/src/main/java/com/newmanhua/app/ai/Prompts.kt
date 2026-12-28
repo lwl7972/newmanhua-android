@@ -935,6 +935,34 @@ object Prompts {
         return "这份 JSON 少了上下身比例：请在 prompt 里补一句「腰线约在全身高度 48%~52%，腿（含脚）约占全身高度一半，膝盖在腿的中段」，并按画风如实给出上衣下摆与下装长度的纵向占比；其余内容一律不改，重新输出完整 JSON。"
     }
 
+    /** 四肢体系收敛：以 JSON 的 limbs 字段为准（字段是模型看过图后的明确判定，正文常因看不清而默认「正常人体」）。
+     *  火柴肢 → 正文必须写火柴肢；不确定 → 正文一律不写四肢形态（交给角色设定）。 */
+    fun reconcileLimbs(prompt: String, limbs: String?): String {
+        if (limbs.isNullOrBlank()) return prompt
+        val l = limbs.trim()
+        val hasStick = Regex("火柴肢|火柴人").containsMatchIn(prompt)
+        return when {
+            l.contains("火柴肢") -> if (hasStick) prompt else
+                prompt + "四肢为火柴肢画法：手臂与腿是从袖口/裤脚伸出的单根等粗纯黑细线，手为实心黑圆点、无写实手指与手掌；脚为实心黑圆点，或按角色设定穿简化鞋。"
+            l.contains("不确定") -> prompt.split(Regex("(?<=[。；])"))
+                .filter { !Regex("四肢|五指|手臂|手指|手脚").containsMatchIn(it) }
+                .joinToString("")
+            else -> prompt
+        }
+    }
+
+    /** 负面约束随 limbs 收敛：火柴肢画风与「不确定」都不得把火柴肢/黑圆点列为禁忌 */
+    fun reconcileNegative(negative: String, limbs: String?): String {
+        if (limbs.isNullOrBlank()) return negative
+        val l = limbs.trim()
+        if (!l.contains("火柴肢") && !l.contains("不确定")) return negative
+        val limbTerms = Regex("火柴肢|火柴人|黑圆点|黑圆球")
+        return negative.split('，', ',', '、', '；')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !limbTerms.containsMatchIn(it) }
+            .joinToString("，")
+    }
+
     /** 头身比铁律：从画风全文抽出头身比/体型句，紧贴【画面】锁定，防止近景特写或角色资产参考图把 Q 版带成写实成人比例；
      *  火柴肢画风再追加【上下身比例·躯干压缩铁律】，防止过长衣裙把腰线压低、造成「上身长、下身短」 */
     private fun shotProportionRule(style: String): String {
@@ -1032,7 +1060,7 @@ object Prompts {
     }
 
     /** 解析结果的结构性自检（只提示不改写）：rubric 的硬性项缺了会让后续资产/分镜出图漂移 */
-    fun stylePromptWarnings(prompt: String, negative: String, costume: String = ""): List<String> {
+    fun stylePromptWarnings(prompt: String, negative: String, costume: String = "", limbs: String = ""): List<String> {
         val w = mutableListOf<String>()
         if (!Regex("场景/背景|背景：").containsMatchIn(prompt)) w += "缺「场景/背景：」句，场景会按默认厚涂漂移"
         if (Regex("火柴肢|火柴人").containsMatchIn(prompt) &&
@@ -1044,6 +1072,7 @@ object Prompts {
         if (costume.isBlank()) w += "服装体系为空（不限），出图会退回普通日常款"
         else if (COSTUME_ERA_KW.count { it.second.containsMatchIn(costume) } >= 2)
             w += "服装体系被写成跨时代混搭，建议改为单一体系"
+        if (limbs.contains("不确定")) w += "四肢体系未能判定（参考图多为近景），已在画风文字里留空，请在画风卡手动确认是否火柴肢"
         styleRatioFixHint(prompt)?.let { w += "头身比偏低（青少年<5、成人<5.5），已按纠正说明重算；仍偏低请手动改高" }
         styleLimbRatioFixHint(prompt)?.let { w += "缺上下身比例（腰线位置/腿长占比），已补写重算；仍缺请手动加一句" }
         return w
