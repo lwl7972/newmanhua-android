@@ -1281,12 +1281,15 @@ object Prompts {
         val proportionRule = bodyProportionRule(prompt, costume.orEmpty(), refMinHeads)
         // 直传重绘走 images/edits 时，模型默认把输入图当底图改；任务类型写在最前，中文长段规则在后强化
         val redrawHead = if (withRef)
-            "STYLE REDRAW TASK, NOT IMAGE EDIT: the attached picture is only a style reference. Keep its line weight, coloring method, palette, lighting and texture, but redraw a DIFFERENT character and a DIFFERENT scene. Do not copy or lightly modify the input image.\n"
+            "STYLE REDRAW TASK, NOT IMAGE EDIT: the attached picture is only a style reference. Keep its line weight, coloring method, palette, lighting and texture, but redraw a DIFFERENT character and a DIFFERENT scene. Do not copy or lightly modify the input image. IMPORTANT: the upper character block must be placed on a FLAT PLAIN BACKGROUND (pale ivory, one flat color, no gradient, no shadow, no floor line) — the input image's street, buildings, doors, windows, plants, ground and light spots must NOT appear behind the character.\n"
         else ""
         return redrawHead + head + proportionRule + mixedStyleRule(prompt, "全身") +
             "画法示例参考图·上下分区样本板，展示「$name」画风的典型画法。画风与画法设定（体型比例、五官画法体系、上色技法、场景/背景画法均以此为准，逐条画准；脸型轮廓与发型长短仅为示例、不锁死）：$prompt。\n" +
             "【版式】竖版 3:4，上下两区用一条极细浅灰横线分隔，不加任何文字标题或标签：\n" +
             "① 上方约 3/5：该画风的一位典型角色单人全身立绘，居中构图、人物大小适中完整入画（$proportionNote），$limbNote" +
+            // 人物块背景必须整片纯色：直传重绘时模型会把输入图（用户参考页）的街景、门窗、植物、地面光斑一并抄到人物身后，
+            // 样张就不再是「画法样本板」而变成另一张分镜，下游资产/分镜把它当锚时会被带偏。
+            "【人物块背景·纯色留白·最高优先级】人物块的背景必须是整片平涂的浅米白纯色（一种颜色铺满、无渐变、无投影、无地平线），并保留四边留白；人物块内严禁出现任何街景、建筑、门窗、招牌、家具、植物、地面、砖墙、光斑或参考图里的场景元素，也严禁把输入图的背景当作人物块的背景——参考图的场景只允许出现在下方场景块里。\n" +
             "头身比按本提示词最前面的【上下身比例·按画风头身比折算】条执行（该条已按画风数字折算，数字过低时给出了下限，画风原文里更低的头身比不适用），眼睛与嘴巴画法严格按画风；不得自行套用画风未写明的其他头身比、萌系 Q 版或包子脸；但发型长短与脸型轮廓不受画风锁定，可自由呈现。\n" +
             identityNote +
             contentNote +
@@ -1298,7 +1301,7 @@ object Prompts {
                 "\n【本次为风格重绘任务，不是图片编辑·最高优先级】本次附带的输入图是「上一版画法样本板」，只作为画法来源，不是角色设定图、不是构图模板、不是底图：只从它提取线条粗细、上色方式、配色与冷暖关系、光影与质感、五官画法体系、四肢形态（含火柴肢）；头身比与腿长一律按本提示词写明的数值重画，绝不沿用输入图——输入图若是大头娃娃或三头身比例，必须按目标头身比拉成少年/成年体型；除此之外的一切内容都必须重新绘制，绝不在输入图上做局部修改、调色、换脸或轻微改动后输出。\n" +
                 "【必须换人换景·正面要求】上方人物必须是另一个全新的示例人物：脸型轮廓、发型长度与形态、刘海与碎发走向、服装款式（${if (eraLabel.isNotEmpty()) "可在同一服装体系「$eraLabel」内换一套不同款式" else "换一套与上次不同的服装款式"}）、姿态与手位、年龄或性别都可以不同；下方场景块必须是该体系里另一处不同的空镜，建筑、陈设、门窗、透视与光源方向都要换。\n" +
                 "【严禁复刻的内容】输入图里人物的长相、发色、发型、头饰、服装、动作、表情、站位、构图、分格位置、场景细节、文字与气泡，一样都不许带过来；画风文字为最高依据、输入图为画法样本，两者冲突时以画风文字为准，输入图只补充文字未写明的质感细节。\n" +
-                "【输出前自检】把新旧两版并排看：人物必须一眼就能看出不是同一个人、场景不是同一处，只有画法（线条、上色、配色、光影、质感、五官与四肢体系）相同，头身比以本提示词写明的数值为准。若只是把输入图换了配色或做了微调，即为不合格，必须按上文重画整张样本板。"
+                "【输出前自检】先看人物块背景：必须是整片平涂浅米白的纯色留白，不得有任何街景、门窗、植物、地面与光斑；再看把新旧两版并排看：人物必须一眼就能看出不是同一个人、场景不是同一处，只有画法（线条、上色、配色、光影、质感、五官与四肢体系）相同，头身比以本提示词写明的数值为准。若只是把输入图换了配色或做了微调，即为不合格，必须按上文重画整张样本板。"
             else "") + negativeNote + NO_TEXT
     }
 
