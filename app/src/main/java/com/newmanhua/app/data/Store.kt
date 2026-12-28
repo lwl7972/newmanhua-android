@@ -198,22 +198,9 @@ object Store {
         if (s.imageModel.isBlank()) s.imageModel = b.imageModel
         if (s.styleId.isBlank()) s.styleId = b.styleId
         if (s.style.isBlank()) s.style = b.style
-        // 一次性迁移：画风库只保留「华丽厚涂火柴肢漫风」（st_mxtv44972r370），
-        // 清理其余系统/用户画风及其参考图文件；打标后不再干预用户后续新建的画风
+        // 画风库不再内置任何画风（原内置「华丽厚涂火柴肢漫风」已下线）：新装为空库，画风一律由用户自己解析或新建。
+        // 这里只打标，不删除任何用户画风——旧版曾在此强制清库只保留一个内置画风，已移除。
         if (!s.stylesPruned) {
-            val keepId = "st_mxtv44972r370"
-            val keep = cur.styles.find { it.id == keepId }
-            if (keep != null) {
-                for (st in cur.styles) if (st.id != keepId) {
-                    st.refImage?.let { ref -> ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(ref))) }
-                    st.anchorImage?.let { ref -> ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(ref))) }
-                }
-                cur.styles.removeAll { it.id != keepId }
-                keep.enabled = true
-                s.styleId = keepId
-                s.style = keep.prompt
-                for (p in cur.projects) if (p.styleId != keepId) p.styleId = ""
-            }
             s.stylesPruned = true
             migratedOnLoad = true
         }
