@@ -321,6 +321,18 @@ fun StylesTab(
                                 Text("负面约束：${s.negative}", fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
+                            if (!s.costume.isNullOrBlank()) {
+                                Text("服装体系：${s.costume}", fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            // 提示词可改：体型比例、火柴肢、场景画法都从这段文字里读，改完立即对资产/参考图生效
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("提示词里的头身比、火柴肢与场景画法会直接决定资产图、画风参考图与分镜图的画法，改完保存即生效（无需重新解析）。",
+                                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f))
+                                TextButton(onClick = { editing = s.copy(); showEdit = true },
+                                    contentPadding = PaddingValues(horizontal = 6.dp)) { Text("编辑提示词", fontSize = 11.sp) }
+                            }
                         } else {
                             TextButton(onClick = { expanded = true }, contentPadding = PaddingValues(horizontal = 6.dp)) {
                                 Text("查看画风要求", fontSize = 11.sp)

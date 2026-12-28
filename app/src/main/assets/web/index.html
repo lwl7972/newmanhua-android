@@ -814,7 +814,8 @@ function styleCard(st,s){
       ${!sys?`<button class="danger" onclick="deleteStyle('${sid}',${jsArg(st.name)})">删除</button>`:''}
       <button onclick="state.styleExpanded['${sid}']=!state.styleExpanded['${sid}'];renderStyles()">${exp?'收起':'查看画风要求'}</button>
     </div>
-    ${exp?`<div class="desc" style="max-height:none;margin-top:8px">${esc(st.prompt||'（未填写画风要求）')}${st.negative?`<br>负面约束：${esc(st.negative)}`:''}</div>`:''}
+    ${exp?`<div class="desc" style="max-height:none;margin-top:8px">${esc(st.prompt||'（未填写画风要求）')}${st.negative?`<br>负面约束：${esc(st.negative)}`:''}${st.costume?`<br>服装体系：${esc(st.costume)}`:''}
+      <div class="row" style="margin-top:8px"><button onclick="editStyle('${sid}')">编辑提示词</button><span class="muted" style="font-size:11px">提示词里的头身比、火柴肢与场景画法直接决定资产图/画风参考图/分镜图的画法，保存即生效，无需重新解析</span></div></div>`:''}
   </div>`;
 }
 function genStyleRefTask(sid){
@@ -872,6 +873,7 @@ function editStyle(id,parsed){const st=parsed?null:(state.store?.styles||[]).fin
     <label class="field" style="margin-top:8px">简介<input id="stDesc" value="${esc(st?.description||'')}"></label>
     <label class="field" style="margin-top:8px">风格提示词（生图时使用）<textarea id="stPrompt" style="min-height:140px">${esc(parsed?.prompt||st?.prompt||'')}</textarea></label>
     <label class="field" style="margin-top:8px">负面约束（画面中不要出现的内容，可留空）<textarea id="stNeg" style="min-height:60px">${esc(parsed?.negative||st?.negative||'')}</textarea></label>
+    <label class="field" style="margin-top:8px">服装体系（参考图用，如 现代日常 / 校园制服 / 国风古装 / 赛博机能，留空=不限）<input id="stCostume" value="${esc(parsed?.costume||st?.costume||'')}"></label>
     <label class="inline" style="margin-top:8px"><input type="checkbox" id="stEnabled" ${st?.enabled!==false?'checked':''}> 启用该画风</label>
     <label class="inline" style="margin-top:6px"><input type="checkbox" id="stUseRef" ${st?.useRefImage?'checked':''}> 参考图直传（高还原模式）</label>
     <div class="muted" style="margin-top:4px">开启后资产生图、分镜生图与生成参考图附带本画风参考图（有旧图时直传重绘）；生成的参考图为人物＋场景画法示例板，只取画法，发型与脸型仍按角色设定，场景只提取线条/上色/配色/光影/质感、绝不带入参考图里的人物或场景。</div>
@@ -879,8 +881,10 @@ function editStyle(id,parsed){const st=parsed?null:(state.store?.styles||[]).fin
 }
 function submitStyle(id){const name=document.getElementById('stName').value.trim(),prompt=document.getElementById('stPrompt').value.trim();
   if(!name||!prompt){toast('请填写画风名称与风格提示词');return}
+  const costumeEl=document.getElementById('stCostume');
   act('saveStyle',{id,name,category:(state.store?.styles||[]).find(x=>x.id===id)?.category||'用户',
     description:document.getElementById('stDesc').value,prompt,negative:document.getElementById('stNeg').value,
+    costume:costumeEl?costumeEl.value:'',
     enabled:document.getElementById('stEnabled').checked,useRefImage:document.getElementById('stUseRef').checked}).then(()=>closeModal())}
 function deleteStyle(id,name){if(confirm(`删除画风「${name}」？已生成参考图会一并移除。`))act('deleteStyle',{styleId:id})}
 
