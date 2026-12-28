@@ -735,7 +735,9 @@ suspend fun analyzeStyleFromImages(images: List<ByteArray>, onProgress: (String)
         }
         val name = Prompts.normalizeStyleName(textOf(obj["name"]))
         // 四肢体系：以 limbs 字段为准，正文因看不清而默认「正常人体」时按字段纠正
-        val limbs = textOf(obj["limbs"]).ifBlank { obj["limbs"]?.toString()?.trim('"').orEmpty() }
+        var limbs = textOf(obj["limbs"]).ifBlank { obj["limbs"]?.toString()?.trim('"').orEmpty() }
+        // 模型在近景参考图上仍会凭「看着像正常人」填「正常人体」；核对表里拿不到手指/肉色/手掌证据时降级为「不确定」
+        if (limbs.contains("正常人体") && !Regex("手指|肉色|手掌|关节|正常人体").containsMatchIn(audit)) limbs = "不确定"
         val prompt = Prompts.reconcileLimbs(textOf(obj["prompt"]), limbs)
         // 负面约束清洗：气泡/字幕类条目与分镜「必须画台词气泡」的规则冲突，剔除后再入库
         val negative = Prompts.reconcileNegative(Prompts.sanitizeStyleNegative(textOf(obj["negative"])), limbs)
