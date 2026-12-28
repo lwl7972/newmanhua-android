@@ -738,7 +738,8 @@ suspend fun analyzeStyleFromImages(images: List<ByteArray>, onProgress: (String)
         var limbs = textOf(obj["limbs"]).ifBlank { obj["limbs"]?.toString()?.trim('"').orEmpty() }
         // 模型在近景参考图上仍会凭「看着像正常人」填「正常人体」；核对表里拿不到手指/肉色/手掌证据时降级为「不确定」
         if (limbs.contains("正常人体") && !Regex("手指|肉色|手掌|关节|正常人体").containsMatchIn(audit)) limbs = "不确定"
-        val prompt = Prompts.reconcileLimbs(textOf(obj["prompt"]), limbs)
+        val palette = textOf(obj["palette"]).ifBlank { obj["palette"]?.toString()?.trim('"').orEmpty() }
+        val prompt = Prompts.reconcilePalette(Prompts.reconcileLimbs(textOf(obj["prompt"]), limbs), palette)
         // 负面约束清洗：气泡/字幕类条目与分镜「必须画台词气泡」的规则冲突，剔除后再入库
         val negative = Prompts.reconcileNegative(Prompts.sanitizeStyleNegative(textOf(obj["negative"])), limbs)
         if (prompt.isEmpty()) throw IllegalStateException("画风解析结果为空")
@@ -773,3 +774,4 @@ suspend fun generateStyleRef(styleId: String, onProgress: (String) -> Unit): Str
     if (oldRef != null && oldRef != ref) ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(oldRef)))
     ref
 }
+        if (!Regex("色彩基调|主色相").containsMatchIn(prompt)) w += "缺色彩基调（主色相/饱和度），出图色调容易偏离参考图"
