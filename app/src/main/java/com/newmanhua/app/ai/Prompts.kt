@@ -808,7 +808,7 @@ object Prompts {
         // 它有时等于整页描述，结果三格都写着「第1格…第2格…第3格…」，模型就把文字重排了；
         // ② 画面描述里自带的「画面气泡样式呈现台词：「…」」会把台词二次塞进不该有它的格，
         // 文字既已在【格内文字】里钉死，就得从画面段里清掉。
-        val scenes = panelSceneTexts(page)
+        val panelScenes = panelSceneTexts(page)
         val perPanel = page.panels.mapIndexed { i, pn ->
             val items = pn.bubbles.mapNotNull { b ->
                 val raw = stripBannedMarks(b.text).trim()
@@ -821,7 +821,7 @@ object Prompts {
                     else -> "台词气泡（纯白底黑描边）一条 → 「$t」"
                 }
             }
-            val scene = scenes.getOrElse(i) { "" }
+            val scene = panelScenes.getOrElse(i) { "" }
             "第${i + 1}格（自上而下第${i + 1}格）｜画面：${scene.ifEmpty { "按本格剧情绘制" }}｜格内文字：" +
                 (if (items.isEmpty()) "无，这一格不画任何文字框" else items.joinToString(" ＋ "))
         }.joinToString("\n")
