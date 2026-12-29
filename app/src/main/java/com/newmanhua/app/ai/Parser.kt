@@ -727,19 +727,39 @@ suspend fun generatePageImage(
         settings.imageRatio in validRatios -> settings.imageRatio
         else -> "3:4"
     }
-    val image = retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
-        generateImage(
-            provider, imageModel, prompt, settings.imageSize, pageRatio,
-            refs, "pages", "page_${String.format("%02d", pageIdx + 1)}_$pageId",
-            expectedRatio = pageRatio,
+    // 文字落格闭环：出图后用视觉模型逐格读字比对，顺序/缺字/串格不符就自动重生成，
+    // 由代码判定「每格是不是自己的那条」，不靠提示词自觉，也不靠人眼抽查
+    val expectedTexts = PageTextGate.expected(Store.data.project(projectId)?.data?.pages?.find { it.id == pageId }?.panels.orEmpty())
+    val chatForGate = try {
+        resolveModel(settings.analyzeModel.ifBlank { settings.chatModel }, "chat")
+    } catch (e: Exception) {
+        null
+    }
+    var image = ""
+    var gateIssue = ""
+    val maxTries = if (expectedTexts.any { it.isNotBlank() } && chatForGate != null) 3 else 1
+    for (tryNo in 1..maxTries) {
+        image = retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
+            generateImage(
+                provider, imageModel, prompt, settings.imageSize, pageRatio,
+                refs, "pages", "page_${String.format("%02d", pageIdx + 1)}_$pageId",
+                expectedRatio = pageRatio,
+            )
+        }
+        if (maxTries == 1 || chatForGate == null) { gateIssue = ""; break }
+        val actual = PageTextGate.readPanels(
+            chatForGate!!.first, chatForGate.second, image, expectedTexts.size, settings.maxTokens,
         )
+        val issue = actual?.let { PageTextGate.judge(expectedTexts, it) }
+        if (issue == null) { gateIssue = ""; break }
+        gateIssue = issue
+        if (tryNo < maxTries) {
+            onProgress("第 ${pageIdx + 1} 页文字落格不符（$issue），已自动重新生成本页（第 ${tryNo + 1} 次）")
+            ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(image)))
+        }
     }
-    // 文字由代码叠加：模型只画画面，旁白/台词/心声按「格序 = 纵向第 N 段」画到第 N 格里，
-    // 从机制上排除文字搬格、并格、漏画；违禁词删除线也由这里按六成字宽、两倍笔画粗度绘制
-    val overlayPage = Store.data.project(projectId)?.data?.pages?.find { it.id == pageId }
-    if (overlayPage != null && !PageTextOverlay.draw(image, overlayPage, d.bannedWords)) {
-        onProgress("本页文字叠加失败，只保留了画面（可重试生成该页）")
-    }
+    if (gateIssue.isNotEmpty())
+        onProgress("第 ${pageIdx + 1} 页文字仍可能错位（$gateIssue），可手动重生成该页")
     Store.update { st ->
         val pg = st.project(projectId)?.data?.pages?.find { it.id == pageId }
         if (pg != null) {
