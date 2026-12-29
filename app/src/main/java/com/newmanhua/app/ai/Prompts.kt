@@ -507,7 +507,7 @@ object Prompts {
         val single = panelCount == 1 || (panelCount <= 0 && !Regex("第\\s*[2-9一二三四]\\s*格").containsMatchIn(desc))
         val layoutRule = if (single) SINGLE_PANEL_RULE
         else "\n【格数】恰好 ${panelCount.coerceAtLeast(1)} 格，从上到下竖排，格间极细深色线分隔，无白边、页边距或分格框增减，顺序与描述词一致。"
-        val textRule = "\n【文字】只画【本页原文文字】的旁白/台词/心声，逐字完整、一条不落不多；旁白入纯白底黑描边圆角矩形字幕框、台词入纯白底黑描边气泡、心声入纯白云朵虚线气泡；白底黑字每行≤10字、不遮挡面部、不越界，整体在横向8%~92%、纵向8%~92%安全区内；禁止米黄底、花纹框、其他文字、标题、水印、英文日文韩文。本条气泡与字幕规则优先于画风负面约束里涉及气泡、对话框、字幕、文字的条目：即使画风负面约束写了「不要气泡」「不要文字」，台词、心声、旁白仍必须按本条画出。"
+        val textRule = "\n【文字】只画【按格序排字】里逐格标出的旁白/台词/心声，逐字完整、一条不落不多；旁白入纯白底黑描边圆角矩形字幕框、台词入纯白底黑描边气泡、心声入纯白云朵虚线气泡；白底黑字每行≤10字、不遮挡面部、不越界，整体在横向8%~92%、纵向8%~92%安全区内；禁止米黄底、花纹框、其他文字、标题、水印、英文日文韩文。本条气泡与字幕规则优先于画风负面约束里涉及气泡、对话框、字幕、文字的条目：即使画风负面约束写了「不要气泡」「不要文字」，台词、心声、旁白仍必须按本条画出。"
         val qualityRule = "\n【画质】高清，线稿锐利、文字清晰。"
         // FJC 在「有花纹」风格下写出「带花纹边框的方框」，生图阶段覆盖为纯白简洁字幕框，避免花纹大框
         val cleanedDesc = normalizeStickHandGestures(
@@ -773,25 +773,29 @@ object Prompts {
         // 违禁词波浪号标记只用于数据层标示，绝不进入生图提示词；改为独立清单表达需画删除线的词
         // 兼容解析模型偶发只写单侧单波浪号（~词~）的情况，避免波浪号被照抄进气泡
         val markedWords = strikeWordsFor(desc + "\n" + authoritative.joinToString("\n"), banned)
-        // 逐格文字分配：每格（= 每行原文）都必须画出属于它自己的那一条旁白框/气泡。
-        // 只给整页文字清单时，模型会把旁白并进台词气泡或整格漏画，页码与文字就对不上
+        // 逐格排字：把「该格画面 + 该格唯一文字」写成一段自包含描述，按格序（自上而下）排列。
+        // 早先给的是「整页文字清单 + 逐格分配」两份表，模型会按剧情把末格台词挪到首格；
+        // 现在每条文字在提示词里只出现一次、且紧贴它所在格子的画面，页面里不存在第二份可对照的清单。
         val perPanel = page.panels.mapIndexed { i, pn ->
             val items = pn.bubbles.mapNotNull { b ->
                 val t = stripBannedMarks(b.text).trim()
                 if (t.isEmpty()) null
                 else when {
-                    b.kind == "narration" -> "旁白框（圆角矩形字幕框）：$t"
-                    b.kind == "thought" -> "心声云朵气泡：$t"
-                    else -> "台词气泡：$t"
+                    b.kind == "narration" -> "旁白框（纯白底黑描边圆角矩形）一条 → 「$t」"
+                    b.kind == "thought" -> "心声云朵虚线气泡一条 → 「$t」"
+                    else -> "台词气泡（纯白底黑描边）一条 → 「$t」"
                 }
             }
-            "第${i + 1}格 ← ${if (items.isEmpty()) "无文字，只画画面" else items.joinToString(" ＋ ")}"
+            val scene = pn.imagePrompt.trim().ifEmpty { pn.scene.trim() }
+            "第${i + 1}格（自上而下第${i + 1}格）｜画面：${scene.ifEmpty { "按剧情绘制" }}｜格内文字：" +
+                (if (items.isEmpty()) "无，这一格不画任何文字框" else items.joinToString(" ＋ "))
         }.joinToString("\n")
+        val totalText = page.panels.sumOf { pn -> pn.bubbles.count { it.text.isNotBlank() } }
         val finalDesc = stripBannedMarks(desc) +
-            "\n【本页原文文字·唯一权威】\n" +
-            authoritative.map(::stripBannedMarks).joinToString("\n") +
-            "\n【逐格文字分配·每格必须画自己那条】\n" + perPanel +
-            "\n每格只承载上面属于它的那一条文字，不许把某一格的文字并到相邻格，也不许因为「旁白看起来像引子」就不画——旁白同样单独成框。" +
+            "\n【按格序排字·每条文字只属于它那一格】\n" + perPanel +
+            "\n【排字铁律】全页文字共 $totalText 条，只画上面逐格标出的这些字，一个不多一个不少：每条文字的座位在上一行已经钉死——禁止换格、禁止并格、禁止把两格文字塞进同一个气泡、禁止漏画，禁止把旁白当引子省略（旁白同样单独成框）。" +
+            "文字框在该格的左上角，先落字再画人，避免与人脸抢位置。" +
+            "\n【出图前自检·排字顺序·最后执行】从上到下把每格的文字念一遍，核对它与上面【按格序排字】里同一格号那一条是否逐字相同；哪一格的字不在自己格子里，就把气泡整体挪回该格再交图；页面里不允许出现第二条相同文字，也不允许空着标了字的格子。" +
             (if (markedWords.isNotEmpty()) "\n【本页需画删除线的词】${markedWords.joinToString("、")}" else "")
         return buildDesktopShotImagePrompt(
             styleText,
