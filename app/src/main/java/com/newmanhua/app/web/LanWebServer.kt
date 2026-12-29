@@ -970,11 +970,17 @@ object LanWebServer {
                 Store.update(immediate = true) { d ->
                     d.project(pid)?.data?.pages?.find { it.id == pageId }?.let { pg ->
                         found = true
+                        // 与手机端同口径：只有和自动解析结果不同的格子才写 userScene，
+                        // 没动过的格子继续保持跟随自动描述，便于以后重新生成描述词
+                        val autoScenes = Prompts.pagePanelScenes(pg).map { it.trim() }
                         panelsJson?.forEachIndexed { i, el ->
                             val pn = pg.panels.getOrNull(i) ?: return@forEachIndexed
                             val po = el as? JsonObject ?: return@forEachIndexed
                             val scene = po["scene"]?.jsonPrimitive?.content?.trim().orEmpty()
-                            pn.userScene = scene.ifEmpty { null }
+                            val oldUser = pn.userScene?.trim().orEmpty()
+                            val unchanged = scene == oldUser ||
+                                (oldUser.isEmpty() && scene == autoScenes.getOrElse(i) { "" })
+                            pn.userScene = if (unchanged) pn.userScene else scene.ifEmpty { null }
                             val bs = po["bubbles"] as? kotlinx.serialization.json.JsonArray
                             if (bs != null) {
                                 val list = mutableListOf<Bubble>()
