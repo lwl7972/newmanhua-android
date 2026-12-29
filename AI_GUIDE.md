@@ -1399,3 +1399,15 @@ splitLongPanel、repageSegmentAtomic、mergeAdjacentSinglePages、buildBubbleSpl
   - 改后：头饰回到设定（无）；开衫的针织罗纹、口袋、缝线与裤褶反而更细，剪裁轮廓（圆领、及腰短款、直筒裤型、腰线位置）逐项对上文字；火柴肢黑细线＋黑圆球手守住
 - **注意**：画风样张（`buildStyleRefPrompt`）不加这条——样张要用来展示画法密度，服装款式本就自由；若把作用域条塞进样张，样张会变成素衣板，下游又缺密度
 - **坑**：改这段中文串时漏了行尾闭合引号（505 行），CI 报 `Syntax error: Expecting '"'` 与 `Incorrect template entry`，构建直接失败；另 `decorTail` 这类局部变量必须定义在 `if (!sheet) return` 之前，否则非设定板分支引用不到
+
+## 一百四十二、违禁词「有词但不划线」：解析后才加的词，已解析页面永远不生效
+
+- **现象**：违禁词表里明明有「葬」，第 1 页旁白「姥姥葬儀的那日，我给沈衍打电话。」里的「葬」没有删除线
+- **根因**：划线词只有唯一来源——从页面文字里扫 `~~词~~` 标记。`~~` 是解析阶段由 `shotTextToBubbles` → `applyBanned`（以及解析提示词要求模型自己加）写进去的；解析完成后再往违禁词表加词，已有页面的文字不会重新标注，于是 `markedWords` 为空、`strikeRule` 不启用、文字层也不会显示删除线
+- **修复一（划线词双来源）**：新增 `Prompts.strikeWordsFor(text, banned)`——①扫描已有的 `~~词~~` 标记 ②把当前违禁词表里出现在本页文字中的词也算进来；长词优先并丢掉被更长词覆盖的短词（「公安局」划过就不再单独划「公安」，避免线中套线）。`autoPagePrompt` 改为调用它，并新增 `banned` 参数（`bannedWords` 挂在 `StoreData` 根，不在 `Settings` 上）
+- **修复二（出图前补标注）**：`Parser.generatePageImage` 在建提示词前，按当前违禁词表对页面气泡做一次幂等重标注（`applyBanned(stripBannedMarks(text))`），让数据层与图片里的白线一致
+- **修复三（文字层即时生效）**：`MainScreen.bannedAnnotated` 渲染前先按当前词表补标记，解析后新加的词不必重新解析就能看到删除线
+- **修复四（手改提示词分支）**：手改提示词原本绕过划线逻辑，现由 `Prompts.bannedStrikeNote(text, banned)` 把【本页需画删除线的词】与划线画法补进去
+- **实测结论**（`shagentai / gpt-image-2.6-r2`，2048×2730，同页面文字）：改前「葬」完全无划线；改后出现白色删除线，且旁白/台词照常可读
+- **已知残留**：白线长度会外溢到相邻汉字（「葬」的线压到「儀」）；用户明确表示不再收紧长度规则，保持现状
+- **坑**：`bannedWords` 挂在 `StoreData`，写 `settings.bannedWords` 会编译失败（Unresolved reference）；样板版本号对照——v0.1.270 是「线长收紧」版，v0.1.271 是回退后的定版，两者 dex 尺寸差 444 字节，核验时不要只看 tag
