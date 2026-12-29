@@ -208,7 +208,7 @@ object Store {
         // 带参考图生成会先走 images/generations 传图，被服务端 400 拒绝，用户看到的就是「模型无法访问」。
         if (!s.capsV26) {
             s.capsV26 = true
-            s.providers.forEach { prov ->
+            cur.providers.forEach { prov ->
                 if (prov.id == "shagentai" || prov.baseUrl.contains("shagentai")) {
                     listOf("gpt-image-2.6", "gpt-image-2.6-cdn", "gpt-image-2.6-flare-r2",
                         "gpt-image-2.6-sunburst-r2", "gpt-image-2.6-r2").forEach { m ->
