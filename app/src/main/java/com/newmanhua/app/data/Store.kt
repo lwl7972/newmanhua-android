@@ -204,6 +204,14 @@ object Store {
             s.stylesPruned = true
             migratedOnLoad = true
         }
+        // 一次性把默认出图模型切到 gpt-image-2.6-r2：实测同提示词下 2.5-flare 会把资产三视图的腿画成肉色白袜，
+        // 2.6-r2 能守住火柴肢；只在用户仍停留在旧默认值时切换，用户自己选过的模型不动。
+        if (!s.model26Default) {
+            s.model26Default = true
+            if (s.pageModel == "shagentai:gpt-image-2.5-flare-cdn") s.pageModel = "shagentai:gpt-image-2.6-r2"
+            if (s.assetModel == "shagentai:gpt-image-2.5-flare-cdn") s.assetModel = "shagentai:gpt-image-2.6-r2"
+            migratedOnLoad = true
+        }
         // 一次性补齐 gpt-image-2.6 系列的模型能力标注：老安装里这几条没有 modelCaps 条目，
         // 带参考图生成会先走 images/generations 传图，被服务端 400 拒绝，用户看到的就是「模型无法访问」。
         if (!s.capsV26) {

@@ -151,8 +151,8 @@ data class Settings(
     var styleModel: String = "lingke:gem-3.8-flash",
     var refModel: String = "lingke:tt-image-2.5",
     var reextModel: String = "agnes:agnes-3.0-flash",
-    var pageModel: String = "shagentai:gpt-image-2.5-flare-cdn",
-    var assetModel: String = "shagentai:gpt-image-2.5-flare-cdn",
+    var pageModel: String = "shagentai:gpt-image-2.6-r2",
+    var assetModel: String = "shagentai:gpt-image-2.6-r2",
     /** 通用生图模型：分镜/资产专用模型为空时回退到此模型（对齐 web settings.imageModel） */
     var imageModel: String = "",
     var styleId: String = "st_mxtv44972r370",
@@ -184,6 +184,8 @@ data class Settings(
     var stylesPruned: Boolean = false,
     // 一次性补齐 gpt-image-2.6 系列的模型能力标注（refMode=edits 等），避免老安装里 2.6 带参考图时走错通道报「无法访问」
     var capsV26: Boolean = false,
+    // 一次性把「仍是旧默认模型」的安装切到 gpt-image-2.6-r2（用户自己选过的模型不覆盖）
+    var model26Default: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_STYLE =
