@@ -705,6 +705,36 @@ object Prompts {
         return out
     }
 
+    /** 每格自己的画面描述：优先从整页描述里按「第N格：」切段，切不出才退回该格 imagePrompt/scene。
+     *  绝不把整页描述当单格画面——那会让每格都看到三格剧情，文字必然重排。 */
+    private fun panelSceneTexts(page: Page): List<String> {
+        val full = page.description?.trim().orEmpty()
+        val heads = Regex("第\\s*([0-9一二三四五六七八九]+)\\s*格\\s*[：:]").findAll(full).toList()
+        if (heads.size >= page.panels.size && heads.size > 1) {
+            return page.panels.indices.map { i ->
+                if (i >= heads.size) ""
+                else {
+                    val start = heads[i].range.last + 1
+                    val end = if (i + 1 < heads.size) heads[i + 1].range.first else full.length
+                    sanitizeSceneText(full.substring(start.coerceAtMost(full.length), end.coerceAtMost(full.length)))
+                }
+            }
+        }
+        return page.panels.map { pn ->
+            val ip = pn.imagePrompt.trim()
+            val scene = if (ip.isBlank() || (full.isNotBlank() && ip.startsWith(full.take(24)))) pn.scene.trim() else ip
+            sanitizeSceneText(scene)
+        }
+    }
+
+    /** 清掉画面描述里自带的文字条款（台词/旁白/心声、「无旁白」），文字改由【格内文字】唯一指定 */
+    private fun sanitizeSceneText(s: String): String = s
+        .replace(Regex("(画面)?(气泡|对话框|字幕框?)?(样式)?(呈现|写明|标注)?(台词|旁白|心声)?\\s*[：:]?\\s*「[^」]*」"), "")
+        .replace(Regex("(台词|旁白|心声|气泡)[：:]\\s*[^；。]*"), "")
+        .replace(Regex("无(旁白|台词|心声|文字)"), "")
+        .replace(Regex("[；;]{2,}"), "；")
+        .trim().trim('；', ';', '。', '，', ',', ' ')
+
     /** 分镜页生图提示词（对齐 web autoPagePrompt：参考图序号映射 + anchor 外貌要点 + 无图文字兜底） */
     fun autoPagePrompt(
         page: Page, data: ProjectData, styleText: String, settings: Settings,
@@ -774,11 +804,16 @@ object Prompts {
         // 兼容解析模型偶发只写单侧单波浪号（~词~）的情况，避免波浪号被照抄进气泡
         val markedWords = strikeWordsFor(desc + "\n" + authoritative.joinToString("\n"), banned)
         // 逐格排字：把「该格画面 + 该格唯一文字」写成一段自包含描述，按格序（自上而下）排列。
-        // 早先给的是「整页文字清单 + 逐格分配」两份表，模型会按剧情把末格台词挪到首格；
-        // 现在每条文字在提示词里只出现一次、且紧贴它所在格子的画面，页面里不存在第二份可对照的清单。
+        // 两个必须踩住的坑：① 每格的「画面」只能是该格自己的描述——早先直接用 panel.imagePrompt，
+        // 它有时等于整页描述，结果三格都写着「第1格…第2格…第3格…」，模型就把文字重排了；
+        // ② 画面描述里自带的「画面气泡样式呈现台词：「…」」会把台词二次塞进不该有它的格，
+        // 文字既已在【格内文字】里钉死，就得从画面段里清掉。
+        val scenes = panelSceneTexts(page)
         val perPanel = page.panels.mapIndexed { i, pn ->
             val items = pn.bubbles.mapNotNull { b ->
-                val t = stripBannedMarks(b.text).trim()
+                val raw = stripBannedMarks(b.text).trim()
+                val t = raw.removeSurrounding("「", "」").removeSurrounding("『", "』")
+                    .removeSurrounding("“", "”").trim()
                 if (t.isEmpty()) null
                 else when {
                     b.kind == "narration" -> "旁白框（纯白底黑描边圆角矩形）一条 → 「$t」"
@@ -786,8 +821,8 @@ object Prompts {
                     else -> "台词气泡（纯白底黑描边）一条 → 「$t」"
                 }
             }
-            val scene = pn.imagePrompt.trim().ifEmpty { pn.scene.trim() }
-            "第${i + 1}格（自上而下第${i + 1}格）｜画面：${scene.ifEmpty { "按剧情绘制" }}｜格内文字：" +
+            val scene = scenes.getOrElse(i) { "" }
+            "第${i + 1}格（自上而下第${i + 1}格）｜画面：${scene.ifEmpty { "按本格剧情绘制" }}｜格内文字：" +
                 (if (items.isEmpty()) "无，这一格不画任何文字框" else items.joinToString(" ＋ "))
         }.joinToString("\n")
         val totalText = page.panels.sumOf { pn -> pn.bubbles.count { it.text.isNotBlank() } }
