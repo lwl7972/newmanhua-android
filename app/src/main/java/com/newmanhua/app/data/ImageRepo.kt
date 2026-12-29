@@ -147,12 +147,12 @@ object ImageRepo {
             val longSide = maxOf(probe.outWidth, probe.outHeight)
             if (longSide <= 0) return "data:$mime;base64,${Base64.getEncoder().encodeToString(f.readBytes())}"
             var sample = 1
-            while (longSide / (sample * 2) >= 1024) sample *= 2
+            while (longSide / (sample * 2) >= 1280) sample *= 2
             val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
             val bmp = android.graphics.BitmapFactory.decodeFile(f.absolutePath, opts)
             if (bmp != null) {
                 val maxSide = maxOf(bmp.width, bmp.height)
-                val scale = if (maxSide <= 1024) 1f else 1024f / maxSide
+                val scale = if (maxSide <= 1280) 1f else 1280f / maxSide
                 val scaled = if (scale < 1f)
                     android.graphics.Bitmap.createScaledBitmap(
                         bmp, maxOf(1, (bmp.width * scale).toInt()), maxOf(1, (bmp.height * scale).toInt()), true)
@@ -160,7 +160,7 @@ object ImageRepo {
                 val out = java.io.ByteArrayOutputStream()
                 val ok = scaled.compress(
                     if (keepPng) android.graphics.Bitmap.CompressFormat.PNG else android.graphics.Bitmap.CompressFormat.JPEG,
-                    if (keepPng) 100 else 85, out,
+                    if (keepPng) 100 else 88, out,
                 )
                 if (scaled !== bmp) scaled.recycle()
                 bmp.recycle()
