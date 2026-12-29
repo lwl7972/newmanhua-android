@@ -709,6 +709,7 @@ object Prompts {
     fun autoPagePrompt(
         page: Page, data: ProjectData, styleText: String, settings: Settings,
         orderedRefAssets: List<Asset> = emptyList(),
+        banned: List<String> = emptyList(),
     ): String {
         val charMap = data.characters.associateBy { it.id }
         val chars = page.panels.flatMap { it.characters }.mapNotNull { charMap[it] }.distinctBy { it.id }
@@ -771,7 +772,7 @@ object Prompts {
         }
         // 违禁词波浪号标记只用于数据层标示，绝不进入生图提示词；改为独立清单表达需画删除线的词
         // 兼容解析模型偶发只写单侧单波浪号（~词~）的情况，避免波浪号被照抄进气泡
-        val markedWords = strikeWordsFor(desc + "\n" + authoritative.joinToString("\n"), settings.bannedWords)
+        val markedWords = strikeWordsFor(desc + "\n" + authoritative.joinToString("\n"), banned)
         val finalDesc = stripBannedMarks(desc) +
             "\n【本页原文文字·唯一权威】\n" +
             authoritative.map(::stripBannedMarks).joinToString("\n") +

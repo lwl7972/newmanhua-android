@@ -498,7 +498,7 @@ object LanWebServer {
         val dd = p.data ?: return "{\"ok\":false,\"error\":\"项目尚未解析\"}"
         val page = dd.pages.find { it.id == query["pageId"] }
             ?: return "{\"ok\":false,\"error\":\"页不存在\"}"
-        val auto = Prompts.autoPagePrompt(page, dd, Store.currentStyleText(), d.settings)
+        val auto = Prompts.autoPagePrompt(page, dd, Store.currentStyleText(), d.settings, emptyList(), d.bannedWords)
         return "{\"ok\":true,\"autoPrompt\":${Json.encodeToString(auto)}," +
             "\"promptOverride\":${Json.encodeToString(page.promptOverride ?: "")}," +
             "\"description\":${Json.encodeToString(page.description ?: "")}}"

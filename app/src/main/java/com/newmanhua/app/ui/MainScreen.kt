@@ -87,9 +87,8 @@ private fun pageContent(page: Page): String =
 /** 对齐 web bannedHtml：~词~ / ~~词~~ 渲染为删除线并保留原词，其余原样。
  *  文本层先按当前违禁词表补一次标记：解析之后才加的违禁词也能立刻显示删除线，不必等重新解析 */
 private fun bannedAnnotated(raw: String): AnnotatedString {
-    val text = if (Store.data.settings.bannedWords.isEmpty()) raw
-    else com.newmanhua.app.ai.Prompts.applyBanned(
-        com.newmanhua.app.ai.Prompts.stripBannedMarks(raw), Store.data.settings.bannedWords)
+    val text = if (Store.data.bannedWords.isEmpty()) raw
+    else Prompts.applyBanned(Prompts.stripBannedMarks(raw), Store.data.bannedWords)
     return buildAnnotatedString {
     var pos = 0
     for (m in Regex("~+[^~]+~+").findAll(text)) {
@@ -2505,7 +2504,7 @@ private fun StoryboardTab(
         val page = pages.find { it.id == pid }
         if (page != null && data != null) PageDetailDialog(
             no = no, page = page,
-            autoPrompt = Prompts.autoPagePrompt(page, data, Store.currentStyleText(), Store.data.settings),
+            autoPrompt = Prompts.autoPagePrompt(page, data, Store.currentStyleText(), Store.data.settings, banned = Store.data.bannedWords),
             onSaveOverride = { text ->
                 scope.launch {
                     Store.update { d -> d.project(tabProjectId)?.data?.pages?.find { it.id == pid }?.promptOverride = text.ifBlank { null } }

@@ -643,7 +643,7 @@ suspend fun generatePageImage(
     // 已带 ~~ 的词不会叠加），让文字层删除线与图片里的白线保持一致
     Store.update { st ->
         val proj = st.project(projectId)?.data
-        val banned = st.settings.bannedWords
+        val banned = st.bannedWords
         if (proj != null && banned.isNotEmpty()) {
             proj.pages.find { it.id == pageId }?.panels?.forEach { pnl ->
                 pnl.bubbles.forEach { b ->
@@ -704,9 +704,9 @@ suspend fun generatePageImage(
         Prompts.shotStyleEnforcementPrefix(styleText) + Prompts.normalizeStickHandGestures(override, styleText) +
             Prompts.bannedStrikeNote(
                 data.pages[pageIdx].panels.joinToString("\n") { p -> p.bubbles.joinToString("\n") { it.text } },
-                settings.bannedWords,
+                d.bannedWords,
             )
-    else Prompts.autoPagePrompt(data.pages[pageIdx], data, styleText, settings, refAssets)
+    else Prompts.autoPagePrompt(data.pages[pageIdx], data, styleText, settings, refAssets, d.bannedWords)
     // 画风参考图分工已在 shotStyleEnforcementPrefix 中写明，末尾不再追加段落以免稀释画法铁律
     if (styleUri != null) refs.add(styleUri)
 
