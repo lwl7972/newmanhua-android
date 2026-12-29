@@ -687,34 +687,63 @@ function deleteRowConfirm(id,no,total){const label=no===total?`第 ${no} 页`:`�
     act('deletePageRow',{projectId:curProj()?.id,pageId:id,toEnd:true});}
 function regenDescMenu(){
   const pid=curProj()?.id||'',total=curProj()?.data?.pages?.length||0;
-  showModal(`<h3>重新生成分镜描述词</h3><div class="muted">按当前分镜与画风重新生成全部 ${total} 页描述词（FJC 批 20、上文 5）。已有手改提示词会保留，除非选择清空。</div>
+  showModal(`<h3>重新生成分镜描述词</h3><div class="muted">按当前分镜与画风重新生成全部 ${total} 页描述词（FJC 批 20、上文 5）。页详情里改过的画面描述与台词会保留，除非选择清空。</div>
     <div class="row" style="margin-top:12px">
-      <button class="primary" onclick="closeModal();act('regenerateDescriptions',{projectId:'${esc(pid)}',clearOverride:false})">保留手改版</button>
-      <button onclick="closeModal();act('regenerateDescriptions',{projectId:'${esc(pid)}',clearOverride:true})">清空手改并重生成</button>
+      <button class="primary" onclick="closeModal();act('regenerateDescriptions',{projectId:'${esc(pid)}',clearOverride:false})">保留我改的画面与台词</button>
+      <button onclick="closeModal();act('regenerateDescriptions',{projectId:'${esc(pid)}',clearOverride:true})">清空我的改动并重生成</button>
       <button onclick="closeModal()">取消</button></div>`);
 }
 function pageDetail(id,no){
-  const p=curProj(),pg=(p?.data?.pages||[]).find(x=>x.id===id);if(!pg)return;
-  showModal(`<h3>第 ${no} 页详情（${(pg.panels||[]).length} 格）</h3><div class="muted">加载自动提示词…</div>`);
-  api('/api/pagePrompt?projectId='+encodeURIComponent(p?.id||'')+'&pageId='+encodeURIComponent(id))
+  const p=curProj();
+  showModal(`<h3>第 ${no} 页</h3><div class="muted">加载中…</div>`);
+  api('/api/pageEdits?projectId='+encodeURIComponent(p?.id||'')+'&pageId='+encodeURIComponent(id))
     .then(d=>{
-      const auto=d.autoPrompt||pg.description||'';
-      const initial=(pg.promptOverride||'').trim()?pg.promptOverride:auto;
-      showModal(`<h3>第 ${no} 页详情（${(pg.panels||[]).length} 格）</h3>
-        ${pg.image?`<img style="width:100%;max-height:32vh;object-fit:contain;border-radius:8px;cursor:zoom-in" src="${img(pg.image)}" onclick="showViewer(this.src,'第 ${no} 页')">`:''}
-        <div class="sec" style="margin-top:10px">分镜内容</div><div class="desc" style="max-height:120px">${bannedHtml(pageContent(pg)||'—')}</div>
-        <div class="sec" style="margin-top:8px">自动提示词</div><div class="desc" style="max-height:140px">${esc(auto)}</div>
-        <label class="field" style="margin-top:10px">手改提示词（留空或与自动词相同则自动生成）<textarea id="pgPrompt" style="min-height:90px">${esc(initial)}</textarea></label>
-        <div class="row" style="margin-top:10px">
-          <button class="primary" onclick="savePagePrompt('${esc(p?.id||'')}','${esc(id)}',${jsArg(auto)})">保存手改</button>
+      const panels=d.panels||[];
+      const pg=(p?.data?.pages||[]).find(x=>x.id===id)||{};
+      const blocks=panels.map((pn,i)=>panelEditor(i,pn)).join('');
+      showModal(`<h3>第 ${no} 页（${panels.length} 格）</h3>
+        <div class="muted">只显示可改的剧情内容；画风、四肢、头身比、排字等系统规则由程序自动带上，不在这里显示也不能改。</div>
+        ${pg.image?`<img style="width:100%;max-height:32vh;object-fit:contain;border-radius:8px;cursor:zoom-in;margin-top:8px" src="${img(pg.image)}" onclick="showViewer(this.src,'第 ${no} 页')">`:''}
+        <div id="peWrap">${blocks}</div>
+        <div class="row" style="margin-top:12px">
+          <button class="primary" onclick="savePageEdits('${esc(p?.id||'')}','${esc(id)}')">保存修改</button>
           ${pg.image?`<button onclick="showViewer(img('${esc(pg.image)}'),'第 ${no} 页')">查看/对比</button>
           <button onclick="act('enhancePage',{projectId:'${esc(p?.id||'')}',pageId:'${esc(id)}'})">超清增强</button>
           <button class="danger" onclick="if(confirm('清空第 ${no} 页图片（保留分镜数据）？')){act('clearPageImage',{projectId:'${esc(p?.id||'')}',pageId:'${esc(id)}'});closeModal()}">清空图片</button>`:''}
           <button onclick="closeModal()">关闭</button></div>`);
     }).catch(e=>toast('读取失败：'+e.message));
 }
-function savePagePrompt(pid,id,auto){const v=document.getElementById('pgPrompt').value.trim();
-  act('setPagePrompt',{projectId:pid,pageId:id,prompt:v===auto.trim()?'':v}).then(()=>closeModal())}
+function panelEditor(i,pn){
+  const bubbles=(pn.bubbles||[]).map(b=>bubbleRow(b)).join('');
+  return `<div data-panel="${i}" style="border:1px solid rgba(128,128,128,.28);border-radius:8px;padding:8px;margin-top:8px">
+    <div class="sec">第 ${i+1} 格 · 画面描述</div>
+    <textarea class="peScene" style="min-height:64px">${esc(pn.scene||'')}</textarea>
+    <div class="sec" style="margin-top:6px">第 ${i+1} 格 · 台词／旁白</div>
+    <div class="peBubbles">${bubbles}</div>
+    <button style="margin-top:6px" onclick="addBubble(this)">＋ 加一条旁白</button></div>`;
+}
+function bubbleRow(b){
+  return `<div class="peBubble" style="display:flex;gap:6px;margin-top:4px;align-items:flex-start">
+    <select class="peKind" style="width:76px">
+      <option value="narration"${b.kind==='narration'?' selected':''}>旁白</option>
+      <option value="speech"${b.kind==='speech'?' selected':''}>台词</option>
+      <option value="thought"${b.kind==='thought'?' selected':''}>心声</option></select>
+    <textarea class="peText" style="flex:1;min-height:38px">${esc(b.text||'')}</textarea>
+    <button class="danger" style="width:auto" onclick="this.closest('.peBubble').remove()">删</button></div>`;
+}
+function addBubble(btn){
+  const wrap=btn.closest('[data-panel]').querySelector('.peBubbles');
+  wrap.insertAdjacentHTML('beforeend', bubbleRow({kind:'narration',text:''}));
+}
+function savePageEdits(pid,pageId){
+  const panels=[...document.querySelectorAll('#peWrap [data-panel]')].map(el=>({
+    scene:(el.querySelector('.peScene')?.value||'').trim(),
+    bubbles:[...el.querySelectorAll('.peBubble')]
+      .map(r=>({kind:r.querySelector('.peKind')?.value||'narration',text:(r.querySelector('.peText')?.value||'').trim()}))
+      .filter(b=>b.text)
+  }));
+  act('setPageEdits',{projectId:pid,pageId:pageId,panels}).then(()=>closeModal());
+}
 function openExport(){
   const s=state.store?.settings||{},p=curProj();
   state.exportOpts={wmAll:s.wmAll!==false,wmFrom:s.wmFrom||1,wmTo:s.wmTo||p?.data?.pages?.length||1,

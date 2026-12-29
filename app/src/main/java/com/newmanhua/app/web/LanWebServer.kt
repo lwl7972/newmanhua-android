@@ -36,6 +36,7 @@ import com.newmanhua.app.data.AppJson
 import com.newmanhua.app.data.ImageRepo
 import com.newmanhua.app.data.Store
 import com.newmanhua.app.export.AlbumExporter
+import com.newmanhua.app.model.Bubble
 import com.newmanhua.app.model.Provider
 import com.newmanhua.app.model.StoreData
 import com.newmanhua.app.model.Style
@@ -293,6 +294,9 @@ object LanWebServer {
                 method == "GET" && path == "/api/pagePrompt" ->
                     sendJson(output, handlePagePrompt(query))
 
+                method == "GET" && path == "/api/pageEdits" ->
+                    sendJson(output, handlePageEdits(query))
+
                 method == "GET" && path == "/api/prompts" ->
                     sendJson(output, handlePrompts())
 
@@ -489,6 +493,22 @@ object LanWebServer {
         // 清掉已删除/已换图的旧条目，缓存规模始终跟存活图片数一致
         imageSizeCache.keys.retainAll(refs)
         return "\"imageSizes\":{${pairs.joinToString(",")}}"
+    }
+
+    /** 分镜详情可编辑内容（电脑端与手机端同一口径）：每格画面描述 + 每格台词/旁白/心声。
+     *  系统内置提示词（画风、四肢、头身比、排字等）不对外暴露，也不允许从这里改写。 */
+    private fun handlePageEdits(query: Map<String, String>): String {
+        val page = Store.data.project(query["projectId"])?.data?.pages?.find { it.id == query["pageId"] }
+            ?: return "{\"ok\":false,\"error\":\"页不存在\"}"
+        val scenes = Prompts.pagePanelScenes(page)
+        val panelsJson = page.panels.mapIndexed { i, pn ->
+            val scene = pn.userScene?.takeIf { it.isNotBlank() } ?: scenes.getOrElse(i) { pn.scene }
+            val bubbles = pn.bubbles.joinToString(",") { b ->
+                "{\"kind\":${Json.encodeToString(b.kind)},\"text\":${Json.encodeToString(b.text)}}"
+            }
+            "{\"scene\":${Json.encodeToString(scene)},\"bubbles\":[$bubbles]}"
+        }
+        return "{\"ok\":true,\"panels\":[${panelsJson.joinToString(",")}]}"
     }
 
     /** 与 APK 页详情「自动提示词」同源：按当前画风/资产/手改词组装完整生图提示词 */
@@ -942,6 +962,38 @@ object LanWebServer {
                     }
                 }
                 "{\"ok\":true,\"count\":$n}"
+            }
+            "setPageEdits" -> runBlocking(Dispatchers.IO) {
+                val pid = str("projectId"); val pageId = str("pageId")
+                val panelsJson = obj["panels"] as? kotlinx.serialization.json.JsonArray
+                var found = false
+                Store.update(immediate = true) { d ->
+                    d.project(pid)?.data?.pages?.find { it.id == pageId }?.let { pg ->
+                        found = true
+                        panelsJson?.forEachIndexed { i, el ->
+                            val pn = pg.panels.getOrNull(i) ?: return@forEachIndexed
+                            val po = el as? JsonObject ?: return@forEachIndexed
+                            val scene = po["scene"]?.jsonPrimitive?.content?.trim().orEmpty()
+                            pn.userScene = scene.ifEmpty { null }
+                            val bs = po["bubbles"] as? kotlinx.serialization.json.JsonArray
+                            if (bs != null) {
+                                val list = mutableListOf<Bubble>()
+                                bs.forEach { be ->
+                                    val bo = be as? JsonObject ?: return@forEach
+                                    val text = bo["text"]?.jsonPrimitive?.content?.trim().orEmpty()
+                                    if (text.isEmpty()) return@forEach
+                                    val kind = bo["kind"]?.jsonPrimitive?.content
+                                        ?.takeIf { it in setOf("speech", "thought", "narration") } ?: "narration"
+                                    list.add(Bubble(character = null, kind = kind, text = text))
+                                }
+                                pn.bubbles = list.toMutableList()
+                            }
+                        }
+                        // 旧的手改整段提示词会让逐格修改失效，这里一并清掉
+                        pg.promptOverride = null
+                    }
+                }
+                if (found) "{\"ok\":true}" else "{\"ok\":false,\"error\":\"页不存在\"}"
             }
             "setPagePrompt" -> runBlocking(Dispatchers.IO) {
                 val pid = str("projectId"); val pageId = str("pageId")
