@@ -734,6 +734,12 @@ suspend fun generatePageImage(
             expectedRatio = pageRatio,
         )
     }
+    // 文字由代码叠加：模型只画画面，旁白/台词/心声按「格序 = 纵向第 N 段」画到第 N 格里，
+    // 从机制上排除文字搬格、并格、漏画；违禁词删除线也由这里按六成字宽、两倍笔画粗度绘制
+    val overlayPage = Store.data.project(projectId)?.data?.pages?.find { it.id == pageId }
+    if (overlayPage != null && !PageTextOverlay.draw(image, overlayPage, d.bannedWords)) {
+        onProgress("本页文字叠加失败，只保留了画面（可重试生成该页）")
+    }
     Store.update { st ->
         val pg = st.project(projectId)?.data?.pages?.find { it.id == pageId }
         if (pg != null) {
