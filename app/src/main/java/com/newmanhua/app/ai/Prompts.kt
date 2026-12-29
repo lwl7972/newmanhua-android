@@ -782,7 +782,7 @@ object Prompts {
             sanitizeForImage(refParts.joinToString("；")),
             sanitizeForImage(finalDesc),
             settings.imageRatio.ifEmpty { "3:4" },
-            markedWords.isNotEmpty(),
+            false,
             panelCount = page.panels.size,
         )
     }

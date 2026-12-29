@@ -116,7 +116,7 @@ object PageTextOverlay {
         val padX = textSize * 0.62f
         val padY = textSize * 0.52f
         val lineH = textSize * LINE_GAP_RATIO
-        val maxW = box.width - padX * 2
+        val maxW = box.width() - padX * 2
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(24, 24, 26)
             this.textSize = textSize
