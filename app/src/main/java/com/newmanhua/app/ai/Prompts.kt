@@ -678,6 +678,40 @@ object Prompts {
         return res
     }
 
+    /** 行末是否是句子的收尾：句末标点、省略号、收引号、收括号、冒号（引子句）都算收尾 */
+    fun endsSentence(line: String): Boolean {
+        val t = line.trim()
+        if (t.isEmpty()) return true
+        val tail = t.trimEnd('」', '』', '】', '”', '）', ')', '"')
+        if (tail.isEmpty()) return true
+        return tail.last() in setOf('。', '！', '？', '…', '!', '?', '；', ';', '：', ':')
+    }
+
+    /** 同一句被折行或跨条切开：行末没有收尾标点就与下一行接上，绝不让半句话单独成一格。
+     *  长句接起来后若超过 90 字，按最近的逗号对半，两半各自是完整小句，不出现半截话。 */
+    fun mergeBrokenLines(lines: List<String>): List<String> {
+        if (lines.isEmpty()) return lines
+        val out = mutableListOf<String>()
+        for (raw in lines) {
+            val line = raw.trim()
+            if (line.isEmpty()) continue
+            if (out.isNotEmpty() && !endsSentence(out.last())) out[out.size - 1] += line
+            else out.add(line)
+        }
+        return out.flatMap { splitLongLine(it) }
+    }
+
+    private fun splitLongLine(line: String): List<String> {
+        if (line.length <= 90) return listOf(line)
+        val mid = line.length / 2
+        val cands = line.indices.filter { line[it] in "，,、" && kotlin.math.abs(it - mid) < 30 }
+        if (cands.isEmpty()) return listOf(line)
+        val cut = cands.minByOrNull { kotlin.math.abs(it - mid) } ?: return listOf(line)
+        val a = line.substring(0, cut + 1).trim()
+        val b = line.substring(cut + 1).trim()
+        return if (a.isEmpty() || b.isEmpty()) listOf(line) else listOf(a, b)
+    }
+
     fun shotTextToBubbles(text: String, roleNames: List<String>, bannedWords: List<String>): List<Bubble> {
         val posCycle = listOf("left-top", "right-top", "left-bottom", "right-bottom")
         val out = mutableListOf<Bubble>()

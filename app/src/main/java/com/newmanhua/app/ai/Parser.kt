@@ -361,6 +361,16 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         val expanded = shotLines[i].flatMap { Prompts.splitSentenceLines(it) }
         if (expanded.isNotEmpty()) shotLines[i] = expanded.toMutableList()
     }
+    // 同一句被折行写成两行、或跨页被切开（下一页首格以「的声音，也渐渐地…」这类半句开头）：
+    // 行末没有句末标点的一律与下一行接上，再接上下一页首行，保证一格之内是一句完整的话
+    for (i in shotLines.indices) shotLines[i] = Prompts.mergeBrokenLines(shotLines[i]).toMutableList()
+    for (i in 0 until shotLines.size - 1) {
+        while (shotLines[i].isNotEmpty() && shotLines[i + 1].isNotEmpty() &&
+            !Prompts.endsSentence(shotLines[i].last())
+        ) {
+            shotLines[i][shotLines[i].size - 1] += shotLines[i + 1].removeAt(0)
+        }
+    }
     fun rechunk(lines: List<String>): List<List<String>> {
         if (lines.size <= maxShotLines) return listOf(lines)
         // 优先填满 maxShotLines 以减少碎片页；仅当该切点引号未闭合时向前回退到最近闭合点
