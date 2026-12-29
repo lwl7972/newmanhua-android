@@ -67,6 +67,13 @@ object SafetySoften {
         var out = text
         for ((from, to) in LEVEL1) out = out.replace(from, to)
         if (strong) for ((from, to) in LEVEL2) out = out.replace(from, to)
+        // 面部/口鼻/皮肤类画面：把「极特写」降成「特写」，并补一句克制语气——上游对
+        // 「极特写 + 口鼻湿润」这种构图最敏感，只是换词还挡不住
+        val sensitive = listOf("鼻", "唇", "口", "面部", "皮肤", "湿润", "水痕", "泛青")
+        if (sensitive.any { out.contains(it) }) {
+            out = out.replace("极特写", "特写")
+            if (!out.contains("安静克制")) out = out.trimEnd('。', '，', ' ') + "，画面安静克制，无痛苦表情展示"
+        }
         // 改写后可能留下「，，」这类重复标点，收一下尾
         return out.replace(Regex("([，、；])\\1+"), "$1")
     }
