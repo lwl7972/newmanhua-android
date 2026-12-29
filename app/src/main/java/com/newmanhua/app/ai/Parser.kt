@@ -750,26 +750,14 @@ suspend fun generatePageImage(
         settings.imageRatio in validRatios -> settings.imageRatio
         else -> "3:4"
     }
-    // 安全改写：血腥、尸体、殡葬细节会被上游拦截（HTTP 400 / content_policy_violation）。
-    // 这里只改送往模型的画面词，页面文字与原文不动，改完第一张就能过
-    val image = try {
-        retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
-            generateImage(
-                provider, imageModel, SafetySoften.apply(prompt), settings.imageSize, pageRatio,
-                refs, "pages", "page_${String.format("%02d", pageIdx + 1)}_$pageId",
-                expectedRatio = pageRatio,
-            )
-        }
-    } catch (e: Exception) {
-        if (!SafetySoften.isPolicyViolation(e.message)) throw e
-        onProgress("第 ${pageIdx + 1} 页画面触发上游安全拦截，已改用更含蓄的写法重新生成")
-        retryRateLimit(4, onProgress, retryTransient = true, providerId = provider.id) {
-            generateImage(
-                provider, imageModel, SafetySoften.apply(prompt, strong = true), settings.imageSize, pageRatio,
-                refs, "pages", "page_${String.format("%02d", pageIdx + 1)}_$pageId",
-                expectedRatio = pageRatio,
-            )
-        }
+    // 安全改写只作用在「画面」段（见 Prompts.autoPagePrompt），气泡里的原文一字不动；
+    // 若仍被拦截，说明触发点不在画面词，直接抛错（可用手改提示词处理），绝不改写台词
+    val image = retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
+        generateImage(
+            provider, imageModel, prompt, settings.imageSize, pageRatio,
+            refs, "pages", "page_${String.format("%02d", pageIdx + 1)}_$pageId",
+            expectedRatio = pageRatio,
+        )
     }
     Store.update { st ->
         val pg = st.project(projectId)?.data?.pages?.find { it.id == pageId }

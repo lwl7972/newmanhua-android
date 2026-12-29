@@ -859,12 +859,13 @@ object Prompts {
                     else -> "台词气泡（纯白底黑描边）一条 → 「$t」"
                 }
             }
-            val scene = panelScenes.getOrElse(i) { "" }
+            // 画面词做安全改写（血腥/尸体/体液类会被上游拦截），文字本身一字不动
+            val scene = SafetySoften.apply(panelScenes.getOrElse(i) { "" })
             "第${i + 1}格（自上而下第${i + 1}格）｜画面：${scene.ifEmpty { "按本格剧情绘制" }}｜格内文字：" +
                 (if (items.isEmpty()) "无，这一格不画任何文字框" else items.joinToString(" ＋ "))
         }.joinToString("\n")
         val totalText = page.panels.sumOf { pn -> pn.bubbles.count { it.text.isNotBlank() } }
-        val finalDesc = stripBannedMarks(desc) +
+        val finalDesc = SafetySoften.apply(stripBannedMarks(desc)) +
             "\n【按格序排字·每条文字只属于它那一格】\n" + perPanel +
             "\n【排字铁律】全页文字共 $totalText 条，只画上面逐格标出的这些字，一个不多一个不少：每条文字的座位在上一行已经钉死——禁止换格、禁止并格、禁止把两格文字塞进同一个气泡、禁止漏画，禁止把旁白当引子省略（旁白同样单独成框）。" +
             "文字框在该格内的位置由你按构图自行安排：选空白处安放，别压住脸、手与关键道具，也别越出该格边界；位置自由，但格属不能变。" +
