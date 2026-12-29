@@ -2504,11 +2504,16 @@ private fun StoryboardTab(
         val page = pages.find { it.id == pid }
         if (page != null && data != null) PageDetailDialog(
             no = no, page = page,
-            autoPrompt = Prompts.autoPagePrompt(page, data, Store.currentStyleText(), Store.data.settings, banned = Store.data.bannedWords),
-            onSaveOverride = { text ->
+            onSaveEdits = { panels ->
                 scope.launch {
-                    Store.update { d -> d.project(tabProjectId)?.data?.pages?.find { it.id == pid }?.promptOverride = text.ifBlank { null } }
-                    onRefresh(); onNotify("手改提示词已保存")
+                    Store.update { d ->
+                        d.project(tabProjectId)?.data?.pages?.find { it.id == pid }?.let { pg ->
+                            pg.panels = panels.toMutableList()
+                            // 手改提示词是旧入口，用户改的是画面/文字，清掉旧覆盖词让改动真正生效
+                            pg.promptOverride = null
+                        }
+                    }
+                    onRefresh(); onNotify("画面与文字已保存（系统规则不变）")
                 }
             },
             onEnhance = {
@@ -2539,43 +2544,119 @@ private fun StoryboardTab(
 private fun PageDetailDialog(
     no: Int,
     page: Page,
-    autoPrompt: String,
-    onSaveOverride: (String) -> Unit,
+    onSaveEdits: (List<Panel>) -> Unit,
     onEnhance: () -> Unit,
     onClearImage: () -> Unit,
     onCompare: () -> Unit,
     onClose: () -> Unit,
 ) {
-    // 对齐 web /pages/:pageId/prompt：默认填入服务端组装的完整提示词，手改词优先；
-    // 后台重生成更新 autoPrompt 时自动跟随（对齐 web BoardRow useEffect）
-    var override by remember(autoPrompt, page.promptOverride) {
-        mutableStateOf(page.promptOverride?.takeIf { it.isNotBlank() } ?: autoPrompt)
+    // 分镜详情只暴露「用户该改的东西」：每格画面描述、每格台词/旁白/心声。
+    // 画风、火柴肢、头身比、排字铁律这些系统内置规则由程序自动组装，不在这里展示也不允许改。
+    val originScenes = remember(page.id) { Prompts.pagePanelScenes(page) }
+    var drafts by remember(page.id) {
+        mutableStateOf(
+            page.panels.mapIndexed { i, pn ->
+                PanelDraft(
+                    scene = pn.userScene?.takeIf { it.isNotBlank() } ?: originScenes.getOrElse(i) { pn.scene },
+                    bubbles = pn.bubbles.map { b -> b.copy() },
+                )
+            }
+        )
     }
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("第 $no 页详情（${page.panels.size} 格）") },
+        title = { Text("第 $no 页（${page.panels.size} 格）") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("分镜内容", fontWeight = FontWeight.Medium, fontSize = 12.sp)
+            Column(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 Text(
-                    bannedAnnotated(pageContent(page).ifEmpty { "—" }),
+                    "只显示可改的剧情内容；画风、四肢、头身比、排字等规则由程序自动带上，无需也不允许修改。",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 120.dp).verticalScroll(rememberScrollState()),
                 )
-                Text("自动提示词", fontWeight = FontWeight.Medium, fontSize = 12.sp)
-                Text(autoPrompt, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.heightIn(max = 140.dp).verticalScroll(rememberScrollState()))
-                OutlinedTextField(
-                    value = override, onValueChange = { override = it },
-                    label = { Text("手改提示词（留空或与自动词相同则自动生成）") },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 180.dp),
-                )
+                drafts.forEachIndexed { i, draft ->
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("第 ${i + 1} 格 · 画面描述", fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                        OutlinedTextField(
+                            value = draft.scene,
+                            onValueChange = { text ->
+                                drafts = drafts.toMutableList().also { it[i] = draft.copy(scene = text) }
+                            },
+                            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.sp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp, max = 120.dp),
+                        )
+                        Text("第 ${i + 1} 格 · 台词／旁白", fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                        if (draft.bubbles.isEmpty()) {
+                            Text("本格没有文字", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        draft.bubbles.forEachIndexed { j, b ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    contentPadding = PaddingValues(horizontal = 4.dp),
+                                    onClick = {
+                                        val next = when (b.kind) {
+                                            "narration" -> "speech"
+                                            "speech" -> "thought"
+                                            else -> "narration"
+                                        }
+                                        val list = draft.bubbles.toMutableList().also { it[j] = b.copy(kind = next) }
+                                        drafts = drafts.toMutableList().also { it[i] = draft.copy(bubbles = list) }
+                                    },
+                                ) {
+                                    Text(
+                                        when (b.kind) {
+                                            "narration" -> "旁白"
+                                            "speech" -> "台词"
+                                            else -> "心声"
+                                        },
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                                OutlinedTextField(
+                                    value = b.text,
+                                    onValueChange = { text ->
+                                        val list = draft.bubbles.toMutableList().also { it[j] = b.copy(text = text) }
+                                        drafts = drafts.toMutableList().also { it[i] = draft.copy(bubbles = list) }
+                                    },
+                                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.sp),
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = false,
+                                    maxLines = 4,
+                                )
+                                TextButton(
+                                    contentPadding = PaddingValues(horizontal = 4.dp),
+                                    onClick = {
+                                        val list = draft.bubbles.toMutableList().also { it.removeAt(j) }
+                                        drafts = drafts.toMutableList().also { it[i] = draft.copy(bubbles = list) }
+                                    },
+                                ) { Text("删", fontSize = 11.sp, color = MaterialTheme.colorScheme.error) }
+                            }
+                        }
+                        TextButton(
+                            contentPadding = PaddingValues(horizontal = 4.dp),
+                            onClick = {
+                                val list = draft.bubbles.toMutableList().also { it.add(Bubble(kind = "narration", text = "")) }
+                                drafts = drafts.toMutableList().also { it[i] = draft.copy(bubbles = list) }
+                            },
+                        ) { Text("＋ 加一条旁白", fontSize = 11.sp) }
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { onSaveOverride(if (override.trim() == autoPrompt.trim()) "" else override.trim()) }) { Text("保存手改") }
+                    TextButton(onClick = {
+                        val next = page.panels.mapIndexed { i, pn ->
+                            val draft = drafts[i]
+                            val origin = originScenes.getOrElse(i) { pn.scene }
+                            pn.copy(
+                                userScene = if (draft.scene.trim() != origin.trim() && draft.scene.isNotBlank()) draft.scene.trim() else pn.userScene,
+                                bubbles = draft.bubbles.filter { it.text.isNotBlank() }.map { it.copy(text = it.text.trim()) }.toMutableList(),
+                            )
+                        }
+                        onSaveEdits(next)
+                    }) { Text("保存修改") }
                     if (!page.image.isNullOrBlank()) {
                         val isGenerating = page.status == "generating"
                         TextButton(enabled = !isGenerating, onClick = onCompare) { Text("查看/对比") }
-                        // 对齐 web BoardRow：已增强版仍可再次增强（再放大一倍），点图可左右对比
                         TextButton(enabled = !isGenerating, onClick = onEnhance) { Text("超清增强") }
                         TextButton(enabled = !isGenerating, onClick = onClearImage, colors = ButtonDefaults.textButtonColors(
                             contentColor = MaterialTheme.colorScheme.error)) { Text("清空图片") }
@@ -2586,6 +2667,8 @@ private fun PageDetailDialog(
         confirmButton = { TextButton(onClick = onClose) { Text("关闭") } },
     )
 }
+
+private data class PanelDraft(val scene: String, val bubbles: List<Bubble>)
 
 private suspend fun generatePageLog(
     pageId: String,

@@ -741,7 +741,20 @@ object Prompts {
 
     /** 每格自己的画面描述：优先从整页描述里按「第N格：」切段，切不出才退回该格 imagePrompt/scene。
      *  绝不把整页描述当单格画面——那会让每格都看到三格剧情，文字必然重排。 */
+    /** 供 UI 展示：每格当前生效的画面描述（用户手改优先，其次按整页描述切段） */
+    fun pagePanelScenes(page: Page): List<String> = panelSceneTexts(page)
+
     private fun panelSceneTexts(page: Page): List<String> {
+        // 用户手改过的格子优先用其画面描述，其余仍按整页描述切段
+        val manual = page.panels.map { it.userScene?.trim().orEmpty() }
+        if (manual.any { it.isNotEmpty() }) {
+            val auto = panelSceneTextsFromDescription(page)
+            return page.panels.indices.map { i -> if (manual[i].isNotEmpty()) sanitizeSceneText(manual[i]) else auto.getOrElse(i) { "" } }
+        }
+        return panelSceneTextsFromDescription(page)
+    }
+
+    private fun panelSceneTextsFromDescription(page: Page): List<String> {
         val full = page.description?.trim().orEmpty()
         val heads = Regex("第\\s*([0-9一二三四五六七八九]+)\\s*格\\s*[：:]").findAll(full).toList()
         if (heads.size >= page.panels.size && heads.size > 1) {

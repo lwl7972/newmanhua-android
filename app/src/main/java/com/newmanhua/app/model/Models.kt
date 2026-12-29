@@ -20,6 +20,8 @@ data class Panel(
     var props: MutableList<String> = mutableListOf(),
     var shot: String = "",
     var imagePrompt: String = "",
+    /** 用户在分镜详情里手改的「本格画面描述」；非空时整页提示词优先用它，不再取解析出的整页描述 */
+    var userScene: String? = null,
     var bubbles: MutableList<Bubble> = mutableListOf(),
     var image: String? = null,
     var status: String = "idle",
