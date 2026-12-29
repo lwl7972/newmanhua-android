@@ -639,6 +639,19 @@ suspend fun generatePageImage(
     }
     try {
     // 任务开始执行时读取最新分镜与配置（与 web 任务内 getStore() 一致，排队期间改模型/提示词立即生效）
+    // 违禁词可能在解析之后才添加，已解析页面不会自动补划线：出图前按当前词表重新标注一次（幂等，
+    // 已带 ~~ 的词不会叠加），让文字层删除线与图片里的白线保持一致
+    Store.update { st ->
+        val proj = st.project(projectId)?.data
+        val banned = st.settings.bannedWords
+        if (proj != null && banned.isNotEmpty()) {
+            proj.pages.find { it.id == pageId }?.panels?.forEach { pnl ->
+                pnl.bubbles.forEach { b ->
+                    b.text = Prompts.applyBanned(Prompts.stripBannedMarks(b.text), banned)
+                }
+            }
+        }
+    }
     val d = Store.data
     val data = d.project(projectId)?.data ?: throw IllegalStateException("尚未解析小说")
     val pageIdx = data.pages.indexOfFirst { it.id == pageId }
@@ -688,7 +701,11 @@ suspend fun generatePageImage(
     val override = data.pages[pageIdx].promptOverride?.trim()?.takeIf { it.isNotBlank() }
     // 手改提示词也必须前置画风强制规则，避免手改词绕过画风统一导致分镜与画风脱节
     var prompt = if (override != null)
-        Prompts.shotStyleEnforcementPrefix(styleText) + Prompts.normalizeStickHandGestures(override, styleText)
+        Prompts.shotStyleEnforcementPrefix(styleText) + Prompts.normalizeStickHandGestures(override, styleText) +
+            Prompts.bannedStrikeNote(
+                data.pages[pageIdx].panels.joinToString("\n") { p -> p.bubbles.joinToString("\n") { it.text } },
+                settings.bannedWords,
+            )
     else Prompts.autoPagePrompt(data.pages[pageIdx], data, styleText, settings, refAssets)
     // 画风参考图分工已在 shotStyleEnforcementPrefix 中写明，末尾不再追加段落以免稀释画法铁律
     if (styleUri != null) refs.add(styleUri)

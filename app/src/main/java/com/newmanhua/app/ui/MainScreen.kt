@@ -84,8 +84,13 @@ private fun pageContent(page: Page): String =
         pn.bubbles.joinToString(" ") { it.text }.ifEmpty { pn.imagePrompt }
     }
 
-/** 对齐 web bannedHtml：~词~ / ~~词~~ 渲染为删除线并保留原词，其余原样 */
-private fun bannedAnnotated(text: String): AnnotatedString = buildAnnotatedString {
+/** 对齐 web bannedHtml：~词~ / ~~词~~ 渲染为删除线并保留原词，其余原样。
+ *  文本层先按当前违禁词表补一次标记：解析之后才加的违禁词也能立刻显示删除线，不必等重新解析 */
+private fun bannedAnnotated(raw: String): AnnotatedString {
+    val text = if (Store.data.settings.bannedWords.isEmpty()) raw
+    else com.newmanhua.app.ai.Prompts.applyBanned(
+        com.newmanhua.app.ai.Prompts.stripBannedMarks(raw), Store.data.settings.bannedWords)
+    return buildAnnotatedString {
     var pos = 0
     for (m in Regex("~+[^~]+~+").findAll(text)) {
         append(text.substring(pos, m.range.first))
@@ -97,6 +102,7 @@ private fun bannedAnnotated(text: String): AnnotatedString = buildAnnotatedStrin
         pos = m.range.last + 1
     }
     append(text.substring(pos))
+    }
 }
 
 /** 后台任务进度条：只订阅全局 TaskMonitor，高频进度回调不重组整棵 Tab 树；点击查看执行状态 */

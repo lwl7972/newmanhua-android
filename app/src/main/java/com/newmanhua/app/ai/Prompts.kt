@@ -257,6 +257,20 @@ object Prompts {
         return Regex("~~(~~[^~]+~~)~~").replace(out, "$1")
     }
 
+    /** 本页需画删除线的词：①解析时已写入的 ~~词~~ 标记 ②当前违禁词表里出现在本页文字中的词。
+     *  只取①会让「解析之后才加的违禁词」在已解析页面上永远不划线。
+     *  长词优先并丢掉被更长词覆盖的短词，避免「公安局」与「公安」线中套线。 */
+    fun strikeWordsFor(text: String, banned: List<String>): List<String> {
+        val fromMarks = Regex("~{1,}([^~]+)~{1,}").findAll(text)
+            .map { m -> m.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList()
+        val fromBanned = banned.map { it.trim() }.filter { it.isNotEmpty() && text.contains(it) }
+        val kept = mutableListOf<String>()
+        for (w in (fromMarks + fromBanned).distinct().sortedByDescending { it.length }) {
+            if (kept.none { it.contains(w) }) kept.add(w)
+        }
+        return kept
+    }
+
     // 不含半角 ~：违禁词 ~~词~~ 的闭合标记不能被当作尾标点吞掉
     private val TAIL_PUNCT = Regex("[。！？!?，,、；;：:…·—～]+$")
     fun stripTrailingPunctuation(text: String): String =
@@ -488,7 +502,7 @@ object Prompts {
         panelCount: Int = 0,
     ): String {
         val strikeRule = if (hasMark)
-            "\n【违禁词·白色粗删除线】仅对【本页需画删除线的词】每个词保留原字并画一条笔直的白色水平粗实线（粗细约等于汉字笔画），从首字中部横穿到末字中部，只贯穿该词、不延伸、原字仍清晰可读；白线压在浅色底上加一圈极细深色轮廓保证可辨。气泡与字幕框内只保留原字与这一条直线，不画任何附加符号、标点或辅助线，未列入的词不得有任何删除线或杂线。"
+            "\n【违禁词·白色粗删除线】仅对【本页需画删除线的词】每个词保留原字并画一条笔直的白色水平粗实线（粗细约等于汉字笔画），从首字中部横穿到末字中部，只贯穿该词、不延伸、原字仍清晰可读；白线压在浅色底上加一圈极细深色轮廓保证可辨。气泡与字幕框内只保留原字与这一条直线，不画任何附加符号、标点或辅助线，未列入的词不得有任何删除线或杂线。清单里即使是**单个汉字**（如「葬」「墓」「杀」「死」）也必须画上这条白线：线横穿该字的正中，长度略窄于字宽，不许因为字少就省略或改成灰点、下划线。每个列入的词都要独立有一条线，一个不落。"
         else ""
         val single = panelCount == 1 || (panelCount <= 0 && !Regex("第\\s*[2-9一二三四]\\s*格").containsMatchIn(desc))
         val layoutRule = if (single) SINGLE_PANEL_RULE
@@ -757,9 +771,7 @@ object Prompts {
         }
         // 违禁词波浪号标记只用于数据层标示，绝不进入生图提示词；改为独立清单表达需画删除线的词
         // 兼容解析模型偶发只写单侧单波浪号（~词~）的情况，避免波浪号被照抄进气泡
-        val markedWords = (desc + "\n" + authoritative.joinToString("\n"))
-            .let { Regex("~{1,}([^~]+)~{1,}").findAll(it).map { m -> m.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList() }
-            .distinct()
+        val markedWords = strikeWordsFor(desc + "\n" + authoritative.joinToString("\n"), settings.bannedWords)
         val finalDesc = stripBannedMarks(desc) +
             "\n【本页原文文字·唯一权威】\n" +
             authoritative.map(::stripBannedMarks).joinToString("\n") +
@@ -808,6 +820,15 @@ object Prompts {
             "【画风全文·最高优先级·唯一画法依据】画面中全部人物与背景的画法一律按下面这份画风全文执行，模板正文、角色外貌设定、剧情描述与参考图均只提供身份和内容，不提供画法；任何与画风冲突的默认画风描述一律无效。\n画风全文：\n$styleText\n\n"
         else ""
         return STYLE_SUPREMACY_RULE + fullStyle + stickLimbOverride(styleText) + BACKGROUND_PALETTE_RULE + HAIR_FACE_OWNERSHIP_RULE
+    }
+
+    /** 手改提示词分支用：把「需画删除线的词」与划线画法补进提示词，避免手改词绕过违禁词划线 */
+    fun bannedStrikeNote(text: String, banned: List<String>): String {
+        val words = strikeWordsFor(text, banned)
+        if (words.isEmpty()) return ""
+        return "\n【本页需画删除线的词】${words.joinToString("、")}" +
+            "\n【违禁词·白色粗删除线】仅对上面列出的每个词保留原字并画一条笔直的白色水平粗实线，从首字中部横穿到末字中部，只贯穿该词、不延伸；" +
+            "单个汉字也必须画（线横穿字正中、略窄于字宽），不许省略或改成灰点、下划线；未列入的词不得有任何删除线。"
     }
 
     /** 分镜生图专用精简强制前缀：实测提示词过长、反复堆叠「最高优先级」会稀释画法规则，
@@ -1354,7 +1375,7 @@ object Prompts {
         else ""
 
     /** 剥除成对波浪号违禁词标记（~词~ / ~~词~~ / ~~~词~~~），保留原词；单个孤立 ~ 不误删 */
-    private fun stripBannedMarks(s: String): String =
+    fun stripBannedMarks(s: String): String =
         Regex("~{1,}([^~]+)~{1,}").replace(s, "$1")
 
     /** 场景/道具资产专用精简前置：只声明参考图内容分工，
