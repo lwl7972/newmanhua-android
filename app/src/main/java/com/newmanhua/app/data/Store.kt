@@ -204,6 +204,23 @@ object Store {
             s.stylesPruned = true
             migratedOnLoad = true
         }
+        // 一次性补齐 gpt-image-2.6 系列的模型能力标注：老安装里这几条没有 modelCaps 条目，
+        // 带参考图生成会先走 images/generations 传图，被服务端 400 拒绝，用户看到的就是「模型无法访问」。
+        if (!s.capsV26) {
+            s.capsV26 = true
+            s.providers.forEach { prov ->
+                if (prov.id == "shagentai" || prov.baseUrl.contains("shagentai")) {
+                    listOf("gpt-image-2.6", "gpt-image-2.6-cdn", "gpt-image-2.6-flare-r2",
+                        "gpt-image-2.6-sunburst-r2", "gpt-image-2.6-r2").forEach { m ->
+                        prov.modelCaps[m] = (prov.modelCaps[m] ?: com.newmanhua.app.model.ModelCaps()).copy(
+                            refMode = "edits", maxRefs = 10, assetStyle = "sheet", imageSizeFormat = "px",
+                        )
+                        if (prov.imageModels.contains(m)) prov.modelEnabled[m] = true
+                    }
+                }
+            }
+            migratedOnLoad = true
+        }
         // 一次性口径迁移：画风只统一画法，不再锁定脸型与发型；仅替换已知旧文案，幂等且不覆盖用户其余自定义内容
         val hairFaceReplacements = listOf(
             "脸型基准：圆润饱满的幼态脸，面部扁平化处理、弱化立体明暗。" to

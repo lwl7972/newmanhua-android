@@ -432,7 +432,14 @@ suspend fun generateImage(
         } catch (e: Exception) {
             val msg = e.message.orEmpty()
             // 降级顺序逐条对齐 web：参考图不被 generations 接受 → 改走 edits；不认标记 → 去掉；尺寸被拒 → 诊断文案
-            if (hasRefs && caps.refMode != "edits" && Regex("unexpected_image_input|不接受参考图|不接受.*蒙版|图片编辑接口", RegexOption.IGNORE_CASE).containsMatchIn(msg)) {
+            // 有参考图却被 generations 拒绝：不同中转商文案不一致——有的给 unexpected_image_input，
+            // 有的只给 invalid_request + 「图片输入和回调参数」这类泛化文案（gpt-image-2.6-r2 实测如此），
+            // 后者不补充判定就永远不会回退到 edits，用户只看到「模型无法访问」。
+            val refRejected = hasRefs && caps.refMode != "edits" && (
+                Regex("unexpected_image_input|不接受参考图|不接受.*蒙版|图片编辑接口", RegexOption.IGNORE_CASE).containsMatchIn(msg) ||
+                    (msg.contains("图片输入") && Regex("invalid_request|参数无效|bad request", RegexOption.IGNORE_CASE).containsMatchIn(msg))
+                )
+            if (refRejected) {
                 rememberProvider(provider) {
                     it.modelCaps[model] = (it.modelCaps[model] ?: ModelCaps()).copy(refMode = "edits")
                 }

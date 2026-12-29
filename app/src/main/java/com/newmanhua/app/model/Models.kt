@@ -182,6 +182,8 @@ data class Settings(
     var exportDirUri: String = "",
     /** 一次性画风精简迁移标记：已把画风库清理为仅保留「华丽厚涂火柴肢漫风」，之后不再干预用户新建画风 */
     var stylesPruned: Boolean = false,
+    // 一次性补齐 gpt-image-2.6 系列的模型能力标注（refMode=edits 等），避免老安装里 2.6 带参考图时走错通道报「无法访问」
+    var capsV26: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_STYLE =
