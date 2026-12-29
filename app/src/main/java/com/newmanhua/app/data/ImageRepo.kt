@@ -36,16 +36,23 @@ object ImageRepo {
         return if (w > 0f && h > 0f) w / h else null
     }
 
-    /** AI 返回图片保真归一化：长边上限 2560；PNG 且含透明像素时保留 PNG 无损透明，
-     *  其余统一转高质量 JPEG（q92），兼顾画质、体积与手机内存 */
+    /** AI 返回图片保真归一化：不裁切、不过度缩小。
+     *  旧写法用 2 的幂 inSampleSize 落在上限以下——2048x2731 被腰斩成 1024x1365，
+     *  手机上放大后整页发糊、页内小字糊成一团。现在：
+     *  1) 只在「解码后像素量仍超 1200 万」时才按 2 的幂降采样（防 OOM）；
+     *  2) 采样后长边超过 3072 才精确缩到 3072；
+     *  3) 2K 的 3:4 页（2048x2731）保持原尺寸落盘，不再缩。
+     *  PNG 且含透明像素时保留 PNG 无损透明，其余统一 JPEG q95（线稿与文字边缘不发虚）。 */
     fun normalize(bytes: ByteArray): ByteArray {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         val w = bounds.outWidth
         val h = bounds.outHeight
         if (w <= 0 || h <= 0) throw IllegalArgumentException("无法解析图片尺寸")
+        val cap = 3072
+        val maxPixels = 12_000_000L
         var sample = 1
-        while (max(w / sample, h / sample) > 2560) sample *= 2
+        while ((w / (sample * 2)).toLong() * (h / (sample * 2)) > maxPixels) sample *= 2
         val bmp = BitmapFactory.decodeByteArray(
             bytes, 0, bytes.size,
             BitmapFactory.Options().apply {
@@ -54,11 +61,22 @@ object ImageRepo {
             },
         ) ?: throw IllegalArgumentException("图片解码失败")
         return try {
+            val longSide = max(bmp.width, bmp.height)
+            val scaled = if (longSide > cap) {
+                val k = cap.toFloat() / longSide
+                android.graphics.Bitmap.createScaledBitmap(
+                    bmp,
+                    max(1, (bmp.width * k).toInt()),
+                    max(1, (bmp.height * k).toInt()),
+                    true,
+                )
+            } else bmp
             val out = ByteArrayOutputStream()
-            val keepPng = isPng(bytes) && hasTransparentPixels(bmp)
-            val ok = if (keepPng) bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
-            else bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+            val keepPng = isPng(bytes) && hasTransparentPixels(scaled)
+            val ok = if (keepPng) scaled.compress(Bitmap.CompressFormat.PNG, 100, out)
+            else scaled.compress(Bitmap.CompressFormat.JPEG, 95, out)
             if (!ok) throw IllegalStateException("图片编码失败")
+            if (scaled !== bmp) scaled.recycle()
             out.toByteArray()
         } finally {
             bmp.recycle()
