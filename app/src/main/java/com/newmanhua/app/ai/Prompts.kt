@@ -417,12 +417,21 @@ object Prompts {
             val cos = costumeOf(c).ifEmpty { return@mapNotNull null }
             "「${c.name}」$cos"
         }
+        val lineText = panel.bubbles.joinToString("。") { it.text }
+        val changedMark = Regex("换装|换上|换回|改穿|脱下|披上")
+        val bubbleCos = costumeFromText(lineText)
         val sceneCos = costumeFromText(text)
-        val changed = Regex("换装|换上|换回|改穿|脱下|披上").containsMatchIn(text)
-        if (sceneCos.isNotEmpty()) {
+        // 原文行里直接写了换装/服装时，原文优先于 FJC 描述与资产卡
+        val changed = changedMark.containsMatchIn(lineText) || changedMark.containsMatchIn(text)
+        val cosText = when {
+            bubbleCos.isNotEmpty() && changedMark.containsMatchIn(lineText) -> bubbleCos
+            sceneCos.isNotEmpty() -> sceneCos
+            else -> bubbleCos
+        }
+        if (cosText.isNotEmpty()) {
             val head = if (changed) "【本格换装·按本格原文执行·优先于角色资产设定与参考图】" else "【本格服装·按本格原文与画面文字】"
             val others = if (items.isEmpty()) "" else "；同格其余角色仍按设定：" + items.joinToString("；")
-            return "｜" + head + sceneCos + others + "（参考图与资产卡里该角色的旧衣服一律不得画回本格）"
+            return "｜" + head + cosText + others + "（参考图与资产卡里该角色的旧衣服一律不得画回本格）"
         }
         if (items.isEmpty()) return ""
         return "｜本格服装（本格在场角色，全篇同款不得换装）：" + items.joinToString("；") +
