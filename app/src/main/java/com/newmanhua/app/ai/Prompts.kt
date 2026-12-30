@@ -960,6 +960,22 @@ object Prompts {
     private const val SHOT_FACE_RATIO =
         "【五官比例·按画风比例画·最高优先级】每个角色的五官在脸内的比例与位置，一律按画风全文写明的比例执行：眼睛宽度占脸宽的比例、眼睛量感（大眼/中眼/细长眼，瞳孔占眼眶比例）、眼位高低、下庭（鼻底到下巴）长度占脸高的比例、脸宽高比与下颌画法倾向、嘴宽占脸宽的比例，逐项照写落地。严禁按写实成人比例改写：把画风的大眼睛画小、把眼位上移、把下庭与下巴拉长、把脸拉窄拉长、把嘴画小。近景与特写只提高五官精细度（睫毛、虹膜层次、高光），绝不改变上述比例与位置；同一页所有角色共用同一套比例体系，不因角色年龄外貌设定而换成写实成人脸。脸型的具体轮廓（圆/尖/方）与发型样式仍随角色设定，但五官比例与位置属于画风。"
 
+    /** 禁通用 Q 版模板：参考图缺失时模型会套「腮红＋超大圆眼＋婴儿肥」的市面 Q 版，与解析出的画风判若两图。
+     *  起因：同一提示词不直传画风参考图时，脸圆、腮红重、眼睛放大到脸宽 1/2，与参考页的写实半 Q 完全不是一套 */
+    private const val SHOT_NO_CHIBI_CLICHE =
+        "【禁通用Q版模板·只许画风这一套】不得用市面上的通用Q版模板替代本画风：① 禁止腮红与脸颊红晕（两颊粉红块、鼻头红点、耳尖发红）；" +
+        "② 禁止婴儿肥与过度幼态的娃娃脸——脸宽高比、下庭长度、下颌画法一律按画风全文的实测值，不得自行把脸画得更圆更短；" +
+        "③ 禁止把眼睛放大到超过画风写明的眼宽占脸宽比例，禁止两只完全对称的正圆眼配大圆点高光；④ 禁止写实鼻梁，按画风写明的鼻子画法执行；" +
+        "⑤ 禁止皮肤过分粉白透亮，肤色按文字设定与画风上色技法呈现。画风是什么样就画成什么样，宁可朴素也不许套模板。\n"
+
+    /** 画风参考图人物特征不得继承：直传的原漫画页里那个人是蓝黑发、灰蓝瞳，模型会连发色瞳色一起搬过来。
+     *  起因：直传 1600/q90 原页后，本页写「黑色长发、深棕瞳」，成图发色被带成蓝黑偏紫 */
+    private const val SHOT_REF_FEATURE_EXCLUSION =
+        "【画风参考图人物特征不得继承·发色瞳色最高优先级】画风参考图（最后一张）及其样张里那个人的发色、瞳色、发丝色泽、肤色、脸型长相、发型长短，" +
+        "一律只作画法与画质参考，绝不构成本页任何角色的外貌：每个角色的发色、瞳色、发型长短与脸型轮廓只按本格文字与该角色造型设定执行。" +
+        "特别地：参考图角色是蓝黑、灰紫或粉色头发时，本页写「黑色长发」就必须画成纯黑（可带同色系的冷色高光，禁止整体偏蓝紫、偏灰紫、偏暗紫）；" +
+        "本页写「深棕瞳」就必须是深棕，禁止被参考图的蓝瞳、灰瞳带走。判定：把成图与本格文字比对发色与瞳色，出现与文字不符的色相即为不合格。\n"
+
     /** 场景颜色归属：画风与画风参考图只给画法/技法/饱和度，场景色一律按该格真实环境色。
      *  起因：画风参考图是粉紫宫廷调时，连医院走廊的白墙浅灰地砖也被刷成同一色系 */
     private const val SHOT_SCENE_COLOR =
@@ -1001,7 +1017,7 @@ object Prompts {
         val fullStyle = if (styleText.isNotBlank())
             "【画风全文·最高优先级·唯一画法依据】画面中全部人物与背景的画法一律按下面这份画风全文执行，模板正文、角色外貌设定、剧情描述与参考图均只提供身份和内容，不提供画法；任何与画风冲突的默认画风描述一律无效。\n画风全文：\n$styleText\n\n"
         else ""
-        return STYLE_SUPREMACY_RULE + fullStyle + SHOT_FACE_RATIO + stickLimbOverride(styleText) + BACKGROUND_PALETTE_RULE + HAIR_FACE_OWNERSHIP_RULE
+        return STYLE_SUPREMACY_RULE + fullStyle + SHOT_FACE_RATIO + SHOT_NO_CHIBI_CLICHE + stickLimbOverride(styleText) + BACKGROUND_PALETTE_RULE + HAIR_FACE_OWNERSHIP_RULE
     }
 
     /** 手改提示词分支用：把「需画删除线的词」与划线画法补进提示词，避免手改词绕过违禁词划线 */
@@ -1035,7 +1051,7 @@ object Prompts {
         val shotRule = if (Regex("景别切换|按镜头景别|按画面景别").containsMatchIn(styleText))
             "【逐格景别】五官按景别切换：近景特写用精致虹膜睫毛高光，全身与中远景为极简符号化、不画鼻子、眼睛随表情呈黑圆点或粗线条。\n"
         else ""
-        return fullStyle + SHOT_RENDER_FIDELITY + SHOT_FACE_RATIO + SHOT_SCENE_COLOR + refSplit + SHOT_DRESS_RULE + "\n" + shotStickLimbRule(styleText) + shotRule + SHOT_DETAIL_BRIEF + DECOR_DENSITY_SCOPE_RULE + SHOT_BG_PALETTE + shotProportionRule(styleText)
+        return fullStyle + SHOT_RENDER_FIDELITY + SHOT_FACE_RATIO + SHOT_NO_CHIBI_CLICHE + SHOT_SCENE_COLOR + refSplit + SHOT_REF_FEATURE_EXCLUSION + SHOT_DRESS_RULE + "\n" + shotStickLimbRule(styleText) + shotRule + SHOT_DETAIL_BRIEF + DECOR_DENSITY_SCOPE_RULE + SHOT_BG_PALETTE + shotProportionRule(styleText)
     }
 
     /** 分镜细节密度：参考页是精修成稿，模型默认会把「一绺绺细发丝」降级成 3~5 个大发束、把背景降级成空荡色块，
