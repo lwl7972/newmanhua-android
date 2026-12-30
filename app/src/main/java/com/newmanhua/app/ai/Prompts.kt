@@ -1001,7 +1001,7 @@ object Prompts {
         val fullStyle = if (styleText.isNotBlank())
             "【画风全文·最高优先级·唯一画法依据】画面中全部人物与背景的画法一律按下面这份画风全文执行，模板正文、角色外貌设定、剧情描述与参考图均只提供身份和内容，不提供画法；任何与画风冲突的默认画风描述一律无效。\n画风全文：\n$styleText\n\n"
         else ""
-        return STYLE_SUPREMACY_RULE + fullStyle + stickLimbOverride(styleText) + BACKGROUND_PALETTE_RULE + HAIR_FACE_OWNERSHIP_RULE
+        return STYLE_SUPREMACY_RULE + fullStyle + SHOT_FACE_RATIO + stickLimbOverride(styleText) + BACKGROUND_PALETTE_RULE + HAIR_FACE_OWNERSHIP_RULE
     }
 
     /** 手改提示词分支用：把「需画删除线的词」与划线画法补进提示词，避免手改词绕过违禁词划线 */
