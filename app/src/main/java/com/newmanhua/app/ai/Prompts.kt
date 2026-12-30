@@ -393,19 +393,36 @@ object Prompts {
         "「${c.name}」=${if (cos.isNotEmpty()) cos else "未写服装：长袖上衣＋下装（男生长裤，女生可用到踝的长裙、连衣裙或长裤）＋鞋，手臂与腿被衣物覆盖，裙摆或裤脚下可露小腿与鞋，不露肉色四肢"}"
     }
 
-    /** 逐格服装锁定：本格在场的每个角色都写一遍穿着，避免同一角色跨格换装/走样。
-     *  服装唯一来源是角色资产设定（costumeOf），文字没写服装的角色不注入，交给默认穿着兜底 */
-    fun panelCostumeLine(page: Page, panel: Panel, data: ProjectData): String {
+    /** 从本格画面文字（由原文解析而来）里捞出被写明的服装句。
+     *  原文写了换装时，这一句必须压过角色资产卡与参考图，否则模型会按参考图把旧衣服画回来 */
+    fun costumeFromText(text: String): String {
+        if (text.isBlank()) return ""
+        val parts = text.replace("\n", "。").split(Regex("[。；;]")).map { it.trim() }.filter { it.isNotEmpty() }
+        val hits = parts.filter { COSTUME_KW.containsMatchIn(it) && !COSTUME_NEG.containsMatchIn(it) }
+        val strong = hits.filter { Regex("换装|换上|换回|改穿|穿上|套上|披上|身着|穿着|披着").containsMatchIn(it) }
+        return (if (strong.isNotEmpty()) strong else hits).joinToString("；").take(160)
+    }
+
+    /** 逐格服装锁定：本格写明了服装（含原文换装）就以本格为准，否则用该角色资产设定兜底；
+     *  两者都写进提示词，防止模型按资产参考图把原文里换掉的衣服画回去 */
+    fun panelCostumeLine(page: Page, panel: Panel, data: ProjectData, sceneText: String = ""): String {
         val charMap = data.characters.associateBy { it.id }
         val byId = panel.characters.mapNotNull { charMap[it] }
         // 解析结果里角色引用缺失时，退化为按本格画面文字里出现的角色名匹配
+        val text = sceneText.ifEmpty { panel.userScene.orEmpty() }
         val chars = if (byId.isNotEmpty()) byId else data.characters.filter { c ->
-            c.name.isNotBlank() && (panel.scene.contains(c.name) ||
-                (page.description.orEmpty().contains(c.name) && panel.userScene.orEmpty().contains(c.name)))
+            c.name.isNotBlank() && text.contains(c.name)
         }
         val items = chars.distinctBy { it.id }.mapNotNull { c ->
             val cos = costumeOf(c).ifEmpty { return@mapNotNull null }
             "「${c.name}」$cos"
+        }
+        val sceneCos = costumeFromText(text)
+        val changed = Regex("换装|换上|换回|改穿|脱下|披上").containsMatchIn(text)
+        if (sceneCos.isNotEmpty()) {
+            val head = if (changed) "【本格换装·按本格原文执行·优先于角色资产设定与参考图】" else "【本格服装·按本格原文与画面文字】"
+            val others = if (items.isEmpty()) "" else "；同格其余角色仍按设定：" + items.joinToString("；")
+            return "｜" + head + sceneCos + others + "（参考图与资产卡里该角色的旧衣服一律不得画回本格）"
         }
         if (items.isEmpty()) return ""
         return "｜本格服装（本格在场角色，全篇同款不得换装）：" + items.joinToString("；") +
@@ -430,7 +447,7 @@ object Prompts {
             "- 台词内容写「台词：内容」——画面中以气泡样式呈现，不带角色名前缀\n" +
             "- 【】内的心声写「心声：内容」——以内心气泡（虚线/云朵气泡）呈现\n" +
             "【心声归属铁律·最高优先级】心声（【】）必须画**发出这段心声的角色**，不是默认画叙述者「我」：若原文设定「我」能听到某人的心声，则【】里的内容是被听到心声那个人的心理活动——心声里用「她/这小模样」等第三人称指代「我」、或以「我」自称说要帮「她」，都是心声发出者的视角，该格画面主体必须是这位发出者（在描述词中明确写出其姓名），听到心声的人只能作为次要元素或背景；只有叙述者本人亲历的感叹/心理才画「我」。禁止出现「心声是男主的、画面却画成女主」的错配。\n" +
-            "【画面服装锁定·最高优先级】每个在场角色的穿着必须逐格写进描述词：格式为「角色名＋上装（颜色材质款式）＋下装（颜色款式）＋鞋/配饰要点」，不能只写动作与表情。【穿着唯一来源】user 里【角色穿着表】写明的穿着；表里没有的角色才按剧情合理穿着。同一角色全篇同一套穿着，场景变化不换装，只有原文明确写换装/洗衣/替换时才能变；多人同框各穿各的，禁止把 A 的服饰或配饰画到 B 身上（如星星发卡只能戴在设定里写明有发卡的角色头上）。禁止写「穿着校服/穿着休闲装」这类没颜色的笼统词，必须写出主色与款式。表里没有、或原文没写服装时，默认写「长袖上衣＋下装＋鞋」，下装按性别与气质选：男生长裤，女生可用到踝的长裙、连衣裙或长裤，不要一律套长裤；裤脚或裙摆落在脚踝附近，让手臂与腿被衣物遮住，不要写短袖、短裤、膝上短裙。\n" +
+            "【画面服装锁定·最高优先级】每个在场角色的穿着必须逐格写进描述词：格式为「角色名＋上装（颜色材质款式）＋下装（颜色款式）＋鞋/配饰要点」，不能只写动作与表情。原文某格写了换装（换上/改穿/披上/脱下/换回等）时，该格必须按原文写清新服装并在句首加「换装：」，绝不沿用【角色穿着表】里的旧装；换装后同一场后续各格沿用新装，直到原文再次写换。【穿着唯一来源】user 里【角色穿着表】写明的穿着；表里没有的角色才按剧情合理穿着。同一角色全篇同一套穿着，场景变化不换装，只有原文明确写换装/洗衣/替换时才能变；多人同框各穿各的，禁止把 A 的服饰或配饰画到 B 身上（如星星发卡只能戴在设定里写明有发卡的角色头上）。禁止写「穿着校服/穿着休闲装」这类没颜色的笼统词，必须写出主色与款式。表里没有、或原文没写服装时，默认写「长袖上衣＋下装＋鞋」，下装按性别与气质选：男生长裤，女生可用到踝的长裙、连衣裙或长裤，不要一律套长裤；裤脚或裙摆落在脚踝附近，让手臂与腿被衣物遮住，不要写短袖、短裤、膝上短裙。\n" +
             "- 拟声词写「拟声：词」\n" +
             "- 本条没有的类别写「无旁白」「无台词」「无拟声」；描述词里禁止英文\n" +
             "【版式】格子" + (if (skew) "适当斜切排布（错落有致）" else "完全正切排布（整齐网格）") + "；每条分镜的格数严格等于该条原文行数（一句一格），禁止多画或少画格子。" +
@@ -894,7 +911,7 @@ object Prompts {
             }
             // 画面词做安全改写（血腥/尸体/体液类会被上游拦截），文字本身一字不动
             val scene = SafetySoften.apply(panelScenes.getOrElse(i) { "" })
-            val costume = SafetySoften.apply(panelCostumeLine(page, pn, data))
+            val costume = SafetySoften.apply(panelCostumeLine(page, pn, data, panelScenes.getOrElse(i) { "" }))
             "第${i + 1}格（自上而下第${i + 1}格）｜画面：${scene.ifEmpty { "按本格剧情绘制" }}$costume｜格内文字：" +
                 (if (items.isEmpty()) "无，这一格不画任何文字框" else items.joinToString(" ＋ "))
         }.joinToString("\n")
