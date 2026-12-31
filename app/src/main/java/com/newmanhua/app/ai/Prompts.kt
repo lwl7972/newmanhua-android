@@ -596,22 +596,34 @@ object Prompts {
      *  故压缩为「画风全文 + 参考图分工 + 火柴肢铁律 + 景别 + 画面/原文 + 格数/文字/画质」紧凑结构 */
     /** 裸露描述改写（代码级兜底，不靠模型自觉）：FJC 旧描述词里可能仍带「仅露肩膀」「未着衣物」「只围浴巾」
      *  这一类表述，光靠提示词里的【不得裸露】规则压不过具体的画面句，出图前必须直接把描述词改掉。 */
+    private val MODESTY_BARE = Regex(
+        """(上装|下装|着装|穿着|衣物)?\s*[:：]?\s*(未着衣物|未穿衣物|未着寸缕|一丝不挂|全身赤裸|赤身裸体|赤裸|裸体|没有穿(衣服|衣物)|光着身子)""",
+    )
+    private val MODESTY_SHOULDER = Regex(
+        """(仅|只)(露出|露)(了)?(肩膀|肩部|双肩|肩背|后背|背部|胸口|胸部|上身|上半身)(与|和)?(头部|头)?(以上)?(部分)?""",
+    )
+    private val MODESTY_WORD = Regex("""(裸肩|露肩|裸背|露背|露胸|半裸|衣衫不整|衣襟敞开露出胸口)""")
+    private val MODESTY_TOWEL = Regex("""(只|仅)?(围|裹)(着)?(一条)?(浴巾|毛巾|浴衣)(半遮|裹身|遮挡)?""")
+    private val MODESTY_QUILT = Regex("""(只|仅)裹(着)?(一条)?被子""")
+    private val MODESTY_POOL = Regex("""(身处|站在|坐在|泡在)(冒着热气的)?(温泉|浴池|汤池|水池)(池)?(中|里)""")
+    private val MODESTY_STEAM = Regex("""(用)?(水汽|雾气|蒸汽)(遮住|挡住|遮掩)(了)?(身体|全身|肩背)""")
+
     fun sanitizeModesty(desc: String): String {
         if (desc.isBlank()) return desc
         var t = desc
         val blanket = "穿米白色厚棉长袖浴袍（衣领拉到锁骨以下、肩背与胸口被布料完整覆盖、腰间系紧浴袍腰带）"
         // ① 没穿衣服 / 裸体
-        t = t.replace(Regex("(上装|下装|着装|穿着|衣物)?\s*[:：]?\s*(未着衣物|未穿衣物|未着寸缕|一丝不挂|全身赤裸|赤身裸体|赤裸|裸体|没有穿(衣服|衣物)|光着身子)"), blanket)
+        t = t.replace(MODESTY_BARE, blanket)
         // ② 只露肩 / 露背 / 露胸
-        t = t.replace(Regex("(仅|只)(露出|露)(了)?(肩膀|肩部|双肩|肩背|后背|背部|胸口|胸部|上身|上半身)(与|和)?(头部|头)?(以上)?(部分)?"), "肩背与胸口被浴袍完整覆盖，只露出颈部以上")
-        t = t.replace(Regex("(裸肩|露肩|裸背|露背|露胸|半裸|衣衫不整|衣襟敞开露出胸口)"), "肩背与胸口被浴袍完整覆盖")
+        t = t.replace(MODESTY_SHOULDER, "肩背与胸口被浴袍完整覆盖，只露出颈部以上")
+        t = t.replace(MODESTY_WORD, "肩背与胸口被浴袍完整覆盖")
         // ③ 浴巾 / 被子遮体
-        t = t.replace(Regex("(只|仅)?(围|裹)(着)?(一条)?(浴巾|毛巾|浴衣)(半遮|裹身|遮挡)?"), blanket)
-        t = t.replace(Regex("(只|仅)裹(着)?(一条)?被子"), blanket)
+        t = t.replace(MODESTY_TOWEL, blanket)
+        t = t.replace(MODESTY_QUILT, blanket)
         // ④ 泡在池中 / 身处温泉池中 → 改成坐在池边、穿浴袍
-        t = t.replace(Regex("(身处|站在|坐在|泡在)(冒着热气的)?(温泉|浴池|汤池|水池)(池)?(中|里)"), "坐在温泉池边的石阶上，双脚浸在池水里")
+        t = t.replace(MODESTY_POOL, "坐在温泉池边的石阶上，双脚浸在池水里")
         // ⑤ 水汽/雾气当遮挡的写法去掉
-        t = t.replace(Regex("(用)?(水汽|雾气|蒸汽)(遮住|挡住|遮掩)(了)?(身体|全身|肩背)"), "浴袍完整覆盖肩背")
+        t = t.replace(MODESTY_STEAM, "浴袍完整覆盖肩背")
         return t
     }
 
@@ -923,6 +935,10 @@ object Prompts {
         "(第\\s*[0-9一二三四五六七八九]+\\s*格\\s*)?(旁白|台词|心声|对白|画外音|独白)\\s*[：:]\\s*" +
             "(「[^」]{0,120}」|“[^”]{0,120}”|\"[^\"]{0,120}\"|[^。；;\\n]{0,120})[。；;]?",
     )
+    private val DIALOGUE_LEAD = Regex(
+        """(，|,)?\s*写着\s*[「“"]?[^」”\n]{0,120}[」”"]?""",
+    )
+
     private val DESC_DIALOGUE_BOX = Regex(
         "(第\\s*[0-9一二三四五六七八九]+\\s*格\\s*)?(画面)?(左上角|右上角|左下角|右下角|下方|上方|中央|中间)?\\s*" +
             "(带有|印有|出现|放置|加入|写着)\\s*[^。；\\n]{0,20}?" +
@@ -933,7 +949,7 @@ object Prompts {
         if (text.isBlank()) return text
         var t = DESC_DIALOGUE_BOX.replace(text, "")
         // 「…对话框，写着「台词：xxx」」这种引导句整段去掉，避免残留半个引号
-        t = Regex("(，|,)?\\s*写着\\s*[「“\\"]?[^」”\\n]{0,120}[」”\\"]?").replace(t, "")
+        t = DIALOGUE_LEAD.replace(t, "")
         t = DESC_DIALOGUE_CLAUSE.replace(t, "")
         t = t.replace(Regex("[，,、；;]\\s*[，,、；;]"), "，").replace(Regex("\\s{2,}"), " ")
         t = t.replace("「", "").replace("」", "").replace("“", "").replace("”", "")
