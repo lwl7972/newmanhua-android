@@ -650,16 +650,16 @@ suspend fun generateAssetImage(
     }
     // 单次请求，不做任何自动重试（用户要求）：失败就如实报错并完整记日志，不换尺寸、不换写法、不重复扣额度。
     val promptLen = prompt.length
-    val assetSize = if (asset.type == "character" && settings.imageSize.uppercase() == "4K") "2K" else settings.imageSize
+    // 尺寸完全按设置来，不替用户降档（4K 只是一次出图更久，用户可自行在设置里选 2K）
+    val assetSize = settings.imageSize
     val styleLen = styleText.length
     val reqLog = "资产图「${asset.name}」请求：尺寸=${assetSize}，参考图=${refs.size} 张，提示词 ${promptLen} 字（画风文字原 ${styleLen} 字，上限 ${Prompts.MAX_ASSET_PROMPT} 字），模型=$imageModel"
     // 尺寸：4K 一档（3504x2336）实测出图要 7 分钟以上、返回体 8MB+，资产图在手机上看与 2K 无差别，
     // 这里对角色资产把 4K 自动降到 2K（2496x1664，实测 3~4 分钟），日志写明，想要 4K 可在设置里单独放开
     onProgress(reqLog)
     onProgress(
-        "资产图「${asset.name}」已提交，等待出图（尺寸 $assetSize" +
-            (if (assetSize != settings.imageSize) "，已从 ${settings.imageSize} 自动降档以缩短等待" else "") +
-            "；非流式要等整张画完，2K 约 4 分钟、4K 约 8 分钟，超时上限 15 分钟）",
+        "资产图「${asset.name}」已提交，等待出图（尺寸 $assetSize；非流式要等整张画完，" +
+            "实测 1K 约 2 分钟、2K 约 4 分钟、4K 约 7~8 分钟，超时上限 15 分钟）",
     )
     val heartbeat = CoroutineScope(Dispatchers.IO).launch {
         var m = 0
