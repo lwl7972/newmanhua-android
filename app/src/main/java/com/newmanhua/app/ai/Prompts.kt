@@ -472,11 +472,13 @@ object Prompts {
             return "｜" + head + cosText + others + "（参考图与资产卡里该角色的旧衣服一律不得画回本格）"
         }
         // 原文在前面页里已经写过换装：后面没再写换装的格，一律沿用那一套，不回退到资产卡
-        val carriedItems = chars.distinctBy { it.id }.mapNotNull { c ->
-            carried[c.id]?.let { "「${c.name}」$it" }
-        }
+        val carriedChars = chars.distinctBy { it.id }.filter { !carried[it.id].isNullOrBlank() }
+        val carriedItems = carriedChars.map { c -> "「${c.name}」${carried[c.id]}" }
         if (carriedItems.isNotEmpty()) {
-            val rest = items.filterNot { it.startsWith("「") && carriedItems.any { ci -> ci.startsWith("「" + it.substringAfter("「").substringBefore("」") + "」") } }
+            val carriedIds = carriedChars.map { it.id }.toSet()
+            val rest = chars.distinctBy { it.id }.filterNot { it.id in carriedIds }.mapNotNull { c ->
+                costumeOf(c).ifEmpty { return@mapNotNull null }.let { "「${c.name}」$it" }
+            }
             return "｜本格服装（沿用前文换装后确立的造型，之后各页锁定不变）：" + carriedItems.joinToString("；") +
                 (if (rest.isNotEmpty()) "；其余角色仍按设定：" + rest.joinToString("；") else "") +
                 "（这几套是前面页里原文写明并沿用下来的，本格与本格之后的各页都画这一套：上装颜色款式＋下装＋鞋一模一样，不因换场景、换镜头、换情绪而改动；不得按资产卡或参考图把旧衣服画回来，只有原文再次写换装时才变）"
