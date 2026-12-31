@@ -134,6 +134,19 @@ object Store {
         )
     }
 
+    /** 系统画风「恢复内置」：把名字/描述/提示词/负面约束还原成内置定义并清掉 customized 标记 */
+    suspend fun resetSystemStyle(id: String) {
+        val b = builtinDefaults().styles.find { it.id == id } ?: return
+        update { cur ->
+            val cs = cur.styles.find { it.id == id } ?: return@update
+            if (cs.category != "系统") return@update
+            cs.name = b.name; cs.prompt = b.prompt; cs.description = b.description
+            cs.negative = b.negative; cs.category = b.category
+            cs.customized = false
+            if (cur.settings.styleId == cs.id) cur.settings.style = cs.prompt
+        }
+    }
+
     /** 升级兼容：补齐内置服务商/密钥/字段与画风，不覆盖用户已保存的密钥和项目内容 */
     private fun mergeBuiltin(cur: StoreData, builtin: StoreData): StoreData {
         for (bp in builtin.providers) {
@@ -175,10 +188,13 @@ object Store {
                 // 系统画风缺失时插到最前（对齐 web migrate unshift）；用户画风缺失时追加尾部
                 if (bs.category == "系统") cur.styles.add(0, bs) else cur.styles.add(bs)
             } else if (bs.category == "系统") {
-                // 系统画风只读：内容强制以内置为准（对齐 web migrate），enabled/refImage/useRefImage 保留用户状态
+                // 系统画风：用户改过（customized）就保留用户的版本，不再用内置定义覆盖；
+                // 没改过的仍以内置为准（内置更新如头身比调整会自动同步），enabled/refImage/useRefImage 始终保留用户状态
                 val cs = cur.styles[idx]
-                cs.name = bs.name; cs.prompt = bs.prompt; cs.description = bs.description
-                cs.negative = bs.negative; cs.category = bs.category
+                if (!cs.customized) {
+                    cs.name = bs.name; cs.prompt = bs.prompt; cs.description = bs.description
+                    cs.negative = bs.negative; cs.category = bs.category
+                }
             }
         }
         // 清理已下线的旧系统画风（对齐 web migrate）；用户画风不受影响

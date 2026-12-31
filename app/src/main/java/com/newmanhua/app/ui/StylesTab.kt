@@ -236,10 +236,17 @@ fun StylesTab(
                                         onRefresh()
                                     }
                                 }) { Text(if (s.enabled) "停用" else "启用") }
-                                if (s.category != "系统") {
+                                // 系统画风也可编辑：改动保存后打 customized 标记，升级合并不再被内置定义顶回
+                                TextButton(onClick = {
+                                    editing = s.copy(); showEdit = true
+                                }) { Text("编辑") }
+                                if (s.category == "系统" && s.customized) {
                                     TextButton(onClick = {
-                                        editing = s.copy(); showEdit = true
-                                    }) { Text("编辑") }
+                                        scope.launch {
+                                            Store.resetSystemStyle(s.id)
+                                            onRefresh(); onNotify("已恢复内置定义：${s.name}")
+                                        }
+                                    }) { Text("恢复内置") }
                                 }
                             }
                         }
@@ -352,8 +359,10 @@ fun StylesTab(
                 scope.launch {
                     Store.update { d ->
                         val idx = d.styles.indexOfFirst { it.id == saved.id }
+                        // 系统画风改过就带上 customized 标记，避免下次启动被内置定义覆盖
+                        val toSave = if (saved.category == "系统") saved.copy(customized = true) else saved
                         // 对齐 web POST /styles：新画风追加到列表末尾
-                        if (idx >= 0) d.styles[idx] = saved else d.styles.add(saved)
+                        if (idx >= 0) d.styles[idx] = toSave else d.styles.add(toSave)
                         // 对齐 web PUT /styles/:id：停用默认画风时回退到第一个启用的画风并清项目级绑定
                         if (!saved.enabled) {
                             if (d.settings.styleId == saved.id)
@@ -376,10 +385,7 @@ fun StylesTab(
             confirmButton = {
                 TextButton(onClick = {
                     confirmClearRef = null
-                    if (s.category == "系统") {
-                        onNotify("系统画风不可修改（仅可切换启用状态）")
-                        return@TextButton
-                    }
+                    // 系统画风的参考图同样可清空（参考图是用户自己传/生成的，不属于内置定义）
                     scope.launch {
                         Store.update { d ->
                             val st = d.styles.find { it.id == s.id } ?: return@update

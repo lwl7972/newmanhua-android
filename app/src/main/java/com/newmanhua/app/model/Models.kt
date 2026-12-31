@@ -146,6 +146,9 @@ data class Style(
     /** 高还原模式：开启后资产生图与分镜生图会把本画风参考图一并直传生图模型；
      *  默认关闭以对齐 web 口径（画风只由提示词文字约束） */
     var useRefImage: Boolean = false,
+    /** 系统画风被用户改过（名字/描述/提示词）：为 true 时升级合并不再用内置定义覆盖，
+     *  避免用户改完的头身比、画法在下次启动被顶回内置值 */
+    var customized: Boolean = false,
 )
 
 @Serializable
