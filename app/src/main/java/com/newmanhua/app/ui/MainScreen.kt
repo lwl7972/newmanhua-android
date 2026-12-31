@@ -2606,11 +2606,17 @@ private fun StoryboardTab(
         if (page != null && data != null) PageDetailDialog(
             no = no, page = page,
             assets = (data.characters + data.scenes + data.props),
-            onSaveEdits = { panels, refAssetIds ->
+            onSaveEdits = { panels, refAssetIds, descSwaps ->
                 scope.launch {
                     Store.update { d ->
                         d.project(tabProjectId)?.data?.pages?.find { it.id == pid }?.let { pg ->
                             pg.panels = panels.toMutableList()
+                            // 参考图替换后，整页描述里的旧角色/旧场景名一并换成新名字
+                            if (descSwaps.isNotEmpty()) {
+                                var desc = pg.description
+                                descSwaps.forEach { (o, n) -> if (o.isNotBlank()) desc = desc?.replace(o, n) }
+                                pg.description = desc
+                            }
                             // null＝恢复自动推导（按本页角色/场景/道具），非空＝按用户绑定的张序
                             pg.refAssetIds = refAssetIds?.toMutableList()
                             // 手改提示词是旧入口，用户改的是画面/文字，清掉旧覆盖词让改动真正生效
@@ -2649,7 +2655,7 @@ private fun PageDetailDialog(
     no: Int,
     page: Page,
     assets: List<Asset>,
-    onSaveEdits: (List<Panel>, List<String>?) -> Unit,
+    onSaveEdits: (List<Panel>, List<String>?, Map<String, String>) -> Unit,
     onEnhance: () -> Unit,
     onClearImage: () -> Unit,
     onCompare: () -> Unit,
@@ -2664,6 +2670,9 @@ private fun PageDetailDialog(
                 PanelDraft(
                     scene = pn.userScene?.takeIf { it.isNotBlank() } ?: originScenes.getOrElse(i) { pn.scene },
                     bubbles = pn.bubbles.map { b -> b.copy() },
+                    characters = pn.characters.toList(),
+                    props = pn.props.toList(),
+                    sceneName = pn.scene,
                 )
             }
         )
@@ -2677,6 +2686,10 @@ private fun PageDetailDialog(
     var bindIds by remember(page.id) { mutableStateOf(page.refAssetIds?.toList() ?: emptyList()) }
     var showAssetPicker by remember(page.id) { mutableStateOf(false) }
     var replaceSlot by remember(page.id) { mutableStateOf(-1) }
+    // 上一次替换的结果，用于即时提示（画面描述里的旧名字已同步换成新名字）
+    var lastSwapHint by remember(page.id) { mutableStateOf("") }
+    // 本次编辑里「旧名字 → 新名字」的替换表：保存时应用到整页描述，避免提示词里残留旧场景/旧角色名
+    var descSwaps by remember(page.id) { mutableStateOf(mapOf<String, String>()) }
     // 张数固定为自动推导的槽位数量：手动绑定只按槽位替换，不新增也不删减（用户口径）
     val effectiveIds = autoIds.mapIndexed { i, id -> bindIds.getOrNull(i) ?: id }
     AlertDialog(
@@ -2694,10 +2707,13 @@ private fun PageDetailDialog(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("参考图绑定（本页）", fontWeight = FontWeight.Medium, fontSize = 12.sp)
                     Text(
-                        "本页共 ${effectiveIds.size} 张参考图，张序与提示词里「第 N 张」一致。只能把某一张换成别的资产，不增不减。" +
+                        "本页共 ${effectiveIds.size} 张参考图，张序与提示词里「第 N 张」一致。只能把某一张换成别的资产，不增不减；换完本页画面描述里的旧名字（角色／场景）也会一起换掉。" +
                             if (bindIds.isEmpty()) "（当前全部按本页角色／场景／道具自动推导）" else "",
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (lastSwapHint.isNotBlank()) {
+                        Text(lastSwapHint, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                    }
                     effectiveIds.forEachIndexed { k, id ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("第 ${k + 1} 张：${nameById[id] ?: id}", fontSize = 11.sp, modifier = Modifier.weight(1f))
@@ -2787,9 +2803,13 @@ private fun PageDetailDialog(
                             pn.copy(
                                 userScene = if (draft.scene.trim() != origin.trim() && draft.scene.isNotBlank()) draft.scene.trim() else pn.userScene,
                                 bubbles = draft.bubbles.filter { it.text.isNotBlank() }.map { it.copy(text = it.text.trim()) }.toMutableList(),
+                                // 参考图替换后：本格场景名与角色/道具 id 都按替换结果落库，避免描述与绑定不一致
+                                scene = draft.sceneName,
+                                characters = draft.characters.toMutableList(),
+                                props = draft.props.toMutableList(),
                             )
                         }
-                        onSaveEdits(next, if (bindIds.isEmpty()) null else effectiveIds)
+                        onSaveEdits(next, if (bindIds.isEmpty()) null else effectiveIds, descSwaps)
                     }) { Text("保存修改") }
                     if (!page.image.isNullOrBlank()) {
                         val isGenerating = page.status == "generating"
@@ -2826,6 +2846,7 @@ private fun PageDetailDialog(
                             contentPadding = PaddingValues(horizontal = 4.dp),
                             onClick = {
                                 if (replaceSlot < 0) return@TextButton
+                                val slotNo = replaceSlot
                                 val base = effectiveIds.toMutableList()
                                 val prev = base[replaceSlot]
                                 val other = base.indexOf(a.id)
@@ -2833,6 +2854,35 @@ private fun PageDetailDialog(
                                 // 该资产已在别的槽位上：两格互换，保证张数不变、不出现重复
                                 if (other >= 0 && other != replaceSlot) base[other] = prev
                                 bindIds = base
+                                // 换了参考图，画面描述里的旧名字也要跟着换：否则提示词仍写着旧角色/旧场景
+                                val prevAsset = assets.find { it.id == prev }
+                                val prevName = prevAsset?.name.orEmpty()
+                                val newName = a.name
+                                var hits = 0
+                                if (prevName.isNotBlank() && prevName != newName) {
+                                    descSwaps = descSwaps + (prevName to newName)
+                                    drafts = drafts.map { d ->
+                                        if (d.scene.contains(prevName)) hits++
+                                        d.copy(
+                                            scene = d.scene.replace(prevName, newName),
+                                            sceneName = if (d.sceneName.trim() == prevName) newName else d.sceneName,
+                                            characters = d.characters.map { if (it == prev) a.id else it },
+                                            props = d.props.map { if (it == prev) a.id else it },
+                                        )
+                                    }
+                                } else {
+                                    drafts = drafts.map { d ->
+                                        d.copy(
+                                            characters = d.characters.map { if (it == prev) a.id else it },
+                                            props = d.props.map { if (it == prev) a.id else it },
+                                        )
+                                    }
+                                }
+                                lastSwapHint = when {
+                                    prevName.isBlank() || prevName == newName -> "第 ${slotNo + 1} 张已换成 $newName（张数不变）"
+                                    hits > 0 -> "第 ${slotNo + 1} 张：$prevName → $newName；本页 $hits 格画面描述里的「$prevName」已同步换掉"
+                                    else -> "第 ${slotNo + 1} 张：$prevName → $newName；画面描述里没有「$prevName」，描述未改（可在下面直接改）"
+                                }
                                 replaceSlot = -1
                                 showAssetPicker = false
                             },
@@ -2848,7 +2898,14 @@ private fun PageDetailDialog(
     }
 }
 
-private data class PanelDraft(val scene: String, val bubbles: List<Bubble>)
+private data class PanelDraft(
+    val scene: String,
+    val bubbles: List<Bubble>,
+    /** 本格角色/道具/场景的资产 id（替换参考图时跟着换，保证画面描述与绑定同一套） */
+    val characters: List<String> = emptyList(),
+    val props: List<String> = emptyList(),
+    val sceneName: String = "",
+)
 
 private suspend fun generatePageLog(
     pageId: String,
