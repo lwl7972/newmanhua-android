@@ -795,7 +795,15 @@ suspend fun generatePageImage(
     val pageMajorProps = data.pages[pageIdx].panels.flatMap { it.props }.mapNotNull { propMap[it] }
         .distinctBy { it.id }.filter { it.importance == "major" }
     // 对齐 web missingMajorAssets：缺图主要资产（角色/场景/道具）不阻断生成，用文字兜底并给出进度提示
-    val boundAssets = (pageChars + pageScenes + pageMajorProps).distinctBy { it.id }
+    // 手动绑定优先：分镜页里用户显式指定的参考图资产按张序生效，覆盖自动推导；未指定的资产自动补齐在后面
+    val manualRefIds = data.pages[pageIdx].refAssetIds?.mapNotNull { it.trim().ifBlank { null } }.orEmpty()
+    val autoAssets = (pageChars + pageScenes + pageMajorProps).distinctBy { it.id }
+    val manualAssets = manualRefIds.mapNotNull { id -> charMap[id] ?: propMap[id] ?: data.scenes.find { it.id == id } }
+        .distinctBy { it.id }
+    val boundAssets = if (manualAssets.isEmpty()) autoAssets
+    else (manualAssets + autoAssets.filter { a -> manualAssets.none { it.id == a.id } })
+    if (manualAssets.isNotEmpty())
+        onProgress("本页参考图已按手动绑定：${manualAssets.joinToString("、") { it.name }}")
     val missing = boundAssets.filter { it.importance == "major" && it.image.isNullOrBlank() }
     if (missing.isNotEmpty()) {
         fun typeLabel(a: Asset) = if (a.type == "scene") "场景" else if (a.type == "character") "角色" else "道具"

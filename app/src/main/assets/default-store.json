@@ -465,6 +465,12 @@
           "maxRefs": 10,
           "assetStyle": "sheet",
           "imageSizeFormat": "px"
+        },
+        "gpt-image-2.5-flare-accelerated": {
+          "refMode": "edits",
+          "maxRefs": 10,
+          "assetStyle": "sheet",
+          "imageSizeFormat": "px"
         }
       },
       "chatModels": [
@@ -598,7 +604,7 @@
         "gpt-image-2.5-sunburst-upscale": false,
         "bytedance-seedream-v5-lite-adx3": false,
         "gemini-3-pro-image-preview-adx3": false,
-        "gpt-image-2.5-flare-accelerated": false,
+        "gpt-image-2.5-flare-accelerated": true,
         "gpt-image-2.6-sunburst-gif-adx3": false,
         "xai-grok-imagine-image-2.0-adx3": false,
         "gpt-image-2.5-sunburst-accelerated": false,
@@ -1062,7 +1068,7 @@
     "imageModel": "agnes:agnes-image-2.5-flash",
     "analyzeModel": "agnes:agnes-3.0-flash",
     "styleModel": "lingke:gem-3.8-flash",
-    "pageModel": "shagentai:gpt-image-2.6-r2",
+    "pageModel": "shagentai:gpt-image-2.5-flare-accelerated",
     "assetModel": "shagentai:gpt-image-2.6-r2",
     "reextModel": "agnes:agnes-3.0-flash",
     "refModel": "lingke:tt-image-2.5",

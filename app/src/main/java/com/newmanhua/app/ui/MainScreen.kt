@@ -2566,16 +2566,19 @@ private fun StoryboardTab(
         val page = pages.find { it.id == pid }
         if (page != null && data != null) PageDetailDialog(
             no = no, page = page,
-            onSaveEdits = { panels ->
+            assets = (data.characters + data.scenes + data.props),
+            onSaveEdits = { panels, refAssetIds ->
                 scope.launch {
                     Store.update { d ->
                         d.project(tabProjectId)?.data?.pages?.find { it.id == pid }?.let { pg ->
                             pg.panels = panels.toMutableList()
+                            // null＝恢复自动推导（按本页角色/场景/道具），非空＝按用户绑定的张序
+                            pg.refAssetIds = refAssetIds?.toMutableList()
                             // 手改提示词是旧入口，用户改的是画面/文字，清掉旧覆盖词让改动真正生效
                             pg.promptOverride = null
                         }
                     }
-                    onRefresh(); onNotify("画面与文字已保存（系统规则不变）")
+                    onRefresh(); onNotify("画面、文字与参考图绑定已保存")
                 }
             },
             onEnhance = {
@@ -2606,7 +2609,8 @@ private fun StoryboardTab(
 private fun PageDetailDialog(
     no: Int,
     page: Page,
-    onSaveEdits: (List<Panel>) -> Unit,
+    assets: List<Asset>,
+    onSaveEdits: (List<Panel>, List<String>?) -> Unit,
     onEnhance: () -> Unit,
     onClearImage: () -> Unit,
     onCompare: () -> Unit,
@@ -2625,6 +2629,15 @@ private fun PageDetailDialog(
             }
         )
     }
+    // 参考图绑定：空＝按本页角色/场景/道具自动推导；非空＝用户指定的资产，按列表顺序即参考图张序
+    val nameById = remember(assets) { assets.associate { it.id to it.name } }
+    val autoIds = remember(page.id) {
+        page.panels.flatMap { it.characters }.toMutableList().also { it.addAll(page.panels.mapNotNull { p -> assets.find { a -> a.name == p.scene }?.id }) }
+            .toMutableList().also { it.addAll(page.panels.flatMap { it.props }) }.distinct()
+    }
+    var bindIds by remember(page.id) { mutableStateOf(page.refAssetIds?.toList() ?: emptyList()) }
+    var showAssetPicker by remember(page.id) { mutableStateOf(false) }
+    val effectiveIds = if (bindIds.isEmpty()) autoIds else bindIds
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("第 $no 页（${page.panels.size} 格）") },
@@ -2637,6 +2650,38 @@ private fun PageDetailDialog(
                     "只显示可改的剧情内容；画风、四肢、头身比、排字等规则由程序自动带上，无需也不允许修改。",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("参考图绑定（本页）", fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                    Text(
+                        if (bindIds.isEmpty()) "当前按本页角色／场景／道具自动推导，共 ${effectiveIds.size} 张参考图：" +
+                            effectiveIds.mapNotNull { nameById[it] }.joinToString("、")
+                        else "已手动绑定 ${bindIds.size} 张，生成时按下列顺序作为第 1、2…张参考图：" +
+                            bindIds.mapNotNull { nameById[it] }.joinToString("、"),
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(contentPadding = PaddingValues(horizontal = 4.dp),
+                            onClick = { showAssetPicker = true }) { Text("更换／添加资产", fontSize = 11.sp) }
+                        if (bindIds.isNotEmpty()) {
+                            TextButton(contentPadding = PaddingValues(horizontal = 4.dp), onClick = {
+                                bindIds = bindIds.dropLast(1)
+                            }) { Text("去掉最后一张", fontSize = 11.sp) }
+                            TextButton(contentPadding = PaddingValues(horizontal = 4.dp), onClick = {
+                                bindIds = emptyList()
+                            }) { Text("恢复自动", fontSize = 11.sp) }
+                        }
+                    }
+                    effectiveIds.forEachIndexed { k, id ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("第 ${k + 1} 张：${nameById[id] ?: id}", fontSize = 11.sp, modifier = Modifier.weight(1f))
+                            if (bindIds.isNotEmpty()) {
+                                TextButton(contentPadding = PaddingValues(horizontal = 4.dp), onClick = {
+                                    bindIds = bindIds.filterIndexed { idx, _ -> idx != k }
+                                }) { Text("移除", fontSize = 11.sp, color = MaterialTheme.colorScheme.error) }
+                            }
+                        }
+                    }
+                }
                 drafts.forEachIndexed { i, draft ->
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("第 ${i + 1} 格 · 画面描述", fontWeight = FontWeight.Medium, fontSize = 12.sp)
@@ -2714,7 +2759,7 @@ private fun PageDetailDialog(
                                 bubbles = draft.bubbles.filter { it.text.isNotBlank() }.map { it.copy(text = it.text.trim()) }.toMutableList(),
                             )
                         }
-                        onSaveEdits(next)
+                        onSaveEdits(next, bindIds.ifEmpty { null })
                     }) { Text("保存修改") }
                     if (!page.image.isNullOrBlank()) {
                         val isGenerating = page.status == "generating"
@@ -2728,6 +2773,37 @@ private fun PageDetailDialog(
         },
         confirmButton = { TextButton(onClick = onClose) { Text("关闭") } },
     )
+    if (showAssetPicker) {
+        // 资产选择器：只列已出图的资产（没图的资产当参考图无意义），点一下即加入绑定
+        val pickable = assets.filter { !it.image.isNullOrBlank() }
+        AlertDialog(
+            onDismissRequest = { showAssetPicker = false },
+            title = { Text("选择参考图资产") },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text("已出图的角色／场景／道具，点一下加入本页绑定的末尾；顺序即参考图张序。", fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (pickable.isEmpty()) Text("当前没有已出图的资产，请先在资产页出图。", fontSize = 12.sp)
+                    pickable.forEach { a ->
+                        val chosen = bindIds.contains(a.id)
+                        TextButton(
+                            contentPadding = PaddingValues(horizontal = 4.dp),
+                            onClick = {
+                                bindIds = if (chosen) bindIds.filter { it != a.id } else bindIds + a.id
+                            },
+                        ) {
+                            val label = when (a.type) { "scene" -> "场景"; "prop" -> "道具"; else -> "角色" }
+                            Text((if (chosen) "✓ " else "") + "［$label］${a.name}", fontSize = 12.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showAssetPicker = false }) { Text("完成") } },
+        )
+    }
 }
 
 private data class PanelDraft(val scene: String, val bubbles: List<Bubble>)

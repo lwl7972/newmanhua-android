@@ -245,6 +245,22 @@ object Store {
             }
             migratedOnLoad = true
         }
+        // 一次性迁移：分镜生图默认切到 gpt-image-2.5-flare-accelerated（实测 2K 单张约 18 秒，2.6-r2 约 20 秒），
+        // 资产图仍留在 gpt-image-2.6-r2 保画质；只切仍在旧默认值的安装，用户自己选过的不动。
+        if (!s.fastPageModel) {
+            s.fastPageModel = true
+            if (s.pageModel == "shagentai:gpt-image-2.6-r2") s.pageModel = "shagentai:gpt-image-2.5-flare-accelerated"
+            cur.providers.forEach { prov ->
+                if (prov.id == "shagentai" || prov.baseUrl.contains("shagentai")) {
+                    val m = "gpt-image-2.5-flare-accelerated"
+                    prov.modelCaps[m] = (prov.modelCaps[m] ?: com.newmanhua.app.model.ModelCaps()).copy(
+                        refMode = "edits", maxRefs = 10, assetStyle = "sheet", imageSizeFormat = "px",
+                    )
+                    if (prov.imageModels.contains(m)) prov.modelEnabled[m] = true
+                }
+            }
+            migratedOnLoad = true
+        }
         // 一次性口径迁移：画风只统一画法，不再锁定脸型与发型；仅替换已知旧文案，幂等且不覆盖用户其余自定义内容
         val hairFaceReplacements = listOf(
             "脸型基准：圆润饱满的幼态脸，面部扁平化处理、弱化立体明暗。" to

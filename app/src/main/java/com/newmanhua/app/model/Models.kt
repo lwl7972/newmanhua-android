@@ -39,6 +39,8 @@ data class Page(
     var error: String? = null,
     /** 分镜图生成成功但 CDN 链接当下取不到时的暂存链接：之后点「下载」重取，不重新出图 */
     var pendingUrl: String? = null,
+    /** 手动指定的参考图资产绑定（资产 id 列表，按张序生效）：非空时覆盖「按本页角色/场景/道具自动推导」，允许换人、换场景、加人或去掉某个资产 */
+    var refAssetIds: MutableList<String>? = null,
 )
 
 @Serializable
@@ -195,6 +197,8 @@ data class Settings(
     var capsV26: Boolean = false,
     // 一次性把「仍是旧默认模型」的安装切到 gpt-image-2.6-r2（用户自己选过的模型不覆盖）
     var model26Default: Boolean = false,
+    /** 一次性迁移标记：分镜生图默认切到 gpt-image-2.5-flare-accelerated（实测 2K 约 18 秒，资产仍用 2.6-r2 保画质） */
+    var fastPageModel: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_STYLE =
