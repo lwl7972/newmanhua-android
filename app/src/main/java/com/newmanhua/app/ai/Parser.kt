@@ -848,7 +848,8 @@ suspend fun generatePageImage(
     image
     } catch (e: DownloadFailedException) {
         // 分镜图已经画出来了，只是 CDN 链接当下取不到：存链接，之后点「下载」重取，不重画
-        onProgress("第 ${pageIdx + 1} 页已生成，但图片链接当前取不到：${e.url}")
+        val noNow = (Store.data.project(projectId)?.data?.pages?.indexOfFirst { it.id == pageId } ?: 0) + 1
+        onProgress("第 $noNow 页已生成，但图片链接当前取不到：${e.url}")
         onProgress("已保存该链接：网络恢复后在页面点「下载」重取（不重新出图、不再扣额度），也可点「批量下载链接」一次取回")
         Store.update { st ->
             st.project(projectId)?.data?.pages?.find { it.id == pageId }?.let {
