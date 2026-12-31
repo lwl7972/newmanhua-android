@@ -1460,6 +1460,11 @@ object Prompts {
         }
         // palette 会被并入正文，故明度与色彩基调都在合并文本上判定，避免误报触发无用重算
         if (!Regex("亮调|中间调|暗调|明度").containsMatchIn("$prompt $palette")) d += "缺整体明度（亮调/中间调/暗调）"
+        // 精致度四项：参考页有衣褶、玻璃与金属反光、夸张表情、多层修线，缺任一项成图必然比原图潦草
+        if (!Regex("衣褶|褶|皱").containsMatchIn(prompt)) d += "缺衣褶画法（平涂无褶的衣服会变成硬纸片）"
+        if (!Regex("反光|反射|镜面|高光条|绒面|丝绒|皮革|玻璃").containsMatchIn(prompt)) d += "缺材质反光（玻璃/金属/绒面各自的反光形态）"
+        if (!Regex("表情幅度|表情夸张|含蓄|夸张").containsMatchIn(prompt)) d += "缺表情幅度（含蓄还是夸张到变形）"
+        if (!Regex("可数|件数|颗粒度|细节密度|修线").containsMatchIn(prompt)) d += "缺精修度基准（同画幅可数件数与线条修线）"
         if (negative.isBlank()) d += "负面约束为空"
         if (limbs.contains("不确定")) d += "四肢体系未判定"
         return d
