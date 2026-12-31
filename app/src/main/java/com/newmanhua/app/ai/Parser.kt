@@ -730,7 +730,10 @@ suspend fun generatePageImage(
                 d.bannedWords,
             )
     else Prompts.autoPagePrompt(data.pages[pageIdx], data, styleText, settings, refAssets, d.bannedWords)
-    // 画风参考图分工已在 shotStyleEnforcementPrefix 中写明，末尾不再追加段落以免稀释画法铁律
+    // 参考图按张序绑定：模型看不到「哪张是角色、哪张是场景」，不点明顺序就会把样张里的人物当角色画。
+    // 必须与 refs 的实际追加顺序一致：资产按角色→场景→道具，画风参考图永远在最后一张
+    val binding = Prompts.refBindingRule(refAssets, styleUri != null)
+    if (binding.isNotBlank()) prompt = prompt.trimEnd() + "\n" + binding
     if (styleUri != null) refs.add(styleUri)
 
     // 删除旧图 + 清空引用
