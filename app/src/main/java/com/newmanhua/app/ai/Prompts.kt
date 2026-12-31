@@ -1327,6 +1327,14 @@ object Prompts {
         "stick figure", "stick-limb", "stick limbs", "matchstick",
     )
 
+    /** 半 Q / Q 版 + 火柴肢画风不适合「职业设定板」版式：
+     *  设定板要求三视图 + 八个细节特写 + 色卡，模型在这种密集版式下会退回写实插画模板，
+     *  把 Q 版头身、符号五官与火柴肢全抹掉。命中（头身 ≤4.5 或写明火柴肢）即改走单张全身立绘。 */
+    fun preferSinglePortrait(style: String): Boolean {
+        val parsed = headCountRange(style)
+        return (parsed != null && parsed.second <= 4.5f) || isStickFigureStyle(style)
+    }
+
     fun isStickFigureStyle(style: String): Boolean {
         val s = (style ?: "").lowercase()
         return STICK_WORDS.any { s.contains(it.lowercase()) }

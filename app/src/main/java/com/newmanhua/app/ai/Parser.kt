@@ -571,7 +571,10 @@ suspend fun generateAssetImage(
     // 资产图不再读取画风样张（见下方修正说明）；样张只在本函数后面的分镜页流程中使用
     val (provider, imageModel) = resolveModel(settings.assetModel.ifBlank { settings.imageModel }, "image")
     val caps = provider.modelCaps[imageModel]
-    val sheet = caps?.assetStyle?.let { it == "sheet" } ?: (provider.id != "agnes")
+    // 半 Q／Q 版＋火柴肢画风不套「职业设定板」密集版式：设定板要三视图＋八个细节特写＋色卡，
+    // 模型在这种版式下会退回写实插画模板，把 Q 版头身、符号五官与火柴肢全抹掉（用户反馈：直传时资产与样张完全不同）
+    val sheet = (caps?.assetStyle?.let { it == "sheet" } ?: (provider.id != "agnes")) &&
+        !Prompts.preferSinglePortrait(styleText)
     val maxRefs = maxOf(0, caps?.maxRefs ?: 4)
     val refs = mutableListOf<String>()
     // 默认对齐 web：资产生图只传形象参考图与 refAssetIds，不传画风参考图（画风仅由提示词文字约束）
