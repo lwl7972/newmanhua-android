@@ -1397,6 +1397,58 @@ object Prompts {
     }
 
     /** 解析结果的结构性自检（只提示不改写）：rubric 的硬性项缺了会让后续资产/分镜出图漂移 */
+    /** 解析流程用的「结构性缺陷」清单：只判断该份画风文本是否可执行、是否自相矛盾，不评判文风，
+     *  命中后由流程让模型按清单重写一次（代码绝不改文本）。起因：palette 写了具体色相、脚句写成条件式、
+     *  腰线与腿长加起来不等于 100 之类的问题只在生成侧才暴露，等到出图才发现已经浪费一轮。 */
+    fun styleParseDefects(prompt: String, palette: String, negative: String, limbs: String): List<String> {
+        if (prompt.isBlank()) return listOf("画风正文为空")
+        val d = mutableListOf<String>()
+        if (!Regex("场景/背景|背景：").containsMatchIn(prompt)) d += "缺「场景/背景：」句"
+        if (Regex("火柴肢|火柴人").containsMatchIn(prompt)) {
+            val handOk = Regex("手[为是＝].{0,16}黑圆").containsMatchIn(prompt) || Regex("黑圆球.{0,10}手").containsMatchIn(prompt)
+            val footOk = Regex("脚[为是＝].{0,16}黑圆").containsMatchIn(prompt) || Regex("黑圆球.{0,10}脚").containsMatchIn(prompt)
+            if (!handOk) d += "火柴肢画风缺「手为实心黑圆球」这句"
+            if (!footOk) d += "火柴肢画风缺「脚」这句（露脚为黑圆球）"
+            if (!Regex("穿鞋").containsMatchIn(prompt)) d += "火柴肢画风没写穿鞋时怎么画（应为简化纯黑鞋形）"
+            // 条件式脚句＝执行时会失效：必须是陈述句而不是「若露脚则…」
+            Regex("(若|如果|如)[^。；]{0,20}(露脚|光脚|穿鞋)").find(prompt)?.let { d += "脚句写成了条件式「${it.value}」，应改写成陈述句" }
+        }
+        // palette 必须是关系型：出现具体色相词就会被整页刷色（紫书房、整片暖金）
+        val hueWords = listOf("蓝紫","紫","冷灰","暖金","金","青","粉","酒红","绛红","薄荷","雾蓝","奶黄","杏色","棕褐","橙")
+        val hueHit = hueWords.filter { Regex(it).containsMatchIn(palette.ifBlank { prompt }) && Regex("搭配|点缀|配|衬").containsMatchIn(palette.ifBlank { prompt }) }
+        if (palette.isNotBlank() || Regex("色彩基调").containsMatchIn(prompt)) {
+            if (hueHit.isNotEmpty()) d += "色彩基调里把具体色相绑成了画面基调（${hueHit.take(3).joinToString("/")}），应只写冷暖关系"
+            if (!Regex("仅作用于|只作用于|只提供|不规定").containsMatchIn("$prompt $palette")) d += "色彩基调缺「只作用于人物与氛围、场景按真实固有色」的作用范围声明"
+            if (!Regex("场景.{0,20}(真实)?固有色|按.{0,6}固有色").containsMatchIn("$prompt $palette")) d += "场景句没写明按真实固有色上色"
+        }
+        // 上下身数值自洽：腰线% + 腿% 应为 100
+        val waist = Regex("腰线[^。；]{0,12}?(\\d{1,2})\\s*[%％]").find(prompt)?.groupValues?.get(1)?.toIntOrNull()
+        val legs = Regex("(腿|腿部)[^。；]{0,14}?(\\d{1,2})\\s*[%％]").find(prompt)?.groupValues?.get(2)?.toIntOrNull()
+        if (waist != null && legs != null && kotlin.math.abs(waist + legs - 100) > 5)
+            d += "腰线 $waist% 与腿长 $legs% 加起来不等于 100%，上下身比例自相矛盾"
+        // 头身与头高百分比自洽
+        val heads = Regex("(\\d+(?:\\.\\d+)?)\\s*[~～-]?\\s*\\d*(?:\\.\\d+)?\\s*头身").find(prompt)?.groupValues?.get(1)?.toFloatOrNull()
+        val headPct = Regex("头高[^。；]{0,14}?(\\d{1,2})\\s*[%％]").find(prompt)?.groupValues?.get(1)?.toFloatOrNull()
+        if (heads != null && heads > 0f && headPct != null) {
+            val expect = 100f / heads
+            if (kotlin.math.abs(expect - headPct) > 4f) d += "写了 $heads 头身但头高写 $headPct%（应为 ${expect.toInt()}% 左右），两处矛盾"
+        }
+        // palette 会被并入正文，故明度与色彩基调都在合并文本上判定，避免误报触发无用重算
+        if (!Regex("亮调|中间调|暗调|明度").containsMatchIn("$prompt $palette")) d += "缺整体明度（亮调/中间调/暗调）"
+        if (negative.isBlank()) d += "负面约束为空"
+        if (limbs.contains("不确定")) d += "四肢体系未判定"
+        return d
+    }
+
+    /** 把缺陷清单变成一次定向重算的指令（只列缺陷、不预先给出答案，文本仍由模型重写） */
+    fun styleDefectFixHint(defects: List<String>): String =
+        "上一版画风 JSON 有下面这些结构性缺陷：\n" + defects.mapIndexed { i, s -> "${i + 1}. $s" }.joinToString("\n") +
+        "\n请针对每一条缺陷重写并输出完整 JSON（字段不变：name/prompt/negative/costume/limbs/palette）。要求：" +
+        "①色彩基调只写冷暖关系与饱和度明度对比，不出现任何具体色相名，并写明只作用于人物与氛围、场景按真实固有色；" +
+        "②火柴肢的手、脚分别用陈述句写清（手为实心黑圆球、脚为实心黑圆球，写明穿鞋时为简化纯黑鞋形），不写条件句；" +
+        "③腰线百分比与腿长百分比相加等于 100，头高百分比与头身数互为倒数；" +
+        "④场景/背景句只写画法，不复述色名，并写明按真实固有色。不要输出解释，只输出 JSON。"
+
     fun stylePromptWarnings(prompt: String, negative: String, costume: String = "", limbs: String = ""): List<String> {
         val w = mutableListOf<String>()
         if (!Regex("场景/背景|背景：").containsMatchIn(prompt)) w += "缺「场景/背景：」句，场景会按默认厚涂漂移"

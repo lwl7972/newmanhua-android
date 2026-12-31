@@ -742,11 +742,48 @@ suspend fun analyzeStyleFromImages(images: List<ByteArray>, onProgress: (String)
         var limbs = textOf(obj["limbs"]).ifBlank { obj["limbs"]?.toString()?.trim('"').orEmpty() }
         // 模型在近景参考图上仍会凭「看着像正常人」填「正常人体」；核对表里拿不到手指/肉色/手掌证据时降级为「不确定」
         if (limbs.contains("正常人体") && !Regex("手指|肉色|手掌|关节|正常人体").containsMatchIn(audit)) limbs = "不确定"
-        val palette = textOf(obj["palette"]).ifBlank { obj["palette"]?.toString()?.trim('"').orEmpty() }
-        val prompt = Prompts.reconcilePalette(Prompts.cleanStyleColors(Prompts.reconcileLimbs(textOf(obj["prompt"]), limbs)), palette)
+        var palette = textOf(obj["palette"]).ifBlank { obj["palette"]?.toString()?.trim('"').orEmpty() }
+        var prompt = Prompts.reconcilePalette(Prompts.cleanStyleColors(Prompts.reconcileLimbs(textOf(obj["prompt"]), limbs)), palette)
         // 负面约束清洗：气泡/字幕类条目与分镜「必须画台词气泡」的规则冲突，剔除后再入库
-        val negative = Prompts.reconcileNegative(Prompts.sanitizeStyleNegative(textOf(obj["negative"])), limbs)
+        var negative = Prompts.reconcileNegative(Prompts.sanitizeStyleNegative(textOf(obj["negative"])), limbs)
         if (prompt.isEmpty()) throw IllegalStateException("画风解析结果为空")
+        // 结构性缺陷体检：只判「能不能执行、有没有自相矛盾」，命中就让模型按清单重写一次。
+        // 代码不改写正文——上一版把 palette 里的具体色相、条件式脚句、腰线+腿长≠100 这类问题留到出图才暴露。
+        run {
+            val defects = Prompts.styleParseDefects(prompt, palette, negative, limbs)
+            if (defects.isNotEmpty()) {
+                onProgress("解析缺陷 ${defects.size} 项，正在按清单重算：${defects.take(3).joinToString("；")}")
+                val fixMsgs = msgs + JsonObject(mapOf(
+                    "role" to JsonPrimitive("user"),
+                    "content" to JsonPrimitive(Prompts.styleDefectFixHint(defects)),
+                ))
+                val raw4 = runCatching {
+                    retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
+                        chat(provider, model, fixMsgs, minOf(provider.maxTokens ?: d.settings.maxTokens, 4096))
+                    }
+                }.getOrNull()
+                val obj4 = raw4?.let { runCatching { Prompts.extractJson(it) }.getOrNull() }
+                val p4 = textOf(obj4?.get("prompt"))
+                if (obj4 != null && p4.isNotBlank()) {
+                    val pal4 = textOf(obj4["palette"]).ifBlank { obj4["palette"]?.toString()?.trim('"').orEmpty() }
+                    val neg4 = Prompts.reconcileNegative(Prompts.sanitizeStyleNegative(textOf(obj4["negative"])), limbs)
+                    val cand = Prompts.reconcilePalette(Prompts.cleanStyleColors(Prompts.reconcileLimbs(p4, limbs)), pal4)
+                    val after = Prompts.styleParseDefects(cand, pal4, neg4, limbs)
+                    // 只采纳缺陷更少的版本，避免重算把已经写对的条目丢掉
+                    if (after.size < defects.size) {
+                        prompt = cand; palette = pal4; negative = neg4
+                        obj = JsonObject(obj.toMutableMap().apply {
+                            put("prompt", JsonPrimitive(cand))
+                            put("negative", JsonPrimitive(neg4))
+                            if (pal4.isNotBlank()) put("palette", JsonPrimitive(pal4))
+                        })
+                        onProgress("重算后缺陷 ${defects.size} 项 → ${after.size} 项")
+                    } else {
+                        onProgress("重算未减少缺陷（${after.size} 项），保留首轮结果")
+                    }
+                }
+            }
+        }
         // 服装体系：解析模型看过图，标签由它给最准；通用约束，任何体系（现代/校园/古装/赛博…）都走同一套规则
         val costume = Prompts.normalizeCostume(textOf(obj["costume"]))
         val warnings = Prompts.stylePromptWarnings(prompt, negative, costume, limbs)
