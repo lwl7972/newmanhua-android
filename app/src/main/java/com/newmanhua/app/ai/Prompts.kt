@@ -916,6 +916,31 @@ object Prompts {
         .trim().trim('；', ';', '。', '，', ',', ' ')
 
     /** 分镜页生图提示词（对齐 web autoPagePrompt：参考图序号映射 + anchor 外貌要点 + 无图文字兜底） */
+    /** 画面段里不许再写台词/旁白：文字一律只由【按格序排字】按 bubbles 生成。
+     *  起因：FJC 描述词自带「第1格旁白：「旧文本」」这类句子，用户在详情里改了台词旁白后，
+     *  排字段是新的、画面段还是旧的，模型会把旧文字画上去（甚至两套文字都画）。 */
+    private val DESC_DIALOGUE_CLAUSE = Regex(
+        "(第\\s*[0-9一二三四五六七八九]+\\s*格\\s*)?(旁白|台词|心声|对白|画外音|独白)\\s*[：:]\\s*" +
+            "(「[^」]{0,120}」|“[^”]{0,120}”|\"[^\"]{0,120}\"|[^。；;\\n]{0,120})[。；;]?",
+    )
+    private val DESC_DIALOGUE_BOX = Regex(
+        "(第\\s*[0-9一二三四五六七八九]+\\s*格\\s*)?(画面)?(左上角|右上角|左下角|右下角|下方|上方|中央|中间)?\\s*" +
+            "(带有|印有|出现|放置|加入|写着)\\s*[^。；\\n]{0,20}?" +
+            "(旁白|台词|心声|对白|独白|文字|字幕|框|气泡)[^。；\\n]{0,20}",
+    )
+
+    fun stripDialogueFromDesc(text: String): String {
+        if (text.isBlank()) return text
+        var t = DESC_DIALOGUE_BOX.replace(text, "")
+        // 「…对话框，写着「台词：xxx」」这种引导句整段去掉，避免残留半个引号
+        t = Regex("(，|,)?\\s*写着\\s*[「“\\"]?[^」”\\n]{0,120}[」”\\"]?").replace(t, "")
+        t = DESC_DIALOGUE_CLAUSE.replace(t, "")
+        t = t.replace(Regex("[，,、；;]\\s*[，,、；;]"), "，").replace(Regex("\\s{2,}"), " ")
+        t = t.replace("「", "").replace("」", "").replace("“", "").replace("”", "")
+        t = t.replace(Regex("[。]{2,}"), "。").replace(Regex("。\\s*[，,；;]"), "。")
+        return t.trim().trim(',', '，', '；', ';', '、').trim()
+    }
+
     fun autoPagePrompt(
         page: Page, data: ProjectData, styleText: String, settings: Settings,
         orderedRefAssets: List<Asset> = emptyList(),
@@ -1002,13 +1027,14 @@ object Prompts {
                 }
             }
             // 画面词做安全改写（血腥/尸体/体液类会被上游拦截），文字本身一字不动
-            val scene = SafetySoften.apply(panelScenes.getOrElse(i) { "" })
+            val scene = SafetySoften.apply(stripDialogueFromDesc(panelScenes.getOrElse(i) { "" }))
             val costume = SafetySoften.apply(panelCostumeLine(page, pn, data, panelScenes.getOrElse(i) { "" }, carriedOutfit(data, page.id)))
             "第${i + 1}格（自上而下第${i + 1}格）｜画面：${scene.ifEmpty { "按本格剧情绘制" }}$costume｜格内文字：" +
                 (if (items.isEmpty()) "无，这一格不画任何文字框" else items.joinToString(" ＋ "))
         }.joinToString("\n")
         val totalText = page.panels.sumOf { pn -> pn.bubbles.count { it.text.isNotBlank() } }
-        val finalDesc = SafetySoften.apply(stripBannedMarks(desc)) +
+        // 画面段去掉台词/旁白子句：文字唯一来源是下面的【按格序排字】（改台词旁白后画面段不会再带旧文）
+        val finalDesc = SafetySoften.apply(stripDialogueFromDesc(stripBannedMarks(desc))) +
             "\n【按格序排字·每条文字只属于它那一格】\n" + perPanel +
             "\n【排字铁律】全页文字共 $totalText 条，只画上面逐格标出的这些字，一个不多一个不少：每条文字的座位在上一行已经钉死——禁止换格、禁止并格、禁止把两格文字塞进同一个气泡、禁止漏画，禁止把旁白当引子省略（旁白同样单独成框）。" +
             "文字框在该格内的位置由你按构图自行安排：选空白处安放，别压住脸、手与关键道具，也别越出该格边界；位置自由，但格属不能变。" +
