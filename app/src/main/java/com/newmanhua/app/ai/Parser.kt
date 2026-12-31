@@ -604,22 +604,21 @@ suspend fun generateAssetImage(
     //    否则模型直接照着样张人物画；切片只带线条/上色/质感，不可能被抄人物。
     // 场景、道具资产无人可抄，直接传整张样张。
     val styleUriNow = Store.styleRefUriOf(activeStyle)
+    // 角色资产且没有任何身份参考图：第一遍**先不传样张**（纯文生图，按画风文字立绘），
+    // 第二遍再以「第一版立绘本图」为身份锚 + 「整张画风样张」为画法样本重绘。
+    // 理由：只传样张＝样张成了唯一底图，人物会被整张照抄；只传画法切片＝拿不到头身比与五官/四肢画法，
+    // 立绘会被模板的写实成人默认值带跑（用户反馈：直传时资产图与样张完全不同、成写实厚涂）。
+    val needSecondPass = asset.type == "character" && refs.isEmpty() && styleUriNow != null
     val assetStyleRef: String? = when {
         styleUriNow == null -> null
-        asset.type != "character" -> styleUriNow
-        refs.isNotEmpty() -> styleUriNow
-        else -> Store.styleSwatchUriOf(activeStyle)
+        needSecondPass -> null
+        else -> styleUriNow
     }
-    // 传的是切片时，文字里要说明「这张不含人物」，避免模型自行补人
-    val styleRefIsSwatch = assetStyleRef != null && assetStyleRef != styleUriNow
     // 可选高还原模式：画风卡片开启「参考图直传」时，把画风样张（或无身份图时的画法切片）追加到 refs 末尾
     // 场景资产只取线条/上色/配色/光影/质感，剔除头身比、五官、四肢等人物专属规则，避免稀释纯空镜与画法提取
     assetStyleRef?.let { uri ->
         refs.add(uri)
         val refNo = refs.size
-        if (styleRefIsSwatch) {
-            prompt += "\n【附加画风参考图·画法切片·只取画法】最后一张（第 $refNo 张）是从画风样张上裁掉人物区后得到的画法条带，只含线条粗细、上色方式、阴影与材质质感，**其中没有任何人物**；严禁据它补画或还原任何人物、发型、服装、脸型，本图人物只按上面的角色设定文字绘制。"
-        }
         val ignoreMeta = "忽略参考图中的文字、水印、对话框、UI 边框与分格线，只取画法。"
         val priority = "画风文字为最高依据、画风参考图为画法样本，两者冲突时以画风文字为准，参考图仅补充文字未写明的线条、上色、配色、光影与质感细节。"
         prompt += when (asset.type) {
@@ -633,10 +632,14 @@ suspend fun generateAssetImage(
         }
     }
 
+    // 直传时头身/五官/四肢以上传样张的实测值为准：样张是 2.5~3 头身的火柴肢，资产图绝不能按「成人体型兜底 5 头身」画成写实
+    if (styleUriNow != null && asset.type == "character") {
+        prompt += "\n【头身与五官以上传样张实测为准·最高优先级】本角色的头身比、五官画法体系与四肢形态一律按画风样张实测复现：样张若是 2.5~3 头身的半 Q／Q 版，本图就按 2.5~3 头身画；样张若是火柴肢（黑细线手臂与腿、纯黑圆球手），本图就画火柴肢。**任何「成年角色按年龄或身高兜底到 5 头身以上」的默认值在此一律失效**，也不得把样张的 Q 版大眼换成写实小眼。"
+    }
     onProgress("生成资产图「${asset.name}」（参考图 ${refs.size} 张${if (assetStyleRef != null) "，含画风参考" else ""}）")
     // 安全改写：血腥/体液/尸检类词会被上游直接拦截（HTTP 400），先换成含蓄写法，第一张就能过
     val safePrompt = SafetySoften.apply(prompt)
-    val image = try {
+    var image = try {
         retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
             generateImage(
                 provider, imageModel, safePrompt, settings.imageSize, "3:2",
@@ -651,6 +654,23 @@ suspend fun generateAssetImage(
                 provider, imageModel, SafetySoften.apply(prompt, strong = true), settings.imageSize, "3:2",
                 refs, "assets", "${asset.type}_${asset.name}_${asset.id}",
             )
+        }
+    }
+    // 第二轮：第一版立绘当身份锚，整张样张当画法样本。身份看第 1 张，画法看第 2 张。
+    if (needSecondPass && image.isNotBlank()) {
+        val selfRef = runCatching { ImageRepo.dataUriForRef(image) }.getOrNull()
+        if (selfRef != null) {
+            onProgress("资产图「${asset.name}」第二轮：以第一版为身份参考、以画风样张为画法样本重绘")
+            val prompt2 = prompt + "\n【第二轮·样张只取画法·最高优先级】本图共 2 张参考图：第 1 张＝该角色的第一版立绘，**长相、发型长短、服装款式与配色一律以它为准，不许换人、不许改脸**；第 2 张＝画风样张，**只取头身比、五官画法体系、四肢火柴肢画法（黑细线手臂与腿、纯黑圆球手、简化鞋）、线条粗细、上色技法与质感**，严禁复刻它的发型、发色、服装、动作与场景。两者冲突时：身份以第 1 张为准，画法以第 2 张为准；画风文字仍未写明的画法细节补齐即按第 2 张。"
+            val second = runCatching {
+                retryRateLimit(4, onProgress, retryTransient = true, providerId = provider.id) {
+                    generateImage(
+                        provider, imageModel, SafetySoften.apply(prompt2), settings.imageSize, "3:2",
+                        listOf(selfRef, styleUriNow), "assets", "${asset.type}_${asset.name}_${asset.id}_p2",
+                    )
+                }
+            }.getOrNull()
+            if (!second.isNullOrBlank()) image = second
         }
     }
     Store.update { st ->
