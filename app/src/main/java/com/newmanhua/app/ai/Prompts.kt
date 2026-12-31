@@ -1748,8 +1748,9 @@ object Prompts {
         "【角色资产专用·禁场景·最高优先级】这是单人角色设定图，不是场景图：画面中只允许出现这一个角色，绝对禁止任何场景、环境、建筑、室内外陈设、家具、道具、植被、风景、地平线、窗景、地面透视线，也不得出现第二个人物、旁观者、人影或镜像分身；背景一律为纯色留白（浅灰或纯白），光线均匀，不画任何具体环境。"
 
     /** 资产图提示词：角色走完整「画风统一画法」，场景/道具走精简版避免人物论述稀释纯空镜与画法 */
-    /** 资产提示词总字数上限：上游通道（gpt-image 系列）对超长提示词直接 400「你提交的消息过长」 */
-    const val MAX_ASSET_PROMPT = 9000
+    /** 通道软上限仅用于日志提示，不截断、不压缩：用户明确要求不限制提示词长度，
+     *  规则宁可长也不许为凑字数丢条款（早前按字数压画风文字，直接把火柴肢与头身比压掉过） */
+    const val PROMPT_SOFT_WARN = 60000
 
     /** 画风文字压缩：按画法关键字段挑句子，不整段丢弃（保留头身/五官/线条/上色/光影/明度/火柴肢/衣褶/质感） */
     fun condenseStyle(style: String, budget: Int): String {
@@ -1770,19 +1771,9 @@ object Prompts {
         return if (sb.length * 3 < budget) style.take(budget) else sb.toString()
     }
 
-    fun buildAssetPrompt(asset: Asset, style: String, sheet: Boolean): String {
-        fun once(st: String) =
-            (if (asset.type == "character") CHARACTER_NO_SCENE_RULE + STYLE_SUPREMACY_RULE else SCENE_ASSET_SUPREMACY_RULE) +
-                buildAssetPromptBody(asset, st, sheet)
-        var out = once(style)
-        if (out.length <= MAX_ASSET_PROMPT) return out
-        // 超长就逐档压缩画风文字（画风在正文中被多处引用，一份长卡会被乘成几万字）
-        for (b in intArrayOf(3000, 2200, 1500, 1000, 700, 450)) {
-            out = once(condenseStyle(style, b))
-            if (out.length <= MAX_ASSET_PROMPT) return out
-        }
-        return out
-    }
+    fun buildAssetPrompt(asset: Asset, style: String, sheet: Boolean): String =
+        (if (asset.type == "character") CHARACTER_NO_SCENE_RULE + STYLE_SUPREMACY_RULE else SCENE_ASSET_SUPREMACY_RULE) +
+            buildAssetPromptBody(asset, style, sheet)
 
     private fun buildAssetPromptBody(asset: Asset, style: String, sheet: Boolean): String {
         val anchor = sanitizeForImage(stripBannedMarks(asset.anchor))

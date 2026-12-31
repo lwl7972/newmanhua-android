@@ -656,7 +656,7 @@ suspend fun generateAssetImage(
     // 尺寸完全按设置来，不替用户降档（4K 只是一次出图更久，用户可自行在设置里选 2K）
     val assetSize = settings.imageSize
     val styleLen = styleText.length
-    val reqLog = "资产图「${asset.name}」请求：尺寸=${assetSize}，参考图=${refs.size} 张，提示词 ${promptLen} 字（画风文字原 ${styleLen} 字，上限 ${Prompts.MAX_ASSET_PROMPT} 字），模型=$imageModel"
+    val reqLog = "资产图「${asset.name}」请求：尺寸=${assetSize}，参考图=${refs.size} 张，提示词 ${promptLen} 字（画风文字原 ${styleLen} 字，不截断不压缩${if (promptLen > Prompts.PROMPT_SOFT_WARN) "，已超通道约 2 万字安全线，可能被上游判消息过长" else ""}），模型=$imageModel"
     // 尺寸：4K 一档（3504x2336）实测出图要 7 分钟以上、返回体 8MB+，资产图在手机上看与 2K 无差别，
     // 这里对角色资产把 4K 自动降到 2K（2496x1664，实测 3~4 分钟），日志写明，想要 4K 可在设置里单独放开
     onProgress(reqLog)
