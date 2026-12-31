@@ -2709,7 +2709,7 @@ private fun PageDetailDialog(
                     if (bindIds.isNotEmpty()) {
                         TextButton(contentPadding = PaddingValues(horizontal = 4.dp), onClick = {
                             bindIds = emptyList(); replaceSlot = -1
-                        }) { Text("恢复自动", fontSize: 11.sp) }
+                        }) { Text("恢复自动", fontSize = 11.sp) }
                     }
                 }
                 drafts.forEachIndexed { i, draft ->
