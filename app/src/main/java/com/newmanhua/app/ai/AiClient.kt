@@ -11,12 +11,14 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.InetAddress
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 
@@ -30,6 +32,60 @@ private val client = OkHttpClient.Builder()
     .readTimeout(600, TimeUnit.SECONDS)
     .writeTimeout(600, TimeUnit.SECONDS)
     .build()
+
+/** 生图服务商常把成图放在独立 CDN（如 r2.fycsai.com）。手机上这条域名常被运营商 DNS 污染/解析失败，
+ *  报错就是「无法连接 https://r2.xxx/images/...」——生图本身已成功，只是下不回来。
+ *  这里给图片下载单独准备一条 DoH 兜底解析：直连失败时用 DNS over HTTPS 拿到真实 IP 再连。 */
+private val dohDns = object : Dns {
+    override fun lookup(hostname: String): List<InetAddress> {
+        val addrs = mutableListOf<InetAddress>()
+        val endpoints = listOf(
+            "https://doh.pub/dns-query?name=$hostname&type=A",
+            "https://1.1.1.1/dns-query?name=$hostname&type=A",
+        )
+        for (ep in endpoints) {
+            try {
+                client.newCall(
+                    Request.Builder().url(ep).header("Accept", "application/dns-json").build()
+                ).execute().use { r ->
+                    if (!r.isSuccessful) return@use
+                    val text = r.body?.string().orEmpty()
+                    Regex("\"data\"\\s*:\\s*\"([0-9.]+)\"")
+                        .findAll(text).forEach { m -> runCatching { addrs.add(InetAddress.getByName(m.groupValues[1])) } }
+                }
+            } catch (_: Exception) {
+            }
+            if (addrs.isNotEmpty()) break
+        }
+        if (addrs.isEmpty()) throw java.net.UnknownHostException(hostname)
+        return addrs
+    }
+}
+
+private val clientDoh = client.newBuilder().dns(dohDns).build()
+
+/** 下载生成图片：先常规连接，DNS 失败再走 DoH 兜底；仍失败给出可操作诊断 */
+private suspend fun downloadImage(url: String): ByteArray = withContext(Dispatchers.IO) {
+    val chain = listOf(client, clientDoh)
+    var last: Exception? = null
+    for (c in chain) {
+        try {
+            c.newCall(Request.Builder().url(url).build()).execute().use { r ->
+                if (!r.isSuccessful) throw IllegalStateException("下载生成图片失败 HTTP ${r.code}")
+                return@withContext r.body?.bytes() ?: throw IllegalStateException("下载图片为空")
+            }
+        } catch (e: Exception) {
+            last = e
+            if (e !is java.net.UnknownHostException && e !is java.net.ConnectException) break
+        }
+    }
+    throw IllegalStateException(
+        "生成已成功但图片下载不回来（$url，已尝试${
+            if (last is java.net.UnknownHostException) "DoH 兜底解析" else "常规与 DoH 两种解析"
+        }）：多为该图片 CDN 域名在当前网络不可达，可切换网络/代理后点「重提取」，或让服务商直接返回 base64",
+        last,
+    )
+}
 
 private fun base(url: String) = url.trimEnd('/')
 
@@ -368,13 +424,7 @@ private suspend fun extractImage(data: JsonObject): ByteArray {
     val url = str(obj?.get("url")) ?: str(obj?.get("image_url"))
         ?: str((obj?.get("image_url") as? JsonObject)?.get("url"))
     if (!url.isNullOrBlank() && url.startsWith("http")) {
-        val bytes = doFetch(url) {
-            client.newCall(Request.Builder().url(url).build()).execute().use { r ->
-                if (!r.isSuccessful) throw IllegalStateException("下载生成图片失败 HTTP ${r.code}")
-                r.body?.bytes() ?: throw IllegalStateException("下载图片为空")
-            }
-        }
-        return bytes
+        return downloadImage(url)
     }
     throw IllegalStateException("图像模型未返回图片: ${data.toString().take(300)}")
 }
