@@ -817,7 +817,7 @@ suspend fun generatePageImage(
         val pg = st.project(projectId)?.data?.pages?.find { it.id == pageId }
         if (pg != null) {
             pg.image?.let { ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(it))) }
-            pg.image = null; pg.status = "generating"; pg.error = null
+            pg.image = null; pg.status = "generating"; pg.error = null; pg.pendingUrl = null
         }
     }
     onProgress("生成第 ${pageIdx + 1} 页（参考图 ${refs.size} 张${if (styleUri != null) "，含画风参考" else ""}）")
@@ -846,6 +846,16 @@ suspend fun generatePageImage(
         }
     }
     image
+    } catch (e: DownloadFailedException) {
+        // 分镜图已经画出来了，只是 CDN 链接当下取不到：存链接，之后点「下载」重取，不重画
+        onProgress("第 ${pageIdx + 1} 页已生成，但图片链接当前取不到：${e.url}")
+        onProgress("已保存该链接：网络恢复后在页面点「下载」重取（不重新出图、不再扣额度），也可点「批量下载链接」一次取回")
+        Store.update { st ->
+            st.project(projectId)?.data?.pages?.find { it.id == pageId }?.let {
+                it.pendingUrl = e.url; it.status = "pending"; it.error = "已生成，链接待下载"
+            }
+        }
+        return@withContext ""
     } catch (e: Exception) {
         Store.update { st ->
             st.project(projectId)?.data?.pages?.find { it.id == pageId }?.let {
@@ -931,6 +941,45 @@ suspend fun downloadAllPendingAssets(projectId: String?, onProgress: (String) ->
     pending.forEachIndexed { i, a ->
         onProgress("批量下载 ${i + 1}/${pending.size}：「${a.name}」")
         if (downloadPendingAsset(projectId, a.id, onProgress)) ok++
+    }
+    onProgress("批量下载结束：成功 $ok / ${pending.size}")
+    return ok to pending.size
+}
+
+
+/** 用暂存链接重新取分镜图（不重新生成）。成功返回 true */
+suspend fun downloadPendingPage(projectId: String?, pageId: String, onProgress: (String) -> Unit): Boolean {
+    val pg = Store.data.project(projectId)?.data?.pages?.find { it.id == pageId }
+        ?: run { onProgress("页面不存在"); return false }
+    val url = pg.pendingUrl?.takeIf { it.isNotBlank() }
+        ?: run { onProgress("该页没有待下载链接"); return false }
+    val no = (Store.data.project(projectId)?.data?.pages?.indexOfFirst { it.id == pageId } ?: 0) + 1
+    onProgress("正在按链接取第 $no 页…")
+    return try {
+        val bytes = fetchUrlBytes(url)
+        val path = ImageRepo.save(bytes, "pages", "url_page_${String.format("%02d", no)}_$pageId")
+        Store.update { st ->
+            st.project(projectId)?.data?.pages?.find { it.id == pageId }?.let {
+                it.image = path; it.pendingUrl = null; it.status = "done"; it.error = null
+            }
+        }
+        onProgress("第 $no 页下载完成")
+        true
+    } catch (e: Exception) {
+        onProgress("第 $no 页仍然取不到：${e.message?.take(200) ?: "网络不可达"}")
+        false
+    }
+}
+
+/** 批量把项目里所有「链接待下载」分镜取回来，返回 成功数 to 总数 */
+suspend fun downloadAllPendingPages(projectId: String?, onProgress: (String) -> Unit): Pair<Int, Int> {
+    val pages = Store.data.project(projectId)?.data?.pages.orEmpty()
+    val pending = pages.filter { !it.pendingUrl.isNullOrBlank() }
+    if (pending.isEmpty()) return 0 to 0
+    var ok = 0
+    pending.forEachIndexed { i, pg ->
+        onProgress("批量下载 ${i + 1}/${pending.size}")
+        if (downloadPendingPage(projectId, pg.id, onProgress)) ok++
     }
     onProgress("批量下载结束：成功 $ok / ${pending.size}")
     return ok to pending.size

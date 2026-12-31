@@ -35,8 +35,10 @@ data class Page(
     var image: String? = null,
     var refIds: MutableList<String> = mutableListOf(),
     var promptOverride: String? = null,
-    var status: String = "idle", // idle | generating | done | error
+    var status: String = "idle", // idle | generating | done | error | pending
     var error: String? = null,
+    /** 分镜图生成成功但 CDN 链接当下取不到时的暂存链接：之后点「下载」重取，不重新出图 */
+    var pendingUrl: String? = null,
 )
 
 @Serializable

@@ -50,6 +50,8 @@ import com.newmanhua.app.BuildConfig
 import com.newmanhua.app.ai.analyzeNovel
 import com.newmanhua.app.ai.Enhancer
 import com.newmanhua.app.ai.downloadAllPendingAssets
+import com.newmanhua.app.ai.downloadAllPendingPages
+import com.newmanhua.app.ai.downloadPendingPage
 import com.newmanhua.app.ai.downloadPendingAsset
 import com.newmanhua.app.ai.generateAssetImage
 import com.newmanhua.app.ai.generatePagesBatch
@@ -1974,6 +1976,20 @@ private fun StoryboardTab(
                     enabled = pages.isNotEmpty(),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 ) { Text("批量生图${if (selectedPages.isNotEmpty()) "（已选 ${selectedPages.size} 行）" else "（全部未完成）"}", fontSize = 13.sp) }
+                val pendingPages = pages.count { !it.pendingUrl.isNullOrBlank() }
+                if (pendingPages > 0) {
+                    OutlinedButton(
+                        onClick = {
+                            runTask("批量下载分镜链接") { p ->
+                                val r = downloadAllPendingPages(tabProjectId) { onProgress(it) }
+                                onRefresh()
+                                onNotify(if (r.second == 0) "没有待下载链接" else "分镜下载完成 ${r.first}/${r.second}")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) { Text("批量下载分镜链接（$pendingPages）", fontSize = 13.sp) }
+                }
                 if (mismatchPages.isNotEmpty()) {
                     Column(Modifier.fillMaxWidth()) {
                         Text(
@@ -2131,6 +2147,11 @@ private fun StoryboardTab(
                                     page.error.orEmpty(), fontSize = 10.sp, color = MaterialTheme.colorScheme.error,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
+                                if (!page.pendingUrl.isNullOrBlank()) Text(
+                                    "已生成，链接待下载（点「下载」重取，不重新出图）",
+                                    fontSize = 10.sp, color = MaterialTheme.colorScheme.tertiary,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
                             }
                             Column(horizontalAlignment = Alignment.End) {
                                 val btnPad = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
@@ -2149,6 +2170,16 @@ private fun StoryboardTab(
                                         }
                                     },
                                 ) { Text(if (isGenerating) "生成中…" else if (page.image.isNullOrBlank()) "智能生图" else "重新生图", fontSize = 11.sp) }
+                                if (!page.pendingUrl.isNullOrBlank()) TextButton(
+                                    contentPadding = btnPad,
+                                    onClick = {
+                                        runTask("下载第 $no 页") { p ->
+                                            val ok = downloadPendingPage(tabProjectId, page.id) { onProgress(it) }
+                                            onRefresh()
+                                            onNotify(if (ok) "第 $no 页下载完成" else "仍然取不到，链接已保留")
+                                        }
+                                    },
+                                ) { Text("下载", fontSize = 11.sp) }
                                 TextButton(
                                     enabled = !isGenerating,
                                     contentPadding = btnPad,
