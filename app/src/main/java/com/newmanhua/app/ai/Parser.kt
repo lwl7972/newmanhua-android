@@ -697,17 +697,29 @@ suspend fun generateAssetImage(
                 "\n\n【本轮覆盖·画法以样张实测为准·最高优先级】前面「画风文字为最高依据、参考图只补充文字未写明的部分」这一条，在本轮**不适用**：画法一律以画风样张的实测为准，画风文字降为补充说明，凡文字与样张不一致处按样张执行。必须逐项对齐样张：①线条粗细与颜色（细且均匀的深色线稿，不是纯黑粗线）；②眼睛形状、大小、眼睑开合与瞳孔高光画法；③发丝分层数量、走向与细条状高光（要能数出数十缕，不是整块平涂黑发）；④上色方式与阴影边界（赛璐璐平涂＋局部柔和渐变）；⑤整体明度与饱和度区间、白色是否为暖米白、黑色是否纯黑；⑥背景色取样张的背景色（不是自选纯白/浅灰）；⑦手脚黑圆球直径与腿线粗细比例。**发色与瞳色必须保持本角色设定（黑发就画纯黑，不得因为样张人物是灰紫/棕发就改掉发色，只取它的发丝分层与条状高光画法）**；发型、服装与动作一律按第 1 张与本角色设定，严禁照抄样张人物。"
             else ""
             val prompt2Final = base2 + identityNote + deliveryNote + ratioNote + styleWinsNote
-            val second = runCatching {
-                retryRateLimit(4, onProgress, retryTransient = true, providerId = provider.id) {
-                    generateImage(
-                        provider, imageModel, SafetySoften.apply(prompt2Final), settings.imageSize, "3:2",
-                        listOfNotNull(selfRef, styleUriNow), "assets", "${asset.type}_${asset.name}_${asset.id}_p2",
-                    )
+            val pass2Refs = listOfNotNull(selfRef, styleUriNow)
+            // 上游对 edits 的分辨率/参数比 generations 严格：同一张 2K 图在首轮能过、第二轮常被 400 拒（实测「你提交…」类报错）。
+            // 这里按尺寸逐级降档重试，并把完整报错写进进度，避免只看到被截断的「你提交…」。
+            val sizeSeq = listOf(settings.imageSize, "1K", "1536x1024").distinct()
+            var second: Result<String>? = null
+            for ((i, sz) in sizeSeq.withIndex()) {
+                val r = runCatching {
+                    retryRateLimit(3, onProgress, retryTransient = true, providerId = provider.id) {
+                        generateImage(
+                            provider, imageModel, SafetySoften.apply(prompt2Final), sz, "3:2",
+                            pass2Refs, "assets", "${asset.type}_${asset.name}_${asset.id}_p2",
+                        )
+                    }
                 }
+                if (r.isSuccess && !r.getOrNull().isNullOrBlank()) { second = r; break }
+                val msg = r.exceptionOrNull()?.message.orEmpty()
+                onProgress("资产图「${asset.name}」第二轮（尺寸 $sz）失败：${msg.take(400)}")
+                // 只有「参数/尺寸/图片」类 400 才值得换尺寸再来一次；内容拦截等其它错误直接停
+                if (!Regex("HTTP 400|尺寸|分辨率|size|参数|图片|image", RegexOption.IGNORE_CASE).containsMatchIn(msg)) break
             }
-            second.onSuccess { onProgress("资产图「${asset.name}」第二轮完成" + if (sheetPass2) "（设定板）" else "") }
-                .onFailure { onProgress("资产图「${asset.name}」第二轮失败，已保留第一版立绘：${it.message?.take(120)}") }
-            second.getOrNull()?.takeIf { it.isNotBlank() }?.let { image = it }
+            second?.onSuccess { onProgress("资产图「${asset.name}」第二轮完成" + if (sheetPass2) "（设定板）" else "") }
+                ?.onFailure { onProgress("资产图「${asset.name}」第二轮失败，已保留第一版立绘：${it.message?.take(400)}") }
+            second?.getOrNull()?.takeIf { it.isNotBlank() }?.let { image = it }
         }
     }
     Store.update { st ->
