@@ -670,9 +670,10 @@ suspend fun generateAssetImage(
             onProgress("资产图「${asset.name}」第二轮：以第一版为身份参考、以画风样张为画法样本重绘")
             // Q 版画风：第一遍是单张立绘，第二遍换回「设定板」版式，但比例/五官/四肢一律锁在第一遍那张
             val sheetPass2 = qStyle && sheetCaps
-            val base2 = if (sheetPass2) Prompts.buildAssetPrompt(asset, styleText, true)
-                + "\n（附参考图：第 1 张为本角色的第一版立绘，只提供长相、发型、服装款式与全部分区的比例基准；第 2 张为画风样张，只提供画法）"
-            else prompt
+            val base2 = if (sheetPass2) {
+                Prompts.buildAssetPrompt(asset, styleText, true) +
+                    "\n（附参考图：第 1 张为本角色的第一版立绘，只提供长相、发型、服装款式与全部分区的比例基准；第 2 张为画风样张，只提供画法）"
+            } else prompt
             val noStyleNote = styleUriNow == null
             val prompt2 = base2 + (if (noStyleNote)
                 "\n【第二轮·第一版立绘定比例·最高优先级】本图参考图第 1 张＝该角色的第一版立绘，**长相、发型长短、服装款式、配色、头身比与四肢画法一律以它为准**，不许换人、不许改脸、不许把比例改成写实成人。" +
