@@ -1562,7 +1562,7 @@ private fun AssetsTab(
                                         onRefresh()
                                         // 参考图换了，绑过它的分镜页自动跟着重画（用户口径：分镜图要自动变化）
                                         val autoN = if (Store.data.settings.autoRedrawPages)
-                                            autoRedrawStalePages(tabProjectId) { msg -> p(msg) } else 0
+                                            autoRedrawStalePages(tabProjectId) { msg -> onProgress(msg) } else 0
                                         onRefresh()
                                         onNotify(if (autoN > 0) "资产「${a.name}」完成，已自动重画 $autoN 页分镜" else "资产「${a.name}」完成")
                                     }
@@ -1706,7 +1706,7 @@ private fun AssetsTab(
                             onNotify("已提交 ${list.size} 个资产图生成任务$skip。成功/失败结果可在工具栏「执行日志」查看")
                             } finally { GenQueue.endBatch() }
                             if (Store.data.settings.autoRedrawPages) {
-                                val autoN = autoRedrawStalePages(tabProjectId) { msg -> p(msg) }
+                                val autoN = autoRedrawStalePages(tabProjectId) { msg -> onProgress(msg) }
                                 onRefresh()
                                 if (autoN > 0) onNotify("资产图已更新，已自动重画 $autoN 页分镜")
                             }
