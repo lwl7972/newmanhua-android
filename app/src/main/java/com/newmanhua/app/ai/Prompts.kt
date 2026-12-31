@@ -988,6 +988,7 @@ object Prompts {
             "\n【排字铁律】全页文字共 $totalText 条，只画上面逐格标出的这些字，一个不多一个不少：每条文字的座位在上一行已经钉死——禁止换格、禁止并格、禁止把两格文字塞进同一个气泡、禁止漏画，禁止把旁白当引子省略（旁白同样单独成框）。" +
             "文字框在该格内的位置由你按构图自行安排：选空白处安放，别压住脸、手与关键道具，也别越出该格边界；位置自由，但格属不能变。" +
             "\n【人物在格内的尺寸·不许画小】中景/全景/全身格：人物（含头发）高度占该格画面高度的 55%~85%，同一格的次要角色按透视略小但不得低于格高 45%；严禁把人物画成缩在画面一角的小人、也不得把人物画到越出格线；近景与特写按景别正常取景，头肩占满宽度。人物体型用画风写明的头身比，与角色资产图同一套比例，不得因为格子小而把角色画成幼童。" +
+            "\n$QUALITY_SHARP_RULE" +
             "\n【出图前自检·排字顺序·最后执行】从上到下把每格的文字念一遍，核对它与上面【按格序排字】里同一格号那一条是否逐字相同；哪一格的字不在自己格子里，就把气泡整体挪回该格再交图；页面里不允许出现第二条相同文字，也不允许空着标了字的格子。" +
             (if (markedWords.isNotEmpty()) "\n【本页需画删除线的词】${markedWords.joinToString("、")}" else "")
         return buildDesktopShotImagePrompt(
@@ -1825,6 +1826,11 @@ object Prompts {
         return if (sb.length * 3 < budget) style.take(budget) else sb.toString()
     }
 
+    /** 清晰度优先：画风卡常写「柔焦质感 / 柔和过渡」，模型据此把整张糊成雾面；
+     *  用户要求 2K 也必须锐利精致，这里用一条覆盖式规则只保留光影柔和、不允许糊边 */
+    const val QUALITY_SHARP_RULE =
+        "【清晰度与精致度·最高优先级·覆盖画风里的柔焦描述】成图必须是锐利、精致、可数的细节，不允许糊、雾、脏、噪、脏边：① 线稿极细但边缘干净锐利，衣褶与发丝一条一条分得开，不发虚、不糊成色块；② 发丝根根分明，发梢细尖可数，高光为清晰的细条高光而不是一片模糊亮斑；③ 五官边缘干净：虹膜与瞳孔边界清晰、睫毛是一根根极细的锐线；④ 材质分得开——针织有罗纹、皮革有细腻反光、布料有清楚褶皱走向；⑤ 画风里写的「柔焦/柔光/柔和过渡」只作用于光影与背景景深，绝不允许落在人物轮廓、五官与线条上；⑥ 严禁整体雾面滤镜、暗部糊成一团、边缘溢色、放大后一片糊。判定：把成图放大到 100% 看，发丝、睫毛、衣褶、纽扣与缝线必须仍是清楚的一条线，糊了即不合格。\n"
+
     fun buildAssetPrompt(asset: Asset, style: String, sheet: Boolean): String =
         (if (asset.type == "character") CHARACTER_NO_SCENE_RULE + STYLE_SUPREMACY_RULE else SCENE_ASSET_SUPREMACY_RULE) +
             buildAssetPromptBody(asset, style, sheet)
@@ -1838,7 +1844,8 @@ object Prompts {
         val fmt = fmtNum(n)
         val head = Math.round(100f / n)
         val waist = Math.round(100f - 2 * (100f / n) + 3f).coerceIn(40, 52)
-        return "【比例与五官·最高优先级·画完用尺量】①头高必须等于人物全身高度的 1/$fmt（$fmt 个头叠起来正好等于身高，头高约占全身 $head%），头宽≈肩宽；②半 Q 体型：腿短，膝在全身约 ${waist - 17}% 处，腰线约在全身 $waist%，躯干纤细、颈细长、肩窄；③脸：鹅蛋脸偏短，下颌圆钝，眼位偏低，眼睛大而简化——单色半透明大块虹膜＋极小瞳孔，眼宽约占脸宽三分之一，睫毛为细弧线；④鼻子省略或只有极淡一小点；嘴为一条短弧线或小圆点，不画牙齿、不画唇线与唇色；⑤严禁 5~6 头身写实成人比例、长腿超模身材与写实小眼。\n"
+        val knee = Math.max(20, waist - 17)
+        return "【比例与五官·最高优先级·画完用尺量】①头高必须等于人物全身高度的 1/$fmt（$fmt 个头叠起来正好等于身高，头高约占全身 $head%），头宽≈肩宽；②半 Q 体型：腿短，膝在全身约 $knee% 处，腰线约在全身 $waist%，躯干纤细、颈细长、肩窄；③脸：圆润偏短的鹅蛋脸，下巴极短、下颌圆钝，眼位偏低；眼睛大而简化——暗灰褐/深灰单色半透明大块虹膜、几乎无高光、极小瞳孔，眼宽约占脸宽 40%，睫毛是极细锐线而不是加粗黑边；④鼻子省略不画；嘴极小，只有一条 1~2 毫米的短弧线、闭合微笑，不张嘴、不画牙齿、不画唇线与唇色；⑤严禁 5~6 头身写实成人比例、长腿超模身材、写实小眼与浓妆。\n"
     }
 
     private fun buildAssetPromptBody(asset: Asset, style: String, sheet: Boolean): String {
@@ -1855,7 +1862,7 @@ object Prompts {
             else bodyProportionRule(style, costume = "", minHeads = characterMinHeads("$anchor $desc ${asset.brief.orEmpty()}"))
             val decorTail = "\n\n【成图自检·服装款式·最后执行】核对剪裁轮廓：领型、袖型、衣长、下装类型、腰线位置是否与角色设定的款式一致；画风的装饰密度只允许把材质画细（织纹、缝线、刺绣针脚、纽扣、蕾丝与缎带层数），不得据此加蕾丝大领、裙撑、束腰、披帛、肩章、长手套或把长裤改成裙。轮廓与设定不一致就重画。"
             if (!sheet) {
-                return "${stick}${proportionRule}${DEFAULT_DRESS_RULE}\n${mixedStyleRule(style, "全身")}${portraitPropLine(style)}【单人白底立绘·版式·最高优先级】整张图只画这一个角色的一张全身正面立绘，居中竖构图，头顶留白约 8%、脚底到画布底部留白，人物完整入画不裁切；背景必须是纯白（#FFFFFF）纯色，没有任何渐变、色罩、纹理、投影、地面线、光圈或场景元素，最多允许脚下一小片极淡的接触阴影。严禁出现第二个人物、镜像分身、多视图（正面/侧面/背面并列）、分区框、色卡、文字标注、气泡或任何说明文字。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}高清细节。$NO_TEXT$decorTail"
+                return "${stick}${proportionRule}${DEFAULT_DRESS_RULE}\n${mixedStyleRule(style, "全身")}${portraitPropLine(style)}【单人白底立绘·版式·最高优先级】整张图只画这一个角色的一张全身正面立绘，居中竖构图，头顶留白约 8%、脚底到画布底部留白，人物完整入画不裁切；背景必须是纯白（#FFFFFF）纯色，至多带极淡米白倾向（不深于 #FAF7F2），没有任何渐变、色罩、纹理、投影、地面线、光圈或场景元素，最多允许脚下一小片极淡的接触阴影；背景严禁发灰、发黄成米黄纸色。严禁出现第二个人物、镜像分身、多视图（正面/侧面/背面并列）、分区框、色卡、文字标注、气泡或任何说明文字。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}高清细节。$NO_TEXT$decorTail$QUALITY_SHARP_RULE"
             }
             val extraRules = listOf(mixedSheetRule(style), faceConsistencyRule(style)).filter { it.isNotBlank() }.joinToString("\n")
             val head = if (stick.isNotBlank() || extraRules.isNotBlank() || proportionRule.isNotBlank())

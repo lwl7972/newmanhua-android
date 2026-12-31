@@ -49,8 +49,10 @@ object ImageRepo {
         val w = bounds.outWidth
         val h = bounds.outHeight
         if (w <= 0 || h <= 0) throw IllegalArgumentException("无法解析图片尺寸")
-        val cap = 3072
-        val maxPixels = 12_000_000L
+        // 长边上限提到 3840：2K 3:4（2048×2730）与 4K 3:2（3504×2336）都能原样保留，
+        // 不再被压到 3072 再交出去（用户反馈 2K 也不够清晰）
+        val cap = 3840
+        val maxPixels = 16_000_000L
         var sample = 1
         while ((w / (sample * 2)).toLong() * (h / (sample * 2)) > maxPixels) sample *= 2
         val bmp = BitmapFactory.decodeByteArray(
@@ -71,11 +73,16 @@ object ImageRepo {
                     true,
                 )
             } else bmp
+            // 落盘前 Mild Unsharp：模型出图（尤其 2K/4K）边缘偏软，一次轻度锐化能明显拉回线条与发丝清晰度；
+            // 只在长边 ≥1600 的成图上做，避免小图锐化出噪点
+            val sharp = runCatching { if (max(scaled.width, scaled.height) >= 1600) unsharp(scaled) else scaled }
+                .getOrDefault(scaled)
             val out = ByteArrayOutputStream()
-            val keepPng = isPng(bytes) && hasTransparentPixels(scaled)
-            val ok = if (keepPng) scaled.compress(Bitmap.CompressFormat.PNG, 100, out)
-            else scaled.compress(Bitmap.CompressFormat.JPEG, 95, out)
+            val keepPng = isPng(bytes) && hasTransparentPixels(sharp)
+            val ok = if (keepPng) sharp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            else sharp.compress(Bitmap.CompressFormat.JPEG, 98, out)
             if (!ok) throw IllegalStateException("图片编码失败")
+            if (sharp !== scaled) sharp.recycle()
             if (scaled !== bmp) scaled.recycle()
             out.toByteArray()
         } finally {
@@ -97,6 +104,35 @@ object ImageRepo {
             for (px in row) if ((px ushr 24) != 0xFF) return true
         }
         return false
+    }
+
+    /** 轻度 Unsharp Mask：out = px*(1+4a) - a*(上下左右)，a=0.22，逐像素处理，8M 像素约数百毫秒 */
+    private fun unsharp(src: android.graphics.Bitmap): android.graphics.Bitmap {
+        val w = src.width
+        val h = src.height
+        if (w < 3 || h < 3) return src
+        val px = IntArray(w * h)
+        src.getPixels(px, 0, w, 0, 0, w, h)
+        val outPx = IntArray(w * h)
+        val a = 0.22f
+        val c = 1f + 4f * a
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                val i = row + x
+                if (x == 0 || y == 0 || x == w - 1 || y == h - 1) { outPx[i] = px[i]; continue }
+                val p = px[i]
+                val l = px[i - 1]; val r = px[i + 1]; val u = px[i - w]; val d = px[i + w]
+                var rr = (c * ((p shr 16) and 0xFF) - a * (((l shr 16) and 0xFF) + ((r shr 16) and 0xFF) + ((u shr 16) and 0xFF) + ((d shr 16) and 0xFF))).toInt()
+                var gg = (c * ((p shr 8) and 0xFF) - a * (((l shr 8) and 0xFF) + ((r shr 8) and 0xFF) + ((u shr 8) and 0xFF) + ((d shr 8) and 0xFF))).toInt()
+                var bb = (c * (p and 0xFF) - a * ((l and 0xFF) + (r and 0xFF) + (u and 0xFF) + (d and 0xFF))).toInt()
+                if (rr < 0) rr = 0 else if (rr > 255) rr = 255
+                if (gg < 0) gg = 0 else if (gg > 255) gg = 255
+                if (bb < 0) bb = 0 else if (bb > 255) bb = 255
+                outPx[i] = (p and 0xFF000000.toInt()) or (rr shl 16) or (gg shl 8) or bb
+            }
+        }
+        return android.graphics.Bitmap.createBitmap(outPx, w, h, android.graphics.Bitmap.Config.ARGB_8888)
     }
 
     fun save(raw: ByteArray, category: String, prefix: String): String {
