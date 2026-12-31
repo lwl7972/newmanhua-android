@@ -892,7 +892,10 @@ suspend fun generatePagesBatch(
                         return@async
                     }
                     generatePageImage(id, onProgress, projectId)
-                    onResult(id, true, "成功")
+                    // 生成成功但链接没取回图：批量结果里标成「待下载」，不冒充成功
+                    val nowPg = Store.data.project(projectId)?.data?.pages?.find { it.id == id }
+                    if (!nowPg?.pendingUrl.isNullOrBlank()) onResult(id, true, "已生成·链接待下载")
+                    else onResult(id, true, "成功")
                 } catch (e: Exception) {
                     val msg = e.message ?: "未知错误"
                     onResult(id, false, if (msg == "已取消排队") "已取消排队（未开始即跳过）" else msg.take(160))

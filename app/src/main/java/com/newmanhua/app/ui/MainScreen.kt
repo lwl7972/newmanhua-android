@@ -1665,10 +1665,14 @@ private fun AssetsTab(
                                             return@async
                                         }
                                         generateAssetImage(a.id, { msg -> onProgress(msg) }, tabProjectId)
+                                        val pendingNow = Store.data.project(tabProjectId)?.data?.let { dd ->
+                                            (dd.characters + dd.scenes + dd.props).find { it.id == a.id }
+                                        }?.pendingUrl.isNullOrBlank() == false
                                         synchronized(lock) {
                                             ok++
-                                            batchLog.add(0, "资产「${a.name}」${idx + 1}/${list.size} 成功")
-                                            batchTracker.mark("gen", idx, true, "完成")
+                                            val tip = if (pendingNow) "已生成·链接待下载" else "成功"
+                                            batchLog.add(0, "资产「${a.name}」${idx + 1}/${list.size} $tip")
+                                            batchTracker.mark("gen", idx, true, tip)
                                         }
                                     } catch (e: Exception) {
                                         synchronized(lock) {
