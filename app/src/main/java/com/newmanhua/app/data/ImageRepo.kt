@@ -135,6 +135,50 @@ object ImageRepo {
         return android.graphics.Bitmap.createBitmap(outPx, w, h, android.graphics.Bitmap.Config.ARGB_8888)
     }
 
+    /** 回图宽高比与设置不一致时的归一：居中裁切到目标比例（不重画、不重试）。
+     *  起因：gpt-image-2.5-flare-accelerated 对 size 不敏感，实测会回 1.250 / 0.932 这类比例；
+     *  旧逻辑直接判失败并重试 4 次，等于白花 4 次额度还出一页空白。
+     *  现在：漂移在 35% 以内就裁切归一（相册画幅一致），超过 35% 才认为服务端没按尺寸出图。 */
+    fun fitRatio(bytes: ByteArray, target: Float): ByteArray {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) throw IllegalArgumentException("无法解析图片尺寸")
+        val cur = w.toFloat() / h.toFloat()
+        val drift = kotlin.math.abs(cur - target) / target
+        if (drift <= 0.015f) return bytes
+        if (drift > 0.35f) throw IllegalStateException("回图宽高比 ${"%.3f".format(cur)} 与 ${"%.3f".format(target)} 相差 ${(drift * 100).toInt()}%，未按尺寸出图")
+        val maxPixels = 16_000_000L
+        var sample = 1
+        while ((w / (sample * 2)).toLong() * (h / (sample * 2)) > maxPixels) sample *= 2
+        val bmp = BitmapFactory.decodeByteArray(
+            bytes, 0, bytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sample },
+        ) ?: throw IllegalArgumentException("图片解码失败")
+        return try {
+            val nw: Int
+            val nh: Int
+            if (cur > target) {
+                nh = bmp.height
+                nw = max(1, (nh * target).toInt())
+            } else {
+                nw = bmp.width
+                nh = max(1, (nw / target).toInt())
+            }
+            if (nw >= bmp.width && nh >= bmp.height) return bytes
+            val x = max(0, (bmp.width - nw) / 2)
+            val y = max(0, (bmp.height - nh) / 2)
+            val cropped = android.graphics.Bitmap.createBitmap(bmp, x, y, minOf(nw, bmp.width), minOf(nh, bmp.height))
+            val out = ByteArrayOutputStream()
+            if (!cropped.compress(Bitmap.CompressFormat.JPEG, 98, out)) throw IllegalStateException("图片编码失败")
+            if (cropped !== bmp) cropped.recycle()
+            out.toByteArray()
+        } finally {
+            bmp.recycle()
+        }
+    }
+
     fun save(raw: ByteArray, category: String, prefix: String): String {
         val bytes = normalize(raw)
         val ext = if (isPng(bytes)) "png" else "jpg"

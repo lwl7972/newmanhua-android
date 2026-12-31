@@ -560,20 +560,21 @@ suspend fun generateImage(
     }
 
     val target = ImageRepo.ratioOf(expectedRatio)
-    var lastDrift = ""
-    val attempts = if (target != null) 4 else 1
-    for (attempt in 1..attempts) {
-        val bytes = generateOnce()
-        val actual = ImageRepo.ratioOf(bytes)
-        if (target == null || actual == null || kotlin.math.abs(actual - target) / target <= 0.015f) {
-            return ImageRepo.save(bytes, category, prefix)
-        }
-        lastDrift = "${bytes.size} 字节、实际宽高比 ${"%.3f".format(actual)}"
+    // 只调一次：比例不合时优先「裁切归一」而不是重画重试（重试 4 次等于白花 4 次额度，还让用户等更久）
+    val bytes = generateOnce()
+    val actual = ImageRepo.ratioOf(bytes)
+    if (target == null || actual == null || kotlin.math.abs(actual - target) / target <= 0.015f) {
+        return ImageRepo.save(bytes, category, prefix)
     }
-    throw IllegalStateException(
-        "[$model] 服务端连续 $attempts 次返回画幅与设置 $expectedRatio 不一致（最近一次 $lastDrift）。" +
-            "为避免相册画幅漂移，本次未裁切也未保存错误比例图片，请重试或切换页模型。",
-    )
+    val fitted = try {
+        ImageRepo.fitRatio(bytes, target)
+    } catch (e: Exception) {
+        throw IllegalStateException(
+            "[$model] 服务端返回画幅与设置 $expectedRatio 不一致（${bytes.size} 字节、实际宽高比 ${"%.3f".format(actual)}）。" +
+                "偏差过大无法自动裁切归一，已丢弃这张图（未保存），请重试或换页模型。原因：${e.message}",
+        )
+    }
+    return ImageRepo.save(fitted, category, prefix)
 }
 
 private fun buildJsonObject(vararg pairs: Pair<String, kotlinx.serialization.json.JsonElement>): JsonObject = JsonObject(pairs.toMap())

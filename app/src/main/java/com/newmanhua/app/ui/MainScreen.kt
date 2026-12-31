@@ -2626,6 +2626,33 @@ private fun StoryboardTab(
                     onRefresh(); onNotify("画面、文字与参考图绑定已保存")
                 }
             },
+            onReplaceRef = { refIds, nameSwaps, idSwaps ->
+                scope.launch {
+                    Store.update { d ->
+                        d.project(tabProjectId)?.data?.pages?.find { it.id == pid }?.let { pg ->
+                            pg.refAssetIds = refIds.toMutableList()
+                            if (nameSwaps.isNotEmpty()) {
+                                var desc = pg.description
+                                nameSwaps.forEach { (o, n) -> if (o.isNotBlank()) desc = desc?.replace(o, n) }
+                                pg.description = desc
+                            }
+                            pg.panels.forEach { pn ->
+                                if (idSwaps.isNotEmpty()) {
+                                    pn.characters = pn.characters.map { idSwaps[it] ?: it }.toMutableList()
+                                    pn.props = pn.props.map { idSwaps[it] ?: it }.toMutableList()
+                                    pn.scene = nameSwaps[pn.scene] ?: pn.scene
+                                }
+                                pn.userScene?.let { us ->
+                                    var v = us
+                                    nameSwaps.forEach { (o, n) -> if (o.isNotBlank()) v = v.replace(o, n) }
+                                    pn.userScene = v
+                                }
+                            }
+                        }
+                    }
+                    onRefresh()
+                }
+            },
             onEnhance = {
                 runTask("增强第 $no 页") { _ ->
                     GenQueue.runSingle {
@@ -2656,6 +2683,8 @@ private fun PageDetailDialog(
     page: Page,
     assets: List<Asset>,
     onSaveEdits: (List<Panel>, List<String>?, Map<String, String>) -> Unit,
+    /** 替换参考图后立刻落库：绑定、描述改名、本格 id 一起写，避免用户不点保存直接出图时提示词与参考图打架 */
+    onReplaceRef: (List<String>, Map<String, String>, Map<String, String>) -> Unit,
     onEnhance: () -> Unit,
     onClearImage: () -> Unit,
     onCompare: () -> Unit,
@@ -2878,6 +2907,11 @@ private fun PageDetailDialog(
                                         )
                                     }
                                 }
+                                onReplaceRef(
+                                    base.filter { it.isNotBlank() },
+                                    if (prevName.isNotBlank() && prevName != newName) mapOf(prevName to newName) else emptyMap(),
+                                    mapOf(prev to a.id),
+                                )
                                 lastSwapHint = when {
                                     prevName.isBlank() || prevName == newName -> "第 ${slotNo + 1} 张已换成 $newName（张数不变）"
                                     hits > 0 -> "第 ${slotNo + 1} 张：$prevName → $newName；本页 $hits 格画面描述里的「$prevName」已同步换掉"
