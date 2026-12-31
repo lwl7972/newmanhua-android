@@ -617,14 +617,10 @@ suspend fun generateAssetImage(
     // 半 Q 画风即使没开直传（没有样张）也要跑第二遍：第一遍立绘锁比例，第二遍出设定板
     // 没有样张就没有画法锚：此时第二遍只能拿第一版自己当参考，出图与第一遍几乎一样，纯属白跑一次（还多花一次额度）
     // 单轮出图：资产只跑一次（用户要求）。设定板在首轮直接出，样张作为画法参考一并传入。
-    val needSecondPass = false
+    // 单轮出图：资产只跑一次（用户要求），不再有第二轮
     if (asset.type == "character" && qStyle && styleUriNow == null)
         onProgress("提示：当前画风没有样张，资产只能按画风文字生成，画法细节（发丝、眼型、配色、背景）不会贴近样张；到「画风」里给该画风传一张参考图即可")
-    val assetStyleRef: String? = when {
-        styleUriNow == null -> null
-        needSecondPass -> null
-        else -> styleUriNow
-    }
+    val assetStyleRef: String? = styleUriNow
     // 可选高还原模式：画风卡片开启「参考图直传」时，把画风样张（或无身份图时的画法切片）追加到 refs 末尾
     // 场景资产只取线条/上色/配色/光影/质感，剔除头身比、五官、四肢等人物专属规则，避免稀释纯空镜与画法提取
     assetStyleRef?.let { uri ->
@@ -654,80 +650,32 @@ suspend fun generateAssetImage(
     if (styleUriNow != null && asset.type == "character") {
         prompt += "\n【头身与五官以上传样张实测为准·最高优先级】本角色的头身比、五官画法体系与四肢形态一律按画风样张实测复现：样张若是 2.5~3 头身的半 Q／Q 版，本图就按 2.5~3 头身画；样张若是火柴肢（黑细线手臂与腿、纯黑圆球手），本图就画火柴肢。**任何「成年角色按年龄或身高兜底到 5 头身以上」的默认值在此一律失效**，也不得把样张的 Q 版大眼换成写实小眼。"
     }
-    onProgress("生成资产图「${asset.name}」（参考图 ${refs.size} 张${if (assetStyleRef != null) "，含画风参考" else ""}）")
-    // 安全改写：血腥/体液/尸检类词会被上游直接拦截（HTTP 400），先换成含蓄写法，第一张就能过
-    val safePrompt = SafetySoften.apply(prompt)
-    var image = try {
-        retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
-            generateImage(
-                provider, imageModel, safePrompt, settings.imageSize, "3:2",
-                refs, "assets", "${asset.type}_${asset.name}_${asset.id}",
-            )
-        }
+    // 单次请求，不做任何自动重试（用户要求）：失败就如实报错并完整记日志，不换尺寸、不换写法、不重复扣额度。
+    val promptLen = prompt.length
+    val reqLog = "资产图「${asset.name}」请求：尺寸=${settings.imageSize}，参考图=${refs.size} 张，提示词 ${promptLen} 字，模型=$imageModel"
+    onProgress(reqLog)
+    val image = try {
+        // 文案上的血腥/体液/尸检类词会被上游直接拦截（HTTP 400），先做一次含蓄化改写（不是重试，只发一次请求）
+        generateImage(
+            provider, imageModel, SafetySoften.apply(prompt), settings.imageSize, "3:2",
+            refs, "assets", "${asset.type}_${asset.name}_${asset.id}",
+        )
     } catch (e: Exception) {
-        if (!SafetySoften.isPolicyViolation(e.message)) throw e
-        onProgress("资产图「${asset.name}」画面触发上游安全拦截，已改用更含蓄的写法重新生成")
-        retryRateLimit(4, onProgress, retryTransient = true, providerId = provider.id) {
-            generateImage(
-                provider, imageModel, SafetySoften.apply(prompt, strong = true), settings.imageSize, "3:2",
-                refs, "assets", "${asset.type}_${asset.name}_${asset.id}",
-            )
+        val msg = e.message?.take(2000).orEmpty()
+        val hint = when {
+            msg.contains("HTTP 400") -> "上游拒绝了本次请求（参数/尺寸/提示词/内容审核），见上面日志原文"
+            msg.contains("HTTP 401") || msg.contains("HTTP 403") -> "密钥无效或无权访问该模型"
+            msg.contains("HTTP 429") -> "触发限流，稍后再试（不会自动重试）"
+            msg.contains("无法连接") -> "网络或图片 CDN 不可达"
+            else -> "生成失败"
         }
-    }
-    // 第二轮：第一版立绘当身份锚，整张样张当画法样本，出「完整角色设定板」（人物简介＋三视图＋多格表情＋头部角度＋细节特写＋色卡）。
-    // 只出单张立绘会丢掉这些分区（用户反馈「我是说类似的介绍和不同表情」）；但直接套设定板模板又会被写实插画模板带跑，
-    // 所以必须先有第一版把比例/身份定死，再把这张立绘连同样张一起喂进去出板。
-    if (needSecondPass && image.isNotBlank()) {
-        val selfRef = runCatching { ImageRepo.dataUriForRef(image) }.getOrNull()
-        if (selfRef != null) {
-            val sheetPass2 = qStyle && sheetCaps
-            onProgress("资产图「${asset.name}」第二轮：以第一版为身份参考" + (if (styleUriNow != null) "、以画风样张为画法样本" else "") + "重绘" + if (sheetPass2) "角色设定板" else "立绘")
-            val base2 = if (sheetPass2) {
-                Prompts.buildAssetPrompt(asset, styleText, true) +
-                    "\n（附参考图：第 1 张为本角色的第一版立绘，提供长相、发型、服装款式、配色与头身比；" +
-                    (if (styleUriNow != null) "第 2 张为画风样张，只提供线条、上色、五官与四肢画法）" else "）")
-            } else prompt
-            // 身份条款只保留一句，避免像之前那样压过版式要求把整页画成单张立绘
-            val identityNote = "\n【第二轮·身份】第 1 张＝该角色的第一版立绘：长相、发型长短、脸型、服装款式与配色一律以它为准，不换人、不改脸。"
-            val deliveryNote = if (sheetPass2)
-                "\n\n【本轮交付物·最后执行·最高优先级】输出必须是**一整张完整角色设定板**（白底或浅灰底，细分割线分区，每区带中文小标题），分区缺一不可：①「人物简介」文字块：角色名、年龄、职业、身高、外貌与性格简述；②「四视图」：正面、左侧面、背面、右侧面全身立绘四张并列，四张比例与画法完全一致；③「表情」：**六格、每格表情必须明显不同**（如微笑、冷淡、严肃、惊讶、紧张/害怕、疲惫），均为头肩特写；④「头部角度」：左侧四十五度、正脸、右侧四十五度、俯视、仰视；⑤「细节特写」：发丝纹理、眼睛画法、嘴部画法、耳朵、手部画法、衣褶、服装细节、胸饰；⑥「色卡」：一行色块并标注色值。**绝不是单张立绘、绝不是只有一个全身站姿**；缺任何一区即不合格，必须重画成完整设定板。"
-            else "\n\n【本轮交付物·最后执行】输出一整张单张全身立绘（正面站姿、纯色背景），不画设定板。"
-            val ratioNote = if (styleUriNow != null)
-                "\n【第二轮·比例与画法按样张实测·最高优先级】整张板所有分区（四视图每一张、表情每一格、角度每一格、所有特写）的人物都必须是同一套比例与画法，且一律按画风样张实测复现：样张是 3.5 头身就 3.5 头身，样张是火柴肢就黑细线四肢＋纯黑圆球手＋简化纯黑鞋，不得按「成年角色 5~6 头身」或第 1 张的偏写实比例兜底，不得出现写实成人比例、正常五指手或肉色腿脚。"
-            else if (sheetPass2)
-                "\n【第二轮·比例·最高优先级】整张板所有分区的人物都按画风文字写明的头身比与火柴肢画法执行，不得按「成年角色 5~6 头身」兜底，不得出现正常五指手或肉色腿脚。"
-            else ""
-            // 画风文字是解析摘要，样张才是画法实物。资产提示词里默认写着「画风文字最高依据、参考图只补充未写明处」，
-            // 于是文字已覆盖的项（发丝分层、眼型、上色、配色）全部按文字执行，样张形同虚设。
-            // 第二遍必须把优先级反过来：画法一律以样张实测为准，文字只作补充。
-            val styleWinsNote = if (styleUriNow != null)
-                "\n\n【本轮覆盖·画法以样张实测为准·最高优先级】前面「画风文字为最高依据、参考图只补充文字未写明的部分」这一条，在本轮**不适用**：画法一律以画风样张的实测为准，画风文字降为补充说明，凡文字与样张不一致处按样张执行。必须逐项对齐样张：①线条粗细与颜色（细且均匀的深色线稿，不是纯黑粗线）；②眼睛形状、大小、眼睑开合与瞳孔高光画法；③发丝分层数量、走向与细条状高光（要能数出数十缕，不是整块平涂黑发）；④上色方式与阴影边界（赛璐璐平涂＋局部柔和渐变）；⑤整体明度与饱和度区间、白色是否为暖米白、黑色是否纯黑；⑥背景色取样张的背景色（不是自选纯白/浅灰）；⑦手脚黑圆球直径与腿线粗细比例。**发色与瞳色必须保持本角色设定（黑发就画纯黑，不得因为样张人物是灰紫/棕发就改掉发色，只取它的发丝分层与条状高光画法）**；发型、服装与动作一律按第 1 张与本角色设定，严禁照抄样张人物。"
-            else ""
-            val prompt2Final = base2 + identityNote + deliveryNote + ratioNote + styleWinsNote
-            val pass2Refs = listOfNotNull(selfRef, styleUriNow)
-            // 上游对 edits 的分辨率/参数比 generations 严格：同一张 2K 图在首轮能过、第二轮常被 400 拒（实测「你提交…」类报错）。
-            // 这里按尺寸逐级降档重试，并把完整报错写进进度，避免只看到被截断的「你提交…」。
-            val sizeSeq = listOf(settings.imageSize, "1K", "1536x1024").distinct()
-            var second: Result<String>? = null
-            for ((i, sz) in sizeSeq.withIndex()) {
-                val r = runCatching {
-                    retryRateLimit(3, onProgress, retryTransient = true, providerId = provider.id) {
-                        generateImage(
-                            provider, imageModel, SafetySoften.apply(prompt2Final), sz, "3:2",
-                            pass2Refs, "assets", "${asset.type}_${asset.name}_${asset.id}_p2",
-                        )
-                    }
-                }
-                if (r.isSuccess && !r.getOrNull().isNullOrBlank()) { second = r; break }
-                val msg = r.exceptionOrNull()?.message.orEmpty()
-                onProgress("资产图「${asset.name}」第二轮（尺寸 $sz）失败：${msg.take(400)}")
-                // 只有「参数/尺寸/图片」类 400 才值得换尺寸再来一次；内容拦截等其它错误直接停
-                if (!Regex("HTTP 400|尺寸|分辨率|size|参数|图片|image", RegexOption.IGNORE_CASE).containsMatchIn(msg)) break
-            }
-            second?.onSuccess { onProgress("资产图「${asset.name}」第二轮完成" + if (sheetPass2) "（设定板）" else "") }
-                ?.onFailure { onProgress("资产图「${asset.name}」第二轮失败，已保留第一版立绘：${it.message?.take(400)}") }
-            second?.getOrNull()?.takeIf { it.isNotBlank() }?.let { image = it }
+        onProgress("资产图「${asset.name}」失败：$hint")
+        onProgress("资产图「${asset.name}」失败原文：$msg")
+        Store.update { st ->
+            val a = st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
+            if (a != null) { a.status = "error"; a.error = "$hint｜$msg" }
         }
+        throw e
     }
     Store.update { st ->
         val a = st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
