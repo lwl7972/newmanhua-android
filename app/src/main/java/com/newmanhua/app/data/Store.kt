@@ -300,11 +300,12 @@ object Store {
 
     /** 高还原模式（可选偏离 web）：当前生效画风开启参考图直传且已上传/生成参考图时为 true */
     fun styleRefDirectEnabled(): Boolean =
-        currentStyle()?.let { it.useRefImage && !(it.refImage ?: it.anchorImage).isNullOrBlank() } == true
+        currentStyle()?.let { it.useRefImage && !it.refImage.isNullOrBlank() } == true
 
-    /** 基于同一生效画风取直传参考图 data URI：优先用样张（纯净画法板），样张还没生成时用画法锚（解析来源原图） */
+    /** 基于同一生效画风取直传参考图 data URI：只用样张（纯净画法板）。
+     *  解析来源原图（anchorImage）绝不下游直传——它的场景色相与人物发色会整块被继承 */
     fun styleRefUriOf(style: Style?): String? =
-        style?.takeIf { it.useRefImage }?.let { it.refImage ?: it.anchorImage }
+        style?.takeIf { it.useRefImage }?.refImage
             ?.let { ImageRepo.dataUriForRef(it, maxEdge = 1600, quality = 90) }
 
     /** 高还原模式下追加到生图 refs 末尾的画风参考图 data URI；未开启或无图返回 null */

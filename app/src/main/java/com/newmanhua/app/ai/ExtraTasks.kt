@@ -760,19 +760,17 @@ suspend fun generateStyleRef(styleId: String, onProgress: (String) -> Unit): Str
     if (style.prompt.isBlank()) throw IllegalStateException("该画风还没有描述提示词，请先编辑")
     val settings = Store.data.settings
     val (provider, model) = resolveModel(settings.refModel.ifBlank { settings.imageModel }, "image")
-    // 可选高还原模式：开启「直传：开」且已有参考图时，以旧参考图作为 refs 重绘；
-    // 默认关闭时与 web /styles/:id/generate-ref 一致（纯文生图）
+    // 样张默认纯文生图：解析用的来源原图绝不能当 refs 传进来——它的场景色相（紫书房）、
+    // 人物发色会被整块继承进样张，而样张又作为画法锚直传下游，错误色相就一路扩散。
+    // 「直传：开」时只用上一版样张自身重绘（画法一致），也不再用解析原图。
     val oldRef = style.refImage
-    // 画法锚优先：解析用的来源原图才是「用户给的那张图」，比上一版样张更接近目标风格；
-    // 只取它的画法/色调，人物与场景按 redraw 提示词重画。没有锚时才退回旧参考图直传。
-    val anchorRef = style.anchorImage?.let { ImageRepo.dataUriForRef(it) }
-    val directRef = anchorRef ?: if (style.useRefImage) oldRef?.let { ImageRepo.dataUriForRef(it) } else null
-    onProgress(if (directRef != null)
-        "用画法锚（解析来源原图）直传生成画风参考图「${style.name}」" else "生成画风参考图「${style.name}」")
-    val prompt = Prompts.buildStyleRefPrompt(style.name, style.prompt, style.negative, style.costume, withRef = directRef != null)
+    val sampleRef = if (style.useRefImage) oldRef?.let { ImageRepo.dataUriForRef(it) } else null
+    onProgress(if (sampleRef != null)
+        "以上一版样张为参考重绘画风参考图「${style.name}」" else "生成画风参考图「${style.name}」（纯文生图，不传解析原图）")
+    val prompt = Prompts.buildStyleRefPrompt(style.name, style.prompt, style.negative, style.costume, withRef = sampleRef != null)
     val ref = retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
         generateImage(provider, model, prompt, settings.imageSize, "3:4",
-            listOfNotNull(directRef), "styles", "style_${style.id}_${style.name}")
+            listOfNotNull(sampleRef), "styles", "style_${style.id}_${style.name}")
     }
     // 生成成功后才替换引用并删除旧图（含 _hd 增强原图）；失败时保留旧图不丢失
     Store.update { d ->
