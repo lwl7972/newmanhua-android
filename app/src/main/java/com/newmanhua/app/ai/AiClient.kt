@@ -347,6 +347,9 @@ private fun buildImageBody(model: String, prompt: String, sp: Map<String, String
     if (caps.noResponseFormatFlags != true) {
         m["return_base64"] = JsonPrimitive(true)
         m["extra_body"] = buildJsonObject("response_format" to JsonPrimitive("b64_json"))
+        // 顶层 response_format 必须单列：部分服务商只认顶层字段，忽略 extra_body，于是照样返回 r2 CDN 链接，
+        // 手机侧解析该 CDN 域名失败就报「无法连接 https://r2.xxx/images/...」。直出 base64 可完全绕开 CDN 下载。
+        m["response_format"] = JsonPrimitive("b64_json")
     }
     if (refs.isNotEmpty()) m["image"] = JsonArray(refs.map { JsonPrimitive(it) })
     return JsonObject(m)
