@@ -674,6 +674,7 @@ suspend fun generateAssetImage(
         generateImage(
             provider, imageModel, SafetySoften.apply(prompt), assetSize, "3:2",
             refs, "assets", "${asset.type}_${asset.name}_${asset.id}",
+            onLog = { onProgress(it) },
         )
     } catch (e: Exception) {
         val msg = e.message?.take(2000).orEmpty()

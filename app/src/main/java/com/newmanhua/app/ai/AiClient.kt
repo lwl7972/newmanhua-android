@@ -67,6 +67,10 @@ private val dohDns = object : Dns {
 
 private val clientDoh = client.newBuilder().dns(dohDns).build()
 
+/** 生成已成功但取不回来：调用方据此改走 base64 直出，绝不白丢一张图 */
+class DownloadFailedException(val url: String, cause: Throwable) :
+    Exception("生成已成功但图片下载不回来（$url）", cause)
+
 /** 下载生成图片：先常规连接，DNS 失败再走 DoH 兜底；仍失败给出可操作诊断 */
 private suspend fun downloadImage(url: String): ByteArray = withContext(Dispatchers.IO) {
     var last: Exception? = null
@@ -343,13 +347,22 @@ private fun sizeParams(style: String, size: String, ratio: String): Map<String, 
     }
 }
 
-private fun buildImageBody(model: String, prompt: String, sp: Map<String, String>, caps: ModelCaps, refs: List<String>): JsonObject {
+private fun buildImageBody(
+    model: String,
+    prompt: String,
+    sp: Map<String, String>,
+    caps: ModelCaps,
+    refs: List<String>,
+    askBase64: Boolean = false,
+): JsonObject {
     val m = mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
         "model" to JsonPrimitive(model),
         "prompt" to JsonPrimitive(prompt),
     )
     for ((k, v) in sp) m[k] = JsonPrimitive(v)
-    if (caps.noResponseFormatFlags != true) {
+    // 默认不要 base64：实测该通道走 base64 要等 200 秒以上，URL 模式 20~25 秒就能拿到图；
+    // base64 只在「链接取不回来」时作为兜底再要一次
+    if (askBase64 && caps.noResponseFormatFlags != true) {
         m["return_base64"] = JsonPrimitive(true)
         m["extra_body"] = buildJsonObject("response_format" to JsonPrimitive("b64_json"))
         // 顶层 response_format 必须单列：部分服务商只认顶层字段，忽略 extra_body，于是照样返回 r2 CDN 链接，
@@ -367,7 +380,7 @@ private suspend fun apiPostEdits(
     sp: Map<String, String>,
     refs: List<String>,
     retryAfterClear: Boolean = true,
-    askBase64: Boolean = true,
+    askBase64: Boolean = false,
 ): JsonObject {
     val build = {
         val builder = MultipartBody.Builder().setType(MultipartBody.FORM)
@@ -449,7 +462,11 @@ private suspend fun extractImage(data: JsonObject): ByteArray {
     val url = str(obj?.get("url")) ?: str(obj?.get("image_url"))
         ?: str((obj?.get("image_url") as? JsonObject)?.get("url"))
     if (!url.isNullOrBlank() && url.startsWith("http")) {
-        return downloadImage(url)
+        return try {
+            downloadImage(url)
+        } catch (e: Exception) {
+            throw DownloadFailedException(url, e)
+        }
     }
     throw IllegalStateException("图像模型未返回图片: ${data.toString().take(300)}")
 }
@@ -467,13 +484,21 @@ suspend fun generateImage(
     category: String,
     prefix: String,
     expectedRatio: String? = null,
+    onLog: ((String) -> Unit)? = null,
 ): String {
     val caps = capsOf(provider, model)
     val style = sizeStyleFor(provider, model, caps)
     val sp = sizeParams(style, size, ratio)
     val hasRefs = refs.isNotEmpty()
 
-    suspend fun callEdits(): ByteArray = extractImage(apiPostEdits(provider, model, prompt, sp, refs))
+    // 先走 URL 模式（实测 2K/4K 都只要 20~25 秒拿到链接，比 base64 直出快十倍）；
+    // 链接取不回来时才改走 base64 直出（慢，但不会因为 CDN 域名不可达而白丢一张成图）。
+    suspend fun callEdits(): ByteArray = try {
+        extractImage(apiPostEdits(provider, model, prompt, sp, refs, askBase64 = false))
+    } catch (e: DownloadFailedException) {
+        onLog?.invoke("图片已生成但 CDN 链接取不回来，改走 base64 直出（会再等几分钟）")
+        extractImage(apiPostEdits(provider, model, prompt, sp, refs, askBase64 = true))
+    }
 
     fun isImageSizeError(msg: String): Boolean = Regex(
         "尺寸|size.{0,24}(无效|不支持|错误|invalid|not allowed|exceeds)|invalid.{0,24}size|resolution.{0,24}(invalid|unsupported)|像素|exceeds|maximum.*size",
@@ -502,8 +527,14 @@ suspend fun generateImage(
         }
 
         return try {
-            val data = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps, refs), IMAGE_TIMEOUT_MS)
-            extractImage(data)
+            try {
+                val data = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps, refs), IMAGE_TIMEOUT_MS)
+                extractImage(data)
+            } catch (e: DownloadFailedException) {
+                onLog?.invoke("图片已生成但 CDN 链接取不回来，改走 base64 直出（会再等几分钟）")
+                val data = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps, refs, askBase64 = true), IMAGE_TIMEOUT_MS)
+                extractImage(data)
+            }
         } catch (e: Exception) {
             val msg = e.message.orEmpty()
             // 降级顺序逐条对齐 web：参考图不被 generations 接受 → 改走 edits；不认标记 → 去掉；尺寸被拒 → 诊断文案
@@ -526,7 +557,7 @@ suspend fun generateImage(
                 rememberProvider(provider) {
                     it.modelCaps[model] = (it.modelCaps[model] ?: ModelCaps()).copy(noResponseFormatFlags = true)
                 }
-                val data2 = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps.copy(noResponseFormatFlags = true), refs), IMAGE_TIMEOUT_MS)
+                val data2 = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps.copy(noResponseFormatFlags = true), refs, askBase64 = true), IMAGE_TIMEOUT_MS)
                 return extractImage(data2)
             }
             if (isImageSizeError(msg)) throw sizeReject("images/generations", msg)
