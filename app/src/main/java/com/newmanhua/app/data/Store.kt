@@ -308,6 +308,11 @@ object Store {
         style?.takeIf { it.useRefImage }?.refImage
             ?.let { ImageRepo.dataUriForRef(it, maxEdge = 1600, quality = 90) }
 
+    /** 资产专用的画风样张 URI：不判 useRefImage 开关。
+     *  资产图必须看到样张才能复刻线条/上色/五官/火柴肢画法；只看画风文字会出成本地配色与写实五官。 */
+    fun styleSampleUriOf(style: Style?): String? =
+        style?.refImage?.let { ImageRepo.dataUriForRef(it, maxEdge = 1600, quality = 90) }
+
     /** 画法切片 URI：从样张裁掉人物区后的底部画法条带，只给「没有身份参考图」的资产图用 */
     fun styleSwatchUriOf(style: Style?): String? =
         style?.takeIf { it.useRefImage }?.refImage?.let { ImageRepo.styleSwatchUriOf(it) }
