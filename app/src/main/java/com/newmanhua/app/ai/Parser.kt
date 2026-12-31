@@ -799,12 +799,15 @@ suspend fun generatePageImage(
     // 手动绑定优先：分镜页里用户显式指定的参考图资产按张序生效，覆盖自动推导；未指定的资产自动补齐在后面
     val manualRefIds = data.pages[pageIdx].refAssetIds?.mapNotNull { it.trim().ifBlank { null } }.orEmpty()
     val autoAssets = (pageChars + pageScenes + pageMajorProps).distinctBy { it.id }
-    val manualAssets = manualRefIds.mapNotNull { id -> charMap[id] ?: propMap[id] ?: data.scenes.find { it.id == id } }
-        .distinctBy { it.id }
-    val boundAssets = if (manualAssets.isEmpty()) autoAssets
-    else (manualAssets + autoAssets.filter { a -> manualAssets.none { it.id == a.id } })
-    if (manualAssets.isNotEmpty())
-        onProgress("本页参考图已按手动绑定：${manualAssets.joinToString("、") { it.name }}")
+    // 手动绑定只做「按槽位替换」：张数固定为自动推导的槽位数量，不新增、不删减（用户口径）。
+    // 某个槽位指定的资产已不存在时，该槽退回自动推导的那一个。
+    val boundAssets = if (manualRefIds.isEmpty()) autoAssets
+    else autoAssets.mapIndexed { i, auto ->
+        val id = manualRefIds.getOrNull(i) ?: auto.id
+        (charMap[id] ?: propMap[id] ?: data.scenes.find { it.id == id }) ?: auto
+    }.distinctBy { it.id }
+    if (manualRefIds.isNotEmpty())
+        onProgress("本页参考图已按槽位替换：${boundAssets.joinToString("、") { it.name }}（共 ${boundAssets.size} 张，未增减）")
     val missing = boundAssets.filter { it.importance == "major" && it.image.isNullOrBlank() }
     if (missing.isNotEmpty()) {
         fun typeLabel(a: Asset) = if (a.type == "scene") "场景" else if (a.type == "character") "角色" else "道具"
