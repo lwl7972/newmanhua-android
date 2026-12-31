@@ -659,13 +659,14 @@ suspend fun generateAssetImage(
     if (asset.type == "character" && !sheet && Prompts.isStickFigureStyle(styleText))
         prompt += "\n【四肢与手脚硬约束·最高优先级·与分镜图同一套】当前画风为火柴肢，本张立绘与后续所有分镜图共用同一套四肢设定：① 手臂与腿是从袖口/裤摆/裙摆直接伸出的单根等粗纯黑细线，无体积、无肌肉、无肤色、无关节球；② 手＝肢端一颗实心纯黑圆球，圆球本身就是整只手，严禁手指、手掌、指节、指甲、指缝、肉色手、半黑半肉混合手；③ 露出的脚＝实心纯黑圆球；角色设定写明穿鞋时为简化纯黑鞋形，不画鞋跟结构与鞋面细节，不露肉色脚背与脚趾；④ 长袖长裤长裙只改变覆盖长度，袖口以下是黑细线接黑圆球手，裤脚裙摆以下是黑细线接黑圆球脚或纯黑鞋形，严禁画成袖子里的写实手臂、包裹肉色腿的裤管，也严禁把黑细线整段埋进衣服里看不见；⑤ 即使角色设定、动作描述或传参参考图里写了五指手与肉色手臂，也一律改画成黑圆球手，用手臂角度与圆球位置表达手势；⑥ 头身比严格按画风全文（本画风 4 头身），严禁按成年角色 5~6 头身兜底改回写实成人。"
     // 单次请求，不做任何自动重试（用户要求）：失败就如实报错并完整记日志，不换尺寸、不换写法、不重复扣额度。
+    val promptLen0 = prompt.length
+    // 尺寸完全按设置来，不替用户降档（4K 只是一次出图更久，用户可自行在设置里选 2K）
+    val assetSize = settings.imageSize
     // 单人立绘再补一条画布级量化打框：只写头身比压不住，2K 实测会漂成 5 头身长腿
     if (asset.type == "character" && !sheet) {
         Prompts.headCountOf(styleText)?.let { prompt += Prompts.canvasFrameRule(assetSize, "3:4", it) }
     }
     val promptLen = prompt.length
-    // 尺寸完全按设置来，不替用户降档（4K 只是一次出图更久，用户可自行在设置里选 2K）
-    val assetSize = settings.imageSize
     val styleLen = styleText.length
     val reqLog = "资产图「${asset.name}」请求：尺寸=${assetSize}，参考图=${refs.size} 张，提示词 ${promptLen} 字（画风文字原 ${styleLen} 字，不截断不压缩${if (promptLen > Prompts.PROMPT_SOFT_WARN) "，已超通道约 2 万字安全线，可能被上游判消息过长" else ""}），模型=$imageModel"
     // 尺寸：4K 一档（3504x2336）实测出图要 7 分钟以上、返回体 8MB+，资产图在手机上看与 2K 无差别，
