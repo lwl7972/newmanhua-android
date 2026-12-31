@@ -1430,6 +1430,29 @@ object Prompts {
         "⑥ 眉毛细长、颜色浅于头发、平缓微弯；整体眼睛量感要足，严禁画小、严禁画成写实小眼。\n" +
         "发型只按角色设定：设定没写刘海时一律中分或侧分露出额头，不画遮住额头的平刘海、齐刘海与厚空气刘海。\n"
 
+    /** 画布级量化打框：只写「3.5 头身」模型压不住（实测 2K 立绘稳定漂到 5 头身长腿），
+     *  换成按画布像素给头顶/脚底/头高/人物总宽四个量，模型才真的按这个框画 */
+    private val FRAME_PX = mapOf(
+        "1K" to mapOf("3:4" to (864 to 1152), "3:2" to (1248 to 832), "2:3" to (832 to 1248), "1:1" to (1024 to 1024)),
+        "2K" to mapOf("3:4" to (2048 to 2730), "3:2" to (2496 to 1664), "2:3" to (1664 to 2496), "1:1" to (2048 to 2048)),
+        "3K" to mapOf("3:4" to (2208 to 2944), "3:2" to (3120 to 2080), "2:3" to (2080 to 3120), "1:1" to (2560 to 2560)),
+        "4K" to mapOf("3:4" to (2448 to 3264), "3:2" to (3504 to 2336), "2:3" to (2336 to 3504), "1:1" to (2880 to 2880)),
+    )
+
+    fun canvasFrameRule(sizeKey: String, ratio: String, heads: Float): String {
+        val px = FRAME_PX[sizeKey]?.get(ratio) ?: FRAME_PX["2K"]?.get("3:4") ?: return ""
+        val (w, h) = px
+        val body = Math.round(h * 0.88f)
+        val headPx = Math.round(body / heads)
+        val headW = Math.round(headPx * 0.87f)
+        val figW = Math.round(w * 0.55f)
+        val top = Math.round(h * 0.06f)
+        val bottom = Math.round(h * 0.94f)
+        return "【画布级量化打框·最后执行·先打框再画】画布为 ${w}×${h} 竖版。人物身高（脚底到发顶）约占画布高度 88%（≈$body 像素）：头顶在画布高度约 $top 像素处、脚底在约 $bottom 像素处；" +
+            "因此单个头部高约 $headPx 像素、头宽约 $headW 像素；人物含发总宽约占画布宽度 55%（≈$figW 像素）。动手前先按这四个像素值在画布上打框再画五官与衣服；" +
+            "头画得比 $headPx 像素小、或人物细成一条竖条（含发宽小于 ${Math.round(w * 0.4f)} 像素）都算画错——正确改法是收短身体、把人物画宽，绝不靠缩小头部去凑身高。\n"
+    }
+
     /** 供打框规则取头身数（画风未写时返回 null） */
     fun headCountOf(styleText: String): Float? = headCountRange(styleText)?.second
 
