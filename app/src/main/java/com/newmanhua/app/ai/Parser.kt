@@ -568,7 +568,7 @@ suspend fun generateAssetImage(
     // 画风文字与直传参考图取同一份快照，避免排队期间切换画风造成「A 文字 + B 参考图」错配
     val activeStyle = Store.currentStyle(d)
     val styleText = Store.styleTextOf(activeStyle, d)
-    val styleUri = Store.styleRefUriOf(activeStyle)
+    // 资产图不再读取画风样张（见下方修正说明）；样张只在本函数后面的分镜页流程中使用
     val (provider, imageModel) = resolveModel(settings.assetModel.ifBlank { settings.imageModel }, "image")
     val caps = provider.modelCaps[imageModel]
     val sheet = caps?.assetStyle?.let { it == "sheet" } ?: (provider.id != "agnes")
@@ -596,9 +596,14 @@ suspend fun generateAssetImage(
     }
     var prompt = Prompts.buildAssetPrompt(asset, styleText, sheet) +
         (if (refs.isNotEmpty()) "\n（附参考图：$refPurpose；其他细节、画风与构图仍严格按上面的描述执行）" else "")
-    // 可选高还原模式：画风卡片开启「参考图直传」时，把画风参考图追加到 refs 末尾
+    // 【修正·直传只作用于分镜页，不作用于资产图】
+    // 起因：画风样张（示例板）里站着一个示例人物，走 edits 通道时模型会把整张样张当「要改的图」，
+    // 资产图里的人物长相、发型、服装会被样张人物整体替换（用户反馈「直传时角色资产图完全参考画风参考图的人物」）。
+    // 身份只能来自角色设定的文字与形象参考图；画风由画风文字约束，样张的视觉锚只在分镜页使用（分镜页有按张序的绑定与冲突优先级）。
+    val assetStyleRef: String? = null
+    // 可选高还原模式：画风卡片开启「参考图直传」时，把画风参考图追加到 refs 末尾（资产图已禁用，见上）
     // 场景资产只取线条/上色/配色/光影/质感，剔除头身比、五官、四肢等人物专属规则，避免稀释纯空镜与画法提取
-    styleUri?.let { uri ->
+    assetStyleRef?.let { uri ->
         refs.add(uri)
         val refNo = refs.size
         val ignoreMeta = "忽略参考图中的文字、水印、对话框、UI 边框与分格线，只取画法。"
@@ -614,7 +619,7 @@ suspend fun generateAssetImage(
         }
     }
 
-    onProgress("生成资产图「${asset.name}」（参考图 ${refs.size} 张${if (styleUri != null) "，含画风参考" else ""}）")
+    onProgress("生成资产图「${asset.name}」（参考图 ${refs.size} 张${if (assetStyleRef != null) "，含画风参考" else ""}）")
     // 安全改写：血腥/体液/尸检类词会被上游直接拦截（HTTP 400），先换成含蓄写法，第一张就能过
     val safePrompt = SafetySoften.apply(prompt)
     val image = try {
