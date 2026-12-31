@@ -174,6 +174,37 @@ object ImageRepo {
         return "data:$mime;base64,${Base64.getEncoder().encodeToString(bytes)}"
     }
 
+    /** 画法切片：从画风样张上裁掉「人物区」，只留底部画法条带（场景/地面/材质区），
+     *  用作资产图的画法锚。起因：整张样张走 edits 通道时，资产图会把样张里那个示例人物的
+     *  长相、发型、服装整块照抄过来；裁掉人物所在的上半区后，模型只能取到线条、上色与质感。
+     *  bottomFraction = 保留下半部分的比例（0.30~0.40 之间最稳）。 */
+    fun styleSwatchUriOf(ref: String?, bottomFraction: Float = 0.34f, maxEdge: Int = 1024, quality: Int = 90): String? {
+        val f = abs(ref) ?: return null
+        val keepPng = f.extension.equals("png", ignoreCase = true)
+        val mime = if (keepPng) "image/png" else "image/jpeg"
+        val bytes = try {
+            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
+            val full = android.graphics.BitmapFactory.decodeFile(f.absolutePath, opts) ?: return null
+            val bandTop = (full.height * (1f - bottomFraction.coerceIn(0.2f, 0.6f))).toInt().coerceIn(0, full.height - 2)
+            val bandH = full.height - bandTop
+            val cropped = android.graphics.Bitmap.createBitmap(full, 0, bandTop, full.width, bandH)
+            val maxSide = maxOf(cropped.width, cropped.height)
+            val scale = if (maxSide <= maxEdge) 1f else maxEdge.toFloat() / maxSide
+            val outBmp = if (scale < 1f)
+                android.graphics.Bitmap.createScaledBitmap(cropped, maxOf(1, (cropped.width * scale).toInt()), maxOf(1, (cropped.height * scale).toInt()), true)
+            else cropped
+            val out = java.io.ByteArrayOutputStream()
+            val ok = outBmp.compress(if (keepPng) android.graphics.Bitmap.CompressFormat.PNG else android.graphics.Bitmap.CompressFormat.JPEG, if (keepPng) 100 else quality, out)
+            if (outBmp !== cropped) outBmp.recycle()
+            cropped.recycle()
+            full.recycle()
+            if (ok) out.toByteArray() else return null
+        } catch (e: Exception) {
+            return null
+        }
+        return "data:$mime;base64,${Base64.getEncoder().encodeToString(bytes)}"
+    }
+
     /** 增强版引用（_hd）→ 增强前原图引用；非增强版返回 null */
     fun originalOf(ref: String?): String? {
         if (ref == null) return null

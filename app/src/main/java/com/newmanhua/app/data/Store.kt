@@ -308,6 +308,10 @@ object Store {
         style?.takeIf { it.useRefImage }?.refImage
             ?.let { ImageRepo.dataUriForRef(it, maxEdge = 1600, quality = 90) }
 
+    /** 画法切片 URI：从样张裁掉人物区后的底部画法条带，只给「没有身份参考图」的资产图用 */
+    fun styleSwatchUriOf(style: Style?): String? =
+        style?.takeIf { it.useRefImage }?.refImage?.let { ImageRepo.styleSwatchUriOf(it) }
+
     /** 高还原模式下追加到生图 refs 末尾的画风参考图 data URI；未开启或无图返回 null */
     fun styleRefDirectUri(): String? = styleRefUriOf(currentStyle())
 

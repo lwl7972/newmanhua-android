@@ -596,16 +596,30 @@ suspend fun generateAssetImage(
     }
     var prompt = Prompts.buildAssetPrompt(asset, styleText, sheet) +
         (if (refs.isNotEmpty()) "\n（附参考图：$refPurpose；其他细节、画风与构图仍严格按上面的描述执行）" else "")
-    // 【修正·直传只作用于分镜页，不作用于资产图】
-    // 起因：画风样张（示例板）里站着一个示例人物，走 edits 通道时模型会把整张样张当「要改的图」，
-    // 资产图里的人物长相、发型、服装会被样张人物整体替换（用户反馈「直传时角色资产图完全参考画风参考图的人物」）。
-    // 身份只能来自角色设定的文字与形象参考图；画风由画风文字约束，样张的视觉锚只在分镜页使用（分镜页有按张序的绑定与冲突优先级）。
-    val assetStyleRef: String? = null
-    // 可选高还原模式：画风卡片开启「参考图直传」时，把画风参考图追加到 refs 末尾（资产图已禁用，见上）
+    // 【修正·资产图传样张要分两种情形】起因：画风样张（示例板）里站着一个示例人物，
+    // 走 edits 通道时模型会把样张当「要改的图」，资产图里的人物长相、发型、服装会被整张照抄（用户反馈）。
+    // ① 已有「身份参考图」＝本资产自己的形象参考图（refImage）或 refAssetIds 里其他角色的资产图：
+    //    这时 refs 首图锁长相，样张追加在最后并在文字里按张序说明「只取画法」，可以传整张；
+    // ② 没有任何身份参考图：样张会成为唯一/首张图，必须传「画法切片」（裁掉样张上半人物区，只留底部画法条带），
+    //    否则模型直接照着样张人物画；切片只带线条/上色/质感，不可能被抄人物。
+    // 场景、道具资产无人可抄，直接传整张样张。
+    val styleUriNow = Store.styleRefUriOf(activeStyle)
+    val assetStyleRef: String? = when {
+        styleUriNow == null -> null
+        asset.type != "character" -> styleUriNow
+        refs.isNotEmpty() -> styleUriNow
+        else -> Store.styleSwatchUriOf(activeStyle)
+    }
+    // 传的是切片时，文字里要说明「这张不含人物」，避免模型自行补人
+    val styleRefIsSwatch = assetStyleRef != null && assetStyleRef != styleUriNow
+    // 可选高还原模式：画风卡片开启「参考图直传」时，把画风样张（或无身份图时的画法切片）追加到 refs 末尾
     // 场景资产只取线条/上色/配色/光影/质感，剔除头身比、五官、四肢等人物专属规则，避免稀释纯空镜与画法提取
     assetStyleRef?.let { uri ->
         refs.add(uri)
         val refNo = refs.size
+        if (styleRefIsSwatch) {
+            prompt += "\n【附加画风参考图·画法切片·只取画法】最后一张（第 $refNo 张）是从画风样张上裁掉人物区后得到的画法条带，只含线条粗细、上色方式、阴影与材质质感，**其中没有任何人物**；严禁据它补画或还原任何人物、发型、服装、脸型，本图人物只按上面的角色设定文字绘制。"
+        }
         val ignoreMeta = "忽略参考图中的文字、水印、对话框、UI 边框与分格线，只取画法。"
         val priority = "画风文字为最高依据、画风参考图为画法样本，两者冲突时以画风文字为准，参考图仅补充文字未写明的线条、上色、配色、光影与质感细节。"
         prompt += when (asset.type) {
