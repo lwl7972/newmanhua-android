@@ -667,7 +667,7 @@ suspend fun generateAssetImage(
     if (needSecondPass && image.isNotBlank()) {
         val selfRef = runCatching { ImageRepo.dataUriForRef(image) }.getOrNull()
         if (selfRef != null) {
-            onProgress("资产图「${asset.name}」第二轮：以第一版为身份参考、以画风样张为画法样本重绘")
+            onProgress("资产图「${asset.name}」第二轮：以第一版为身份参考、以画风样张为画法样本重绘设定板")
             // Q 版画风：第一遍是单张立绘，第二遍换回「设定板」版式，但比例/五官/四肢一律锁在第一遍那张
             val sheetPass2 = qStyle && sheetCaps
             val base2 = if (sheetPass2) {
@@ -682,15 +682,22 @@ suspend fun generateAssetImage(
                 (if (qStyle && sheetCaps)
                     "\n【第二轮·设定板各分区锁第一版比例·最高优先级】本图为完整角色设定板，必须包含：人物简介文字块、正面/侧面/背面三视图、表情若干格、头部角度若干格、细节特写（发丝纹理、眼、口鼻、耳、黑圆球手、衣褶、服装细节、胸饰）、色卡条。**三视图每一张都必须与第 1 张立绘的头身比、五官画法与四肢画法完全一致**（第 1 张是几头身就照几头身，样张是火柴肢就整板都是黑细线四肢＋纯黑圆球手/简化纯黑鞋），表情格与头部角度格同样按第 1 张的脸型与五官比例画，不得改成写实成人五官。任何一格出现写实成人比例、正常五指手、肉色腿脚或厚涂笔触即不合格，必须重画到达标。"
                  else "")
+            // 交付物必须是整张设定板：把这条放最后，模型对末尾指令权重最高。
+            // 之前第二遍虽然用了设定板模板，模型仍按「保持第 1 张长相」把整页画成单张立绘（用户反馈资产又变回单张）。
+            val prompt2Final = prompt2 + (if (sheetPass2)
+                "\n\n【最终交付物·最后执行·最高优先级】本次输出必须是一整张漫画角色设定板：顶部或左侧「人物简介」文字块、正面/侧面/背面全身三视图、若干格表情（头肩特写）、若干格头部角度、细节特写（发丝纹理、眼睛、嘴、耳、手部画法、衣褶、服装细节、胸饰）、底部色卡条，全部画在同一张画布上并用细分割线分区。**绝不是单张立绘、绝不是只有一个人物站在白底上**；缺少任何一个分区即不合格，必须重画成完整设定板。每个分区里的人物都必须与第 1 张立绘同一个头身比、同一张脸、同一套四肢画法。"
+            else "")
             val second = runCatching {
                 retryRateLimit(4, onProgress, retryTransient = true, providerId = provider.id) {
                     generateImage(
-                        provider, imageModel, SafetySoften.apply(prompt2), settings.imageSize, "3:2",
+                        provider, imageModel, SafetySoften.apply(prompt2Final), settings.imageSize, "3:2",
                         listOfNotNull(selfRef, styleUriNow), "assets", "${asset.type}_${asset.name}_${asset.id}_p2",
                     )
                 }
-            }.getOrNull()
-            if (!second.isNullOrBlank()) image = second
+            }
+            second.onSuccess { onProgress("资产图「${asset.name}」第二轮完成" + if (sheetPass2) "（设定板）" else "") }
+                .onFailure { onProgress("资产图「${asset.name}」第二轮失败，已保留第一版立绘：${it.message?.take(120)}") }
+            second.getOrNull()?.takeIf { it.isNotBlank() }?.let { image = it }
         }
     }
     Store.update { st ->
