@@ -615,8 +615,10 @@ suspend fun generateAssetImage(
     // 理由：只传样张＝样张成了唯一底图，人物会被整张照抄；只传画法切片＝拿不到头身比与五官/四肢画法，
     // 立绘会被模板的写实成人默认值带跑（用户反馈：直传时资产图与样张完全不同、成写实厚涂）。
     // 半 Q 画风即使没开直传（没有样张）也要跑第二遍：第一遍立绘锁比例，第二遍出设定板
-    val needSecondPass = asset.type == "character" && refs.isEmpty() &&
-        (styleUriNow != null || (qStyle && sheetCaps))
+    // 没有样张就没有画法锚：此时第二遍只能拿第一版自己当参考，出图与第一遍几乎一样，纯属白跑一次（还多花一次额度）
+    val needSecondPass = asset.type == "character" && refs.isEmpty() && styleUriNow != null
+    if (asset.type == "character" && qStyle && styleUriNow == null)
+        onProgress("提示：当前画风没有样张，资产只能按画风文字生成，画法细节（发丝、眼型、配色、背景）不会贴近样张；到「画风」里给该画风传一张参考图即可")
     val assetStyleRef: String? = when {
         styleUriNow == null -> null
         needSecondPass -> null
