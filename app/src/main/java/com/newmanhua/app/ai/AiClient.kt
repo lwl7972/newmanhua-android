@@ -182,15 +182,6 @@ private suspend fun apiPost(provider: Provider, kind: String, ep: String, body: 
             }
             return AppJson.parseToJsonElement(text) as JsonObject
         } catch (e: Exception) {
-            val msg = e.message.orEmpty()
-            // 万一某个中转商不认 base64 标记：去掉这两个字段再发一次（参数兼容，不是同图重试）
-            if (askBase64 && Regex(
-                    "unknown parameter|unexpected parameter|unsupported parameter|response_format|return_base64",
-                    RegexOption.IGNORE_CASE,
-                ).containsMatchIn(msg)
-            ) {
-                return apiPostEdits(provider, model, prompt, sp, refs, retryAfterClear, askBase64 = false)
-            }
             if (e.message?.contains("HTTP 404") == true || e.message?.contains("HTTP 405") == true) {
                 rememberProvider(provider) { it.endpoints.remove(kind) }
             } else throw e
@@ -412,7 +403,17 @@ private suspend fun apiPostEdits(
             if (remembered == null) rememberProvider(provider) { it.endpoints["imageEdit"] = url }
             return AppJson.parseToJsonElement(text) as JsonObject
         } catch (e: Exception) {
-            if (e.message?.contains("HTTP 404") == true || e.message?.contains("HTTP 405") == true) {
+            val msg2 = e.message.orEmpty()
+            // 万一某个中转商不认 base64 标记：去掉这两个字段再发一次（参数兼容，不是同图重试）
+            if (askBase64 && Regex(
+                    "unknown parameter|unexpected parameter|unsupported parameter|response_format|return_base64",
+                    RegexOption.IGNORE_CASE,
+                ).containsMatchIn(msg2)
+            ) {
+                return apiPostEdits(provider, model, prompt, sp, refs, retryAfterClear, askBase64 = false)
+            }
+            val msg = e.message.orEmpty()
+            if (msg.contains("HTTP 404") || msg.contains("HTTP 405")) {
                 lastErr = e
                 // 对齐 web apiPostEdits：记忆端点失效时清除并重新探测候选端点
                 if (remembered != null && retryAfterClear) {
