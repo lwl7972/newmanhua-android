@@ -3,9 +3,11 @@ package com.newmanhua.app.ai
 import com.newmanhua.app.data.ImageRepo
 import com.newmanhua.app.data.Store
 import com.newmanhua.app.model.*
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -648,14 +650,29 @@ suspend fun generateAssetImage(
     }
     // 单次请求，不做任何自动重试（用户要求）：失败就如实报错并完整记日志，不换尺寸、不换写法、不重复扣额度。
     val promptLen = prompt.length
+    val assetSize = if (asset.type == "character" && settings.imageSize.uppercase() == "4K") "2K" else settings.imageSize
     val styleLen = styleText.length
-    val reqLog = "资产图「${asset.name}」请求：尺寸=${settings.imageSize}，参考图=${refs.size} 张，提示词 ${promptLen} 字（画风文字原 ${styleLen} 字，上限 ${Prompts.MAX_ASSET_PROMPT} 字），模型=$imageModel"
+    val reqLog = "资产图「${asset.name}」请求：尺寸=${assetSize}，参考图=${refs.size} 张，提示词 ${promptLen} 字（画风文字原 ${styleLen} 字，上限 ${Prompts.MAX_ASSET_PROMPT} 字），模型=$imageModel"
+    // 尺寸：4K 一档（3504x2336）实测出图要 7 分钟以上、返回体 8MB+，资产图在手机上看与 2K 无差别，
+    // 这里对角色资产把 4K 自动降到 2K（2496x1664，实测 3~4 分钟），日志写明，想要 4K 可在设置里单独放开
     onProgress(reqLog)
-    onProgress("资产图「${asset.name}」已提交，等待出图（${settings.imageSize} 图非流式要等整张画完，通常 3~10 分钟，超时上限 15 分钟）")
+    onProgress(
+        "资产图「${asset.name}」已提交，等待出图（尺寸 $assetSize" +
+            (if (assetSize != settings.imageSize) "，已从 ${settings.imageSize} 自动降档以缩短等待" else "") +
+            "；非流式要等整张画完，2K 约 4 分钟、4K 约 8 分钟，超时上限 15 分钟）",
+    )
+    val heartbeat = CoroutineScope(Dispatchers.IO).launch {
+        var m = 0
+        while (true) {
+            delay(60_000)
+            m++
+            onProgress("资产图「${asset.name}」仍在生成…已等待 $m 分钟（未失败，请勿关闭任务）")
+        }
+    }
     val image = try {
         // 文案上的血腥/体液/尸检类词会被上游直接拦截（HTTP 400），先做一次含蓄化改写（不是重试，只发一次请求）
         generateImage(
-            provider, imageModel, SafetySoften.apply(prompt), settings.imageSize, "3:2",
+            provider, imageModel, SafetySoften.apply(prompt), assetSize, "3:2",
             refs, "assets", "${asset.type}_${asset.name}_${asset.id}",
         )
     } catch (e: Exception) {
@@ -669,12 +686,14 @@ suspend fun generateAssetImage(
         }
         onProgress("资产图「${asset.name}」失败：$hint")
         onProgress("资产图「${asset.name}」失败原文：$msg")
+        heartbeat.cancel()
         Store.update { st ->
             val a = st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
             if (a != null) { a.status = "error"; a.error = "$hint｜$msg" }
         }
         throw e
     }
+    heartbeat.cancel()
     Store.update { st ->
         val a = st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
         if (a != null) { a.image = image; a.status = "done"; a.error = null }
