@@ -66,18 +66,20 @@ private val clientDoh = client.newBuilder().dns(dohDns).build()
 
 /** 下载生成图片：先常规连接，DNS 失败再走 DoH 兜底；仍失败给出可操作诊断 */
 private suspend fun downloadImage(url: String): ByteArray = withContext(Dispatchers.IO) {
-    val chain = listOf(client, clientDoh)
     var last: Exception? = null
-    for (c in chain) {
-        try {
-            c.newCall(Request.Builder().url(url).build()).execute().use { r ->
-                if (!r.isSuccessful) throw IllegalStateException("下载生成图片失败 HTTP ${r.code}")
-                return@withContext r.body?.bytes() ?: throw IllegalStateException("下载图片为空")
+    // 三轮：常规解析 → DoH 兜底解析 → 再常规（偶发抖动）
+    for (round in 0 until 3) {
+        for (c in listOf(client, clientDoh)) {
+            try {
+                c.newCall(Request.Builder().url(url).build()).execute().use { r ->
+                    if (!r.isSuccessful) throw IllegalStateException("下载生成图片失败 HTTP ${r.code}")
+                    return@withContext r.body?.bytes() ?: throw IllegalStateException("下载图片为空")
+                }
+            } catch (e: Exception) {
+                last = e
             }
-        } catch (e: Exception) {
-            last = e
-            if (e !is java.net.UnknownHostException && e !is java.net.ConnectException) break
         }
+        if (round < 2) delay(1200L * (round + 1))
     }
     throw IllegalStateException(
         "生成已成功但图片下载不回来（$url，已尝试${
@@ -180,6 +182,15 @@ private suspend fun apiPost(provider: Provider, kind: String, ep: String, body: 
             }
             return AppJson.parseToJsonElement(text) as JsonObject
         } catch (e: Exception) {
+            val msg = e.message.orEmpty()
+            // 万一某个中转商不认 base64 标记：去掉这两个字段再发一次（参数兼容，不是同图重试）
+            if (askBase64 && Regex(
+                    "unknown parameter|unexpected parameter|unsupported parameter|response_format|return_base64",
+                    RegexOption.IGNORE_CASE,
+                ).containsMatchIn(msg)
+            ) {
+                return apiPostEdits(provider, model, prompt, sp, refs, retryAfterClear, askBase64 = false)
+            }
             if (e.message?.contains("HTTP 404") == true || e.message?.contains("HTTP 405") == true) {
                 rememberProvider(provider) { it.endpoints.remove(kind) }
             } else throw e
@@ -362,6 +373,7 @@ private suspend fun apiPostEdits(
     sp: Map<String, String>,
     refs: List<String>,
     retryAfterClear: Boolean = true,
+    askBase64: Boolean = true,
 ): JsonObject {
     val build = {
         val builder = MultipartBody.Builder().setType(MultipartBody.FORM)
@@ -369,6 +381,12 @@ private suspend fun apiPostEdits(
             .addFormDataPart("prompt", prompt)
         sp["size"]?.let { builder.addFormDataPart("size", it) }
         sp["ratio"]?.let { builder.addFormDataPart("ratio", it) }
+        // edits 通道默认只回 r2 CDN 链接，手机侧连不上就「生成成功但下载不回来」。
+        // 服务商实测认这两个字段，直出 base64 可完全绕开 CDN 下载。
+        if (askBase64) {
+            builder.addFormDataPart("response_format", "b64_json")
+            builder.addFormDataPart("return_base64", "true")
+        }
         for (r in refs) {
             // 对齐 web dataUriToBlob：按 data URI 自身声明的 MIME 构造 multipart 片段
             val comma = r.indexOf(',')
