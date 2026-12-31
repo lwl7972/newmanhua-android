@@ -571,10 +571,12 @@ suspend fun generateAssetImage(
     // 资产图不再读取画风样张（见下方修正说明）；样张只在本函数后面的分镜页流程中使用
     val (provider, imageModel) = resolveModel(settings.assetModel.ifBlank { settings.imageModel }, "image")
     val caps = provider.modelCaps[imageModel]
-    // 半 Q／Q 版＋火柴肢画风不套「职业设定板」密集版式：设定板要三视图＋八个细节特写＋色卡，
-    // 模型在这种版式下会退回写实插画模板，把 Q 版头身、符号五官与火柴肢全抹掉（用户反馈：直传时资产与样张完全不同）
-    val sheet = (caps?.assetStyle?.let { it == "sheet" } ?: (provider.id != "agnes")) &&
-        !Prompts.preferSinglePortrait(styleText)
+    // 半 Q／Q 版＋火柴肢画风：直接出设定板（三视图＋表情＋头部角度＋细节特写＋色卡）会被写实插画模板带跑，
+    // 把 Q 版头身、符号五官与火柴肢全抹掉；但整张砍掉设定板又丢了全部描述分区（用户反馈「很多描述没了」）。
+    // 因此改成：第一遍先出单张全身立绘把比例与画法定死，第二遍再以它为身份/比例锚出设定板。
+    val sheetCaps = caps?.assetStyle?.let { it == "sheet" } ?: (provider.id != "agnes")
+    val qStyle = Prompts.preferSinglePortrait(styleText)
+    val sheet = sheetCaps && !qStyle
     val maxRefs = maxOf(0, caps?.maxRefs ?: 4)
     val refs = mutableListOf<String>()
     // 默认对齐 web：资产生图只传形象参考图与 refAssetIds，不传画风参考图（画风仅由提示词文字约束）
@@ -611,7 +613,9 @@ suspend fun generateAssetImage(
     // 第二遍再以「第一版立绘本图」为身份锚 + 「整张画风样张」为画法样本重绘。
     // 理由：只传样张＝样张成了唯一底图，人物会被整张照抄；只传画法切片＝拿不到头身比与五官/四肢画法，
     // 立绘会被模板的写实成人默认值带跑（用户反馈：直传时资产图与样张完全不同、成写实厚涂）。
-    val needSecondPass = asset.type == "character" && refs.isEmpty() && styleUriNow != null
+    // 半 Q 画风即使没开直传（没有样张）也要跑第二遍：第一遍立绘锁比例，第二遍出设定板
+    val needSecondPass = asset.type == "character" && refs.isEmpty() &&
+        (styleUriNow != null || (qStyle && sheetCaps))
     val assetStyleRef: String? = when {
         styleUriNow == null -> null
         needSecondPass -> null
@@ -664,12 +668,24 @@ suspend fun generateAssetImage(
         val selfRef = runCatching { ImageRepo.dataUriForRef(image) }.getOrNull()
         if (selfRef != null) {
             onProgress("资产图「${asset.name}」第二轮：以第一版为身份参考、以画风样张为画法样本重绘")
-            val prompt2 = prompt + "\n【第二轮·样张只取画法·最高优先级】本图共 2 张参考图：第 1 张＝该角色的第一版立绘，**长相、发型长短、服装款式与配色一律以它为准，不许换人、不许改脸**；第 2 张＝画风样张，**只取头身比、五官画法体系、四肢火柴肢画法（黑细线手臂与腿、纯黑圆球手、简化鞋）、线条粗细、上色技法与质感**，严禁复刻它的发型、发色、服装、动作与场景。两者冲突时：身份以第 1 张为准，画法以第 2 张为准；画风文字仍未写明的画法细节补齐即按第 2 张。"
+            // Q 版画风：第一遍是单张立绘，第二遍换回「设定板」版式，但比例/五官/四肢一律锁在第一遍那张
+            val sheetPass2 = qStyle && sheetCaps
+            val base2 = if (sheetPass2) Prompts.buildAssetPrompt(asset, styleText, true)
+                + "\n（附参考图：第 1 张为本角色的第一版立绘，只提供长相、发型、服装款式与全部分区的比例基准；第 2 张为画风样张，只提供画法）"
+            else prompt
+            val noStyleNote = styleUriNow == null
+            val prompt2 = base2 + (if (noStyleNote)
+                "\n【第二轮·第一版立绘定比例·最高优先级】本图参考图第 1 张＝该角色的第一版立绘，**长相、发型长短、服装款式、配色、头身比与四肢画法一律以它为准**，不许换人、不许改脸、不许把比例改成写实成人。" +
+                    "\n【第二轮·设定板各分区锁第一版比例·最高优先级】本图为完整角色设定板，必须包含：人物简介文字块、正面/侧面/背面三视图、表情若干格、头部角度若干格、细节特写（发丝纹理、眼、口鼻、耳、手部画法、衣褶、服装细节、胸饰）、色卡条。三视图、表情格、头部角度格与所有特写必须与第 1 张立绘的头身比、五官画法与四肢画法完全一致，任何一格出现写实成人比例、正常五指手或肉色腿脚即不合格，必须重画到达标。"
+            else "\n【第二轮·样张只取画法·最高优先级】本图共 2 张参考图：第 1 张＝该角色的第一版立绘，**长相、发型长短、服装款式与配色一律以它为准，不许换人、不许改脸**；第 2 张＝画风样张，**只取头身比、五官画法体系、四肢火柴肢画法（黑细线手臂与腿、纯黑圆球手、简化鞋）、线条粗细、上色技法与质感**，严禁复刻它的发型、发色、服装、动作与场景。两者冲突时：身份以第 1 张为准，画法以第 2 张为准；画风文字仍未写明的画法细节补齐即按第 2 张。") +
+                (if (qStyle && sheetCaps)
+                    "\n【第二轮·设定板各分区锁第一版比例·最高优先级】本图为完整角色设定板，必须包含：人物简介文字块、正面/侧面/背面三视图、表情若干格、头部角度若干格、细节特写（发丝纹理、眼、口鼻、耳、黑圆球手、衣褶、服装细节、胸饰）、色卡条。**三视图每一张都必须与第 1 张立绘的头身比、五官画法与四肢画法完全一致**（第 1 张是几头身就照几头身，样张是火柴肢就整板都是黑细线四肢＋纯黑圆球手/简化纯黑鞋），表情格与头部角度格同样按第 1 张的脸型与五官比例画，不得改成写实成人五官。任何一格出现写实成人比例、正常五指手、肉色腿脚或厚涂笔触即不合格，必须重画到达标。"
+                 else "")
             val second = runCatching {
                 retryRateLimit(4, onProgress, retryTransient = true, providerId = provider.id) {
                     generateImage(
                         provider, imageModel, SafetySoften.apply(prompt2), settings.imageSize, "3:2",
-                        listOf(selfRef, styleUriNow), "assets", "${asset.type}_${asset.name}_${asset.id}_p2",
+                        listOfNotNull(selfRef, styleUriNow), "assets", "${asset.type}_${asset.name}_${asset.id}_p2",
                     )
                 }
             }.getOrNull()
