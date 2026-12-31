@@ -634,7 +634,9 @@ object Prompts {
             .replace("{角色名}", name)
             .replace("{职业信息}", occupation.ifEmpty { "（按详细信息推断）" })
             .replace("{详细信息}", information)
-            .replace("{画风要求}", styleText)
+            // 画风全文只在开头的【画风全文】块出现一次；模板内所有 {画风要求} 占位一律改成指回上方，
+            // 否则一份长画风卡会被模板里每个占位各插一遍，提示词膨胀到两万字并触发上游「消息过长」
+            .replace("{画风要求}", if (styleText.isBlank()) "本文固定画风" else "上述【画风全文】")
             .replace("{图片大小}", desktopSizeNote(ratio))
     }
 
@@ -1746,7 +1748,7 @@ object Prompts {
 
     /** 资产图提示词：角色走完整「画风统一画法」，场景/道具走精简版避免人物论述稀释纯空镜与画法 */
     /** 资产提示词总字数上限：上游通道（gpt-image 系列）对超长提示词直接 400「你提交的消息过长」 */
-    const val MAX_ASSET_PROMPT = 8000
+    const val MAX_ASSET_PROMPT = 9000
 
     /** 画风文字压缩：按画法关键字段挑句子，不整段丢弃（保留头身/五官/线条/上色/光影/明度/火柴肢/衣褶/质感） */
     fun condenseStyle(style: String, budget: Int): String {
@@ -1785,9 +1787,14 @@ object Prompts {
         val anchor = sanitizeForImage(stripBannedMarks(asset.anchor))
         val desc = sanitizeForImage(stripBannedMarks(asset.prompt))
         if (asset.type == "character") {
-            val stick = stickLimbOverride(style)
+            // 不重复：画风卡自己已经写明火柴肢画法与头身比时，不再把同一套规则整段复述一遍
+            // （一份画风卡 + 模板 + 复述规则会把提示词撑到两万字，上游直接 400「消息过长」）
+            val styleSaysStick = isStickFigureStyle(style)
+            val styleSaysHeads = headCountRange(style) != null
+            val stick = if (styleSaysStick) "" else stickLimbOverride(style)
             // 体型下限按角色设定（年龄/身高）算：成年男性常被画成 3~4 头身小孩，这里兜到 5 头身
-            val proportionRule = bodyProportionRule(style, costume = "", minHeads = characterMinHeads("$anchor $desc ${asset.brief.orEmpty()}"))
+            val proportionRule = if (styleSaysHeads && styleSaysStick) ""
+            else bodyProportionRule(style, costume = "", minHeads = characterMinHeads("$anchor $desc ${asset.brief.orEmpty()}"))
             val decorTail = "\n\n【成图自检·服装款式·最后执行】核对剪裁轮廓：领型、袖型、衣长、下装类型、腰线位置是否与角色设定的款式一致；画风的装饰密度只允许把材质画细（织纹、缝线、刺绣针脚、纽扣、蕾丝与缎带层数），不得据此加蕾丝大领、裙撑、束腰、披帛、肩章、长手套或把长裤改成裙。轮廓与设定不一致就重画。"
             if (!sheet) {
                 return "${stick}${proportionRule}${DEFAULT_DRESS_RULE}\n${mixedStyleRule(style, "全身")}角色设定立绘，全身正面站姿，自然放松。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}浅灰纯色背景，光线均匀，高清细节。$NO_TEXT$decorTail"
@@ -1796,8 +1803,8 @@ object Prompts {
             val head = if (stick.isNotBlank() || extraRules.isNotBlank() || proportionRule.isNotBlank())
                 "$stick$proportionRule$DEFAULT_DRESS_RULE\n$extraRules\n\n" else ""
             // 比例条款放在最前会被长模板稀释，这里在末尾再压一条自检式复述（模型对末尾指令权重更高）
-            val tail = if (proportionRule.isNotBlank())
-                if (stick.isNotBlank())
+            val tail = if (proportionRule.isNotBlank() || styleSaysHeads)
+                if (stick.isNotBlank() || styleSaysStick)
                     "\n\n【成图自检·比例与四肢·最后执行】出图前按这四条核对整张设定板：① 头高按画风写明的头身比（本画风${headCountRange(style)?.let { "约 ${fmtNum(it.first)}~${fmtNum(it.second)} 头身" } ?: "未写头身比，按 5~6 头身"}），头宽不得超过肩宽，头身比严格按画风写明的数值与上传的样张实测值，既不许自行改成写实成人比例、也不许画成与画风不符的大圆头；② 腰线与腿长比例按画风写明的百分比，不按写实成人 6 头身摊；③ 露出的手臂与腿必须是单根等粗纯黑细线接实心黑圆球（短袖短裤短裙、光腿时同样是黑细线，禁止肉色腿、袜子、写实靴跟），长袖长裤只改变覆盖长度；④ 三视图的正/侧/背头身比、四肢形态完全一致。哪一条不达标就重画到达标。"
                 else
                     "\n\n【成图自检·比例·最后执行】出图前按这四条核对整张设定板：① 裤腰在全身高度约一半处，衬衫下摆只到裤腰、不盖住臀部大半；② 裤裆到鞋底这一段，与「下巴到裤腰」那一段长度接近（下半身不许明显长过上半身）；③ 裤管从腰线一路包到鞋口，裤脚下面直接接鞋；④ 头高不小于全身的 1/6.5、头宽约为肩宽一半。哪一条不达标就重画到达标，宁可腿短一点也不能腿长。"
