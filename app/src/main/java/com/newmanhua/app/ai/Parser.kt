@@ -651,6 +651,7 @@ suspend fun generateAssetImage(
     val styleLen = styleText.length
     val reqLog = "资产图「${asset.name}」请求：尺寸=${settings.imageSize}，参考图=${refs.size} 张，提示词 ${promptLen} 字（画风文字原 ${styleLen} 字，上限 ${Prompts.MAX_ASSET_PROMPT} 字），模型=$imageModel"
     onProgress(reqLog)
+    onProgress("资产图「${asset.name}」已提交，等待出图（${settings.imageSize} 图非流式要等整张画完，通常 3~10 分钟，超时上限 15 分钟）")
     val image = try {
         // 文案上的血腥/体液/尸检类词会被上游直接拦截（HTTP 400），先做一次含蓄化改写（不是重试，只发一次请求）
         generateImage(

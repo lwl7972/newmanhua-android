@@ -27,10 +27,13 @@ val RATE_LIMIT_BACKOFF_MS = longArrayOf(30_000, 60_000, 120_000, 240_000, 300_00
 fun isRateLimit(e: Throwable): Boolean =
     Regex("HTTP 429|rate.?limit|tpm/rpm|RateLimit|限流", RegexOption.IGNORE_CASE).containsMatchIn(e.message.orEmpty())
 
+/** 生图超时：非流式通道要等整张图画完再返回，4K 常超过 10 分钟；6 分钟会在出图前就被自己掐断 */
+private const val IMAGE_TIMEOUT_MS = 900_000L
+
 private val client = OkHttpClient.Builder()
     .connectTimeout(60, TimeUnit.SECONDS)
-    .readTimeout(600, TimeUnit.SECONDS)
-    .writeTimeout(600, TimeUnit.SECONDS)
+    .readTimeout(900, TimeUnit.SECONDS)
+    .writeTimeout(900, TimeUnit.SECONDS)
     .build()
 
 /** 生图服务商常把成图放在独立 CDN（如 r2.fycsai.com）。手机上这条域名常被运营商 DNS 污染/解析失败，
@@ -399,7 +402,7 @@ private suspend fun apiPostEdits(
     var lastErr: Exception? = null
     for (url in candidates) {
         try {
-            val text = doFetch(url) { execute(url, Request.Builder().post(build()).header("Authorization", "Bearer ${provider.apiKey}"), 360_000) }
+            val text = doFetch(url) { execute(url, Request.Builder().post(build()).header("Authorization", "Bearer ${provider.apiKey}"), IMAGE_TIMEOUT_MS) }
             if (remembered == null) rememberProvider(provider) { it.endpoints["imageEdit"] = url }
             return AppJson.parseToJsonElement(text) as JsonObject
         } catch (e: Exception) {
@@ -499,7 +502,7 @@ suspend fun generateImage(
         }
 
         return try {
-            val data = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps, refs), 360_000)
+            val data = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps, refs), IMAGE_TIMEOUT_MS)
             extractImage(data)
         } catch (e: Exception) {
             val msg = e.message.orEmpty()
@@ -523,7 +526,7 @@ suspend fun generateImage(
                 rememberProvider(provider) {
                     it.modelCaps[model] = (it.modelCaps[model] ?: ModelCaps()).copy(noResponseFormatFlags = true)
                 }
-                val data2 = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps.copy(noResponseFormatFlags = true), refs), 360_000)
+                val data2 = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps.copy(noResponseFormatFlags = true), refs), IMAGE_TIMEOUT_MS)
                 return extractImage(data2)
             }
             if (isImageSizeError(msg)) throw sizeReject("images/generations", msg)
