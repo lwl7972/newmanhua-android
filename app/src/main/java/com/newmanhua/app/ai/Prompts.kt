@@ -403,9 +403,45 @@ object Prompts {
         return (if (strong.isNotEmpty()) strong else hits).joinToString("；").take(160)
     }
 
+    /** 跨页造型延续：把「到本页为止」原文里写明过的服装按角色累计下来，取每人的最新一套。
+     *  用途：原文在第 N 页写了换装，后面几页不再重复写，那几页必须沿用第 N 页换上的那一套，
+     *  不能退回资产卡里的旧装，否则就是「换过一次又换回来」的前后不一致。
+     *  归属规则：句子点名了角色就用点名；没点名且该格只有一个角色，就归给这个角色；多人格且没点名则跳过。 */
+    fun carriedOutfit(data: ProjectData, uptoPageId: String): Map<String, String> {
+        val pages = data.pages
+        if (pages.isEmpty()) return emptyMap()
+        val stop = pages.indexOfFirst { it.id == uptoPageId }
+        val limit = if (stop < 0) pages.size - 1 else stop
+        val named = data.characters.filter { it.name.length >= 2 }
+        val out = LinkedHashMap<String, String>()
+        for (i in 0..limit) {
+            for (pn in pages[i].panels) {
+                val text = pn.bubbles.joinToString("。") { it.text }
+                if (text.isBlank()) continue
+                val ids = pn.characters
+                val sents = text.replace("\n", "。").split(Regex("[。；;，,]"))
+                    .map { it.trim() }.filter { it.isNotEmpty() }
+                for (sent in sents) {
+                    if (!COSTUME_KW.containsMatchIn(sent) || COSTUME_NEG.containsMatchIn(sent)) continue
+                    val hit = named.filter { sent.contains(it.name) }
+                    val target = when {
+                        hit.size == 1 -> hit.first().id
+                        hit.isEmpty() && ids.size == 1 -> ids.first()
+                        else -> null
+                    } ?: continue
+                    out[target] = sent.take(100)
+                }
+            }
+        }
+        return out
+    }
+
     /** 逐格服装锁定：本格写明了服装（含原文换装）就以本格为准，否则用该角色资产设定兜底；
      *  两者都写进提示词，防止模型按资产参考图把原文里换掉的衣服画回去 */
-    fun panelCostumeLine(page: Page, panel: Panel, data: ProjectData, sceneText: String = ""): String {
+    fun panelCostumeLine(
+        page: Page, panel: Panel, data: ProjectData, sceneText: String = "",
+        carried: Map<String, String> = emptyMap(),
+    ): String {
         val charMap = data.characters.associateBy { it.id }
         val byId = panel.characters.mapNotNull { charMap[it] }
         // 解析结果里角色引用缺失时，退化为按本格画面文字里出现的角色名匹配
@@ -434,6 +470,16 @@ object Prompts {
             val head = if (changed) "【本格换装·按本格原文执行·优先于角色资产设定与参考图】" else "【本格服装·按本格原文与画面文字】"
             val others = if (items.isEmpty()) "" else "；同格其余角色仍按设定：" + items.joinToString("；")
             return "｜" + head + cosText + others + "（参考图与资产卡里该角色的旧衣服一律不得画回本格）"
+        }
+        // 原文在前面页里已经写过换装：后面没再写换装的格，一律沿用那一套，不回退到资产卡
+        val carriedItems = chars.distinctBy { it.id }.mapNotNull { c ->
+            carried[c.id]?.let { "「${c.name}」$it" }
+        }
+        if (carriedItems.isNotEmpty()) {
+            val rest = items.filterNot { it.startsWith("「") && carriedItems.any { ci -> ci.startsWith("「" + it.substringAfter("「").substringBefore("」") + "」") } }
+            return "｜本格服装（沿用前文换装后确立的造型，之后各页锁定不变）：" + carriedItems.joinToString("；") +
+                (if (rest.isNotEmpty()) "；其余角色仍按设定：" + rest.joinToString("；") else "") +
+                "（这几套是前面页里原文写明并沿用下来的，本格与本格之后的各页都画这一套：上装颜色款式＋下装＋鞋一模一样，不因换场景、换镜头、换情绪而改动；不得按资产卡或参考图把旧衣服画回来，只有原文再次写换装时才变）"
         }
         if (items.isEmpty()) return ""
         return "｜本格服装（角色设定卡的标准造型，全篇锁定不变）：" + items.joinToString("；") +
@@ -930,7 +976,7 @@ object Prompts {
             }
             // 画面词做安全改写（血腥/尸体/体液类会被上游拦截），文字本身一字不动
             val scene = SafetySoften.apply(panelScenes.getOrElse(i) { "" })
-            val costume = SafetySoften.apply(panelCostumeLine(page, pn, data, panelScenes.getOrElse(i) { "" }))
+            val costume = SafetySoften.apply(panelCostumeLine(page, pn, data, panelScenes.getOrElse(i) { "" }, carriedOutfit(data, page.id)))
             "第${i + 1}格（自上而下第${i + 1}格）｜画面：${scene.ifEmpty { "按本格剧情绘制" }}$costume｜格内文字：" +
                 (if (items.isEmpty()) "无，这一格不画任何文字框" else items.joinToString(" ＋ "))
         }.joinToString("\n")
