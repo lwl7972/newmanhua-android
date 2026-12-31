@@ -558,7 +558,7 @@ suspend fun generateAssetImage(
             ?: return@update
         // 历史增强过的资产图一并删除原图与 _hd，避免重生成后残留孤儿
         a.image?.let { ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(it))) }
-        a.image = null; a.status = "generating"; a.error = null
+        a.image = null; a.status = "generating"; a.error = null; a.pendingUrl = null
     }
     try {
     // 任务开始执行时读取最新配置与资产（与 web 任务内 getStore() 一致，排队期间改模型/参考图立即生效）
@@ -676,6 +676,21 @@ suspend fun generateAssetImage(
             refs, "assets", "${asset.type}_${asset.name}_${asset.id}",
             onLog = { onProgress(it) },
         )
+    } catch (e: DownloadFailedException) {
+        // 图已经画出来了，只是这个 CDN 链接当下取不到：把链接存下来，等网络通了再点「下载」
+        heartbeat.cancel()
+        val url = e.url
+        onProgress("资产图「${asset.name}」已生成，但图片链接当前取不到：$url")
+        onProgress("已保存该链接：网络恢复后在资产卡片点「下载」重取（不会重新出图、不再扣额度），也可在资产页点「批量下载」一次取回所有待下载链接")
+        Store.update { st ->
+            val a = st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
+            if (a != null) {
+                a.pendingUrl = url
+                a.status = "pending"
+                a.error = "已生成，链接待下载"
+            }
+        }
+        return@withContext ""
     } catch (e: Exception) {
         val msg = e.message?.take(2000).orEmpty()
         val hint = when {
@@ -880,4 +895,43 @@ suspend fun generatePagesBatch(
     } finally {
         GenQueue.endBatch()
     }
+}
+
+
+/** 用暂存链接重新取图（不重新生成）。成功返回 true */
+suspend fun downloadPendingAsset(projectId: String?, assetId: String, onProgress: (String) -> Unit): Boolean {
+    val d = Store.data
+    val asset = d.project(projectId)?.data?.let { dd ->
+        (dd.characters + dd.scenes + dd.props).find { it.id == assetId }
+    } ?: run { onProgress("资产不存在"); return false }
+    val url = asset.pendingUrl?.takeIf { it.isNotBlank() } ?: run { onProgress("「${asset.name}」没有待下载链接"); return false }
+    onProgress("正在按链接取图：「${asset.name}」")
+    return try {
+        val bytes = AiClient.fetchUrlBytes(url)
+        val path = ImageRepo.save(bytes, "assets", "url_${asset.type}_${asset.name}_${asset.id}")
+        Store.update { st ->
+            val a = st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
+            if (a != null) { a.image = path; a.pendingUrl = null; a.status = "done"; a.error = null }
+        }
+        onProgress("「${asset.name}」下载完成")
+        true
+    } catch (e: Exception) {
+        onProgress("「${asset.name}」仍然取不到：${e.message?.take(200) ?: "网络不可达"}")
+        false
+    }
+}
+
+/** 批量把项目里所有「链接待下载」的资产取回来，返回 成功数 to 总数 */
+suspend fun downloadAllPendingAssets(projectId: String?, onProgress: (String) -> Unit): Pair<Int, Int> {
+    val d = Store.data
+    val list = d.project(projectId)?.data?.let { dd -> dd.characters + dd.scenes + dd.props } ?: emptyList()
+    val pending = list.filter { !it.pendingUrl.isNullOrBlank() }
+    if (pending.isEmpty()) return 0 to 0
+    var ok = 0
+    pending.forEachIndexed { i, a ->
+        onProgress("批量下载 ${i + 1}/${pending.size}：「${a.name}」")
+        if (downloadPendingAsset(projectId, a.id, onProgress)) ok++
+    }
+    onProgress("批量下载结束：成功 $ok / ${pending.size}")
+    return ok to pending.size
 }

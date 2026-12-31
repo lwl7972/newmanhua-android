@@ -72,6 +72,9 @@ class DownloadFailedException(val url: String, cause: Throwable) :
     Exception("生成已成功但图片下载不回来（$url）", cause)
 
 /** 下载生成图片：先常规连接，DNS 失败再走 DoH 兜底；仍失败给出可操作诊断 */
+/** 按已保存的链接重新取图（不重新生成）：资产「下载 / 批量下载」用这个入口 */
+suspend fun fetchUrlBytes(url: String): ByteArray = downloadImage(url)
+
 private suspend fun downloadImage(url: String): ByteArray = withContext(Dispatchers.IO) {
     var last: Exception? = null
     // 三轮：常规解析 → DoH 兜底解析 → 再常规（偶发抖动）
@@ -493,12 +496,9 @@ suspend fun generateImage(
 
     // 先走 URL 模式（实测 2K/4K 都只要 20~25 秒拿到链接，比 base64 直出快十倍）；
     // 链接取不回来时才改走 base64 直出（慢，但不会因为 CDN 域名不可达而白丢一张成图）。
-    suspend fun callEdits(): ByteArray = try {
-        extractImage(apiPostEdits(provider, model, prompt, sp, refs, askBase64 = false))
-    } catch (e: DownloadFailedException) {
-        onLog?.invoke("图片已生成但 CDN 链接取不回来，改走 base64 直出（会再等几分钟）")
-        extractImage(apiPostEdits(provider, model, prompt, sp, refs, askBase64 = true))
-    }
+    // 只走 URL 模式（20~25 秒回图）；链接取不到时把 DownloadFailedException 抛给上层，
+    // 由上层把链接存下来，用户网络恢复后点「下载」重取，不重画、不浪费额度
+    suspend fun callEdits(): ByteArray = extractImage(apiPostEdits(provider, model, prompt, sp, refs, askBase64 = false))
 
     fun isImageSizeError(msg: String): Boolean = Regex(
         "尺寸|size.{0,24}(无效|不支持|错误|invalid|not allowed|exceeds)|invalid.{0,24}size|resolution.{0,24}(invalid|unsupported)|像素|exceeds|maximum.*size",
@@ -527,14 +527,8 @@ suspend fun generateImage(
         }
 
         return try {
-            try {
-                val data = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps, refs), IMAGE_TIMEOUT_MS)
-                extractImage(data)
-            } catch (e: DownloadFailedException) {
-                onLog?.invoke("图片已生成但 CDN 链接取不回来，改走 base64 直出（会再等几分钟）")
-                val data = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps, refs, askBase64 = true), IMAGE_TIMEOUT_MS)
-                extractImage(data)
-            }
+            val data = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps, refs), IMAGE_TIMEOUT_MS)
+            extractImage(data)
         } catch (e: Exception) {
             val msg = e.message.orEmpty()
             // 降级顺序逐条对齐 web：参考图不被 generations 接受 → 改走 edits；不认标记 → 去掉；尺寸被拒 → 诊断文案

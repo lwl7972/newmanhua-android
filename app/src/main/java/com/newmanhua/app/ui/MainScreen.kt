@@ -49,6 +49,8 @@ import com.newmanhua.app.App
 import com.newmanhua.app.BuildConfig
 import com.newmanhua.app.ai.analyzeNovel
 import com.newmanhua.app.ai.Enhancer
+import com.newmanhua.app.ai.downloadAllPendingAssets
+import com.newmanhua.app.ai.downloadPendingAsset
 import com.newmanhua.app.ai.generateAssetImage
 import com.newmanhua.app.ai.generatePagesBatch
 import com.newmanhua.app.ai.GenQueue
@@ -1399,6 +1401,7 @@ private fun AssetsTab(
     }
     // 批量生成资产图：已有设定图与生成中的资产自动跳过，只补生成未出图的资产（单卡片「重生成」仍可覆盖重做）
     val eligible = assets.filter { it.status != "generating" && it.image.isNullOrBlank() && assetGuard(it) == null }
+    val pendingAll = assets.count { !it.pendingUrl.isNullOrBlank() }
     val doneAll = assets.count { !it.image.isNullOrBlank() }
     val generatingAll = assets.count { it.status == "generating" }
     val blockedAll = (assets.size - doneAll - generatingAll - eligible.size).coerceAtLeast(0)
@@ -1448,6 +1451,18 @@ private fun AssetsTab(
                     }
                     Button(onClick = { confirmBatch = true }, enabled = assets.isNotEmpty(), modifier = Modifier.weight(1f)) {
                         Text("批量生成资产图")
+                    }
+                }
+                // 链接待下载：生成成功但当前网络取不回图的资产，点这里一次按链接重取（不重新出图、不再扣额度）
+                if (pendingAll > 0) {
+                    OutlinedButton(onClick = {
+                        runTask("批量下载待取链接") { p ->
+                            val r = downloadAllPendingAssets(tabProjectId) { onProgress(it) }
+                            onRefresh()
+                            onNotify(if (r.second == 0) "没有待下载链接" else "下载完成 ${r.first}/${r.second}")
+                        }
+                    }, modifier = Modifier.fillMaxWidth()) {
+                        Text("批量下载链接（$pendingAll）")
                     }
                 }
                 // 对齐 web AssetsPage 分类标签（无道具时隐藏道具页）
@@ -1543,7 +1558,19 @@ private fun AssetsTab(
                                     }
                                 }
                             ) { Text(if (isGenerating) "生成中…" else if (a.image.isNullOrBlank()) "生成图片" else "重生成") }
+                            if (!a.pendingUrl.isNullOrBlank()) {
+                                TextButton(onClick = {
+                                    runTask("下载 ${a.name}") { p ->
+                                        val ok = downloadPendingAsset(tabProjectId, a.id) { onProgress(it) }
+                                        onRefresh(); onNotify(if (ok) "「${a.name}」下载完成" else "仍然取不到，链接已保留")
+                                    }
+                                }) { Text("下载", fontSize = 12.sp) }
+                            }
                         }
+                        if (!a.pendingUrl.isNullOrBlank()) Text(
+                            "已生成，图片链接待下载（网络恢复后点「下载」，不重新出图）",
+                            fontSize = 10.sp, color = MaterialTheme.colorScheme.tertiary,
+                        )
                         val brief = a.brief.orEmpty()
                         if (brief.isNotBlank()) Text(brief, fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)

@@ -63,6 +63,8 @@ data class Asset(
     var refAssetIds: MutableList<String>? = null,
     var status: String = "idle",
     var error: String? = null,
+    /** 生成成功但 CDN 链接当下取不到时的暂存链接：网络恢复后可点「下载」重取，无需重新出图 */
+    var pendingUrl: String? = null,
 )
 
 @Serializable
