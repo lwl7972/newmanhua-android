@@ -907,7 +907,7 @@ suspend fun downloadPendingAsset(projectId: String?, assetId: String, onProgress
     val url = asset.pendingUrl?.takeIf { it.isNotBlank() } ?: run { onProgress("「${asset.name}」没有待下载链接"); return false }
     onProgress("正在按链接取图：「${asset.name}」")
     return try {
-        val bytes = AiClient.fetchUrlBytes(url)
+        val bytes = fetchUrlBytes(url)
         val path = ImageRepo.save(bytes, "assets", "url_${asset.type}_${asset.name}_${asset.id}")
         Store.update { st ->
             val a = st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
