@@ -41,6 +41,8 @@ data class Page(
     var pendingUrl: String? = null,
     /** 手动指定的参考图资产绑定（资产 id 列表，按张序生效）：非空时覆盖「按本页角色/场景/道具自动推导」，允许换人、换场景、加人或去掉某个资产 */
     var refAssetIds: MutableList<String>? = null,
+    /** 本页上次出图时各参考资产的版本快照（assetId -> Asset.rev）：任一资产重出图或改提示词后与本页快照不一致，即判定本页需重画 */
+    var refRevs: MutableMap<String, Int>? = null,
 )
 
 @Serializable
@@ -69,6 +71,8 @@ data class Asset(
     var error: String? = null,
     /** 生成成功但 CDN 链接当下取不到时的暂存链接：网络恢复后可点「下载」重取，无需重新出图 */
     var pendingUrl: String? = null,
+    /** 参考图版本：重出图或改动提示词/设定时 +1，供分镜页判断「我绑定时用的那张图已经变了」 */
+    var rev: Int = 0,
 )
 
 @Serializable
@@ -199,6 +203,8 @@ data class Settings(
     var model26Default: Boolean = false,
     /** 一次性迁移标记：分镜生图默认切到 gpt-image-2.5-flare-accelerated（实测 2K 约 18 秒，资产仍用 2.6-r2 保画质） */
     var fastPageModel: Boolean = false,
+    /** 参考图资产更新（重出图/改提示词）后，自动重画受影响的分镜页；关掉则只在页面上标记「待重画」 */
+    var autoRedrawPages: Boolean = true,
 ) {
     companion object {
         const val DEFAULT_STYLE =

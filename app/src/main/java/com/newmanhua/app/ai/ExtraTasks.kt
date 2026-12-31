@@ -568,9 +568,12 @@ suspend fun reextractAsset(
     Store.update { st ->
         st.projects.find { it.id == projectId }?.data?.let { dd ->
             (dd.characters + dd.scenes + dd.props).find { it.id == assetId }?.let { a ->
+                val oldPrompt = a.prompt; val oldAnchor = a.anchor
                 if (anchor.isNotEmpty()) a.anchor = anchor
                 if (brief.isNotEmpty()) a.brief = brief
                 if (prompt.isNotEmpty()) a.prompt = prompt
+                // 重提取改了出图提示词/外貌锚：rev+1，绑过这张资产的分镜页判定为过期并自动重画
+                if (a.prompt != oldPrompt || a.anchor != oldAnchor) a.rev = a.rev + 1
                 if (a.type == "character") {
                     bodyFields["gender"]?.let { a.gender = it }
                     bodyFields["age"]?.let { a.age = it }
@@ -815,4 +818,38 @@ suspend fun generateStyleRef(styleId: String, onProgress: (String) -> Unit): Str
     }
     if (oldRef != null && oldRef != ref) ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(oldRef)))
     ref
+}
+
+/** 参考图已更新、需要重画的分镜页 id（只算已出图、且记录了版本快照的页） */
+fun staleRedrawPages(projectId: String? = null): List<String> {
+    val data = Store.data.project(projectId)?.data ?: return emptyList()
+    val all = data.characters + data.scenes + data.props
+    val revs = all.associate { it.id to it.rev }
+    val hasImg = all.associate { it.id to !it.image.isNullOrBlank() }
+    return data.pages.filter { p ->
+        val snap = p.refRevs
+        if (p.image.isNullOrBlank() || snap.isNullOrEmpty()) return@filter false
+        snap.any { (id, rev) -> (revs[id] ?: -1) != rev || hasImg[id] == false }
+    }.map { it.id }
+}
+
+/** 资产图更新后自动重画受影响的分镜页：资产提示词一改、图一重出，成页就跟着变，不用手动逐页点重生成 */
+suspend fun autoRedrawStalePages(projectId: String? = null, onProgress: (String) -> Unit): Int {
+    val targets = staleRedrawPages(projectId)
+    if (targets.isEmpty()) return 0
+    val pages = Store.data.project(projectId)?.data?.pages ?: return 0
+    onProgress("参考图已更新，自动重画受影响的分镜页：${targets.size} 页")
+    var done = 0
+    for (pid in targets) {
+        val no = (pages.indexOfFirst { it.id == pid } + 1).takeIf { it > 0 } ?: 0
+        onProgress("重画第 $no 页（参考图已更新）…")
+        try {
+            generatePageImage(pid, onProgress, projectId)
+            done++
+        } catch (e: Exception) {
+            onProgress("第 $no 页重画失败：${e.message?.take(160)}")
+        }
+    }
+    onProgress("受影响页重画完成：$done/${targets.size}")
+    return done
 }

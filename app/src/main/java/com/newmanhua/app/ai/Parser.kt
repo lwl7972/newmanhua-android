@@ -728,7 +728,8 @@ suspend fun generateAssetImage(
     heartbeat.cancel()
     Store.update { st ->
         val a = st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
-        if (a != null) { a.image = image; a.status = "done"; a.error = null }
+        // rev+1：绑定过这张资产图的分镜页据此判定「参考图已更新」，自动重画
+        if (a != null) { a.image = image; a.status = "done"; a.error = null; a.rev = a.rev + 1 }
     }
     image
     } catch (e: Exception) {
@@ -867,6 +868,11 @@ suspend fun generatePageImage(
         if (pg != null) {
             pg.image = image; pg.status = "done"; pg.error = null
             pg.refIds = refIds.toMutableList()
+            // 记下本次出图用的是各资产的哪个版本，资产之后变了就能判断本页要重画
+            pg.refRevs = refIds.associateWith { id ->
+                (st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props) } ?: emptyList())
+                    .find { it.id == id }?.rev ?: 0
+            }.toMutableMap()
         }
     }
     image

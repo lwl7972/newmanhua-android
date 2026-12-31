@@ -48,6 +48,8 @@ import coil.compose.AsyncImage
 import com.newmanhua.app.App
 import com.newmanhua.app.BuildConfig
 import com.newmanhua.app.ai.analyzeNovel
+import com.newmanhua.app.ai.autoRedrawStalePages
+import com.newmanhua.app.ai.staleRedrawPages
 import com.newmanhua.app.ai.Enhancer
 import com.newmanhua.app.ai.downloadAllPendingAssets
 import com.newmanhua.app.ai.downloadAllPendingPages
@@ -1430,6 +1432,7 @@ private fun AssetsTab(
                             a.image?.let { ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(it))) }
                             a.image = stored
                             a.status = "done"
+                            a.rev = a.rev + 1
                         }
                     } else ImageRepo.delete(stored)
                 }
@@ -1556,7 +1559,12 @@ private fun AssetsTab(
                                         GenQueue.runSingle {
                                             generateAssetImage(a.id, { onProgress(it) }, tabProjectId)
                                         }
-                                        onRefresh(); onNotify("资产「${a.name}」完成")
+                                        onRefresh()
+                                        // 参考图换了，绑过它的分镜页自动跟着重画（用户口径：分镜图要自动变化）
+                                        val autoN = if (Store.data.settings.autoRedrawPages)
+                                            autoRedrawStalePages(tabProjectId) { msg -> p(msg) } else 0
+                                        onRefresh()
+                                        onNotify(if (autoN > 0) "资产「${a.name}」完成，已自动重画 $autoN 页分镜" else "资产「${a.name}」完成")
                                     }
                                 }
                             ) { Text(if (isGenerating) "生成中…" else if (a.image.isNullOrBlank()) "生成图片" else "重生成") }
@@ -1697,6 +1705,11 @@ private fun AssetsTab(
                                 "，跳过 ${assets.size - list.size} 个（已有图片/未达引用门槛：场景≥5页、其他≥2页/生成中）" else ""
                             onNotify("已提交 ${list.size} 个资产图生成任务$skip。成功/失败结果可在工具栏「执行日志」查看")
                             } finally { GenQueue.endBatch() }
+                            if (Store.data.settings.autoRedrawPages) {
+                                val autoN = autoRedrawStalePages(tabProjectId) { msg -> p(msg) }
+                                onRefresh()
+                                if (autoN > 0) onNotify("资产图已更新，已自动重画 $autoN 页分镜")
+                            }
                         }
                     }
                 }) { Text("确定") }
@@ -1758,16 +1771,26 @@ private fun AssetsTab(
         key(a.id) {
             AssetEditDialog(a, onSave = { saved ->
                 scope.launch {
+                    var changedPrompt = false
                     Store.update { d ->
                         d.project(tabProjectId)?.data?.let { dd ->
                             (dd.characters + dd.scenes + dd.props).find { it.id == saved.id }?.let { cur ->
+                                // 提示词/外貌锚/参考资产一变，出图结果就会变：rev+1 让绑过它的分镜页判定过期
+                                if (cur.anchor != saved.anchor || cur.brief != saved.brief ||
+                                    cur.prompt != saved.prompt || cur.refAssetIds != saved.refAssetIds
+                                ) { cur.rev = cur.rev + 1; changedPrompt = true }
                                 cur.name = saved.name; cur.anchor = saved.anchor
                                 cur.brief = saved.brief; cur.prompt = saved.prompt
                                 cur.refAssetIds = saved.refAssetIds
                             }
                         }
                     }
-                    editing = null; onRefresh(); onNotify("资产设定已保存")
+                    editing = null; onRefresh()
+                    val stale = if (changedPrompt) staleRedrawPages(tabProjectId) else emptyList()
+                    if (changedPrompt && stale.isNotEmpty() && Store.data.settings.autoRedrawPages) {
+                        val autoN = autoRedrawStalePages(tabProjectId) { msg -> onNotify(msg) }
+                        onRefresh(); onNotify("资产设定已保存，已自动重画 $autoN 页分镜")
+                    } else onNotify(if (stale.isEmpty()) "资产设定已保存" else "资产设定已保存，${stale.size} 页分镜的参考图已过期，可点重画")
                 }
             }, onClose = { editing = null })
         }
@@ -2098,6 +2121,11 @@ private fun StoryboardTab(
             Text(if (pages.isEmpty()) "暂无分镜。先到「小说」页解析小说。" else "当前筛选下没有页面",
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
+            // 参考图版本索引：资产重出图或改提示词后 rev 变化，页面据此判定是否已过期（用于卡片提示）
+            val assetRevMap = remember(data) {
+                (data?.let { it.characters + it.scenes + it.props } ?: emptyList()).associate { it.id to it.rev }
+            }
+            val assetRevKey = remember(assetRevMap) { assetRevMap.values.toList() }
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(shown, key = { it.id }) { page ->
                     @Suppress("UNUSED_VARIABLE") val sv = Store.version.intValue
@@ -2153,6 +2181,17 @@ private fun StoryboardTab(
                                 )
                                 if (!page.pendingUrl.isNullOrBlank()) Text(
                                     "已生成，链接待下载（点「下载」重取，不重新出图）",
+                                    fontSize = 10.sp, color = MaterialTheme.colorScheme.tertiary,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                                // 参考图资产重出图或改了提示词：本页已过期，提示重画（自动重画开启时会自动排队）
+                                val pageStale = remember(page.id, page.refRevs, assetRevKey) {
+                                    val snap = page.refRevs
+                                    !page.image.isNullOrBlank() && !snap.isNullOrEmpty() &&
+                                        snap.any { (id, rev) -> (assetRevMap[id] ?: -1) != rev }
+                                }
+                                if (pageStale) Text(
+                                    "参考图已更新，建议重画本页",
                                     fontSize = 10.sp, color = MaterialTheme.colorScheme.tertiary,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
@@ -2991,6 +3030,15 @@ private fun SettingsTab(
                         scope.launch { Store.update { it.settings.maxPanels = selected.substringBefore(" ").toIntOrNull() ?: 3 }; onRefresh() }
                     }
                     // 对齐 web SettingsCard：画面比例与图片尺寸可选值逐项一致
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("资产图更新后自动重画分镜页", fontSize = 13.sp)
+                            HintText("重出资产图或改资产提示词后，绑过它的分镜页自动排进队列重画；关掉则只在页面上标「参考图已更新」")
+                        }
+                        Switch(checked = settings.autoRedrawPages, onCheckedChange = { on ->
+                            scope.launch { Store.update { it.settings.autoRedrawPages = on }; onRefresh() }
+                        })
+                    }
                     ModelSelect("整页画幅比例", settings.imageRatio,
                         listOf("9:16", "3:4", "1:1", "4:3", "16:9")) { selected ->
                         scope.launch { Store.update { it.settings.imageRatio = selected }; onRefresh() }
