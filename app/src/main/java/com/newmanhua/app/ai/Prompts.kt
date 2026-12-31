@@ -1829,6 +1829,18 @@ object Prompts {
         (if (asset.type == "character") CHARACTER_NO_SCENE_RULE + STYLE_SUPREMACY_RULE else SCENE_ASSET_SUPREMACY_RULE) +
             buildAssetPromptBody(asset, style, sheet)
 
+    /** 单人立绘的比例与五官硬约束：画风卡里「头身比 4 头身、鼻子省略、嘴为短弧」这些句子在长卡里权重太低，
+     *  实测直接被画成 5~6 头身写实成人＋写实小眼，必须紧贴版式段用可量的数值重述一遍 */
+    fun portraitPropLine(style: String): String {
+        val r = headCountRange(style) ?: return ""
+        val n = r.second
+        if (!(isStickFigureStyle(style) || n <= 4.5f)) return ""
+        val fmt = fmtNum(n)
+        val head = Math.round(100f / n)
+        val waist = Math.round(100f - 2 * (100f / n) + 3f).coerceIn(40, 52)
+        return "【比例与五官·最高优先级·画完用尺量】①头高必须等于人物全身高度的 1/$fmt（$fmt 个头叠起来正好等于身高，头高约占全身 $head%），头宽≈肩宽；②半 Q 体型：腿短，膝在全身约 ${waist - 17}% 处，腰线约在全身 $waist%，躯干纤细、颈细长、肩窄；③脸：鹅蛋脸偏短，下颌圆钝，眼位偏低，眼睛大而简化——单色半透明大块虹膜＋极小瞳孔，眼宽约占脸宽三分之一，睫毛为细弧线；④鼻子省略或只有极淡一小点；嘴为一条短弧线或小圆点，不画牙齿、不画唇线与唇色；⑤严禁 5~6 头身写实成人比例、长腿超模身材与写实小眼。\n"
+    }
+
     private fun buildAssetPromptBody(asset: Asset, style: String, sheet: Boolean): String {
         val anchor = sanitizeForImage(stripBannedMarks(asset.anchor))
         val desc = sanitizeForImage(stripBannedMarks(asset.prompt))
@@ -1843,7 +1855,7 @@ object Prompts {
             else bodyProportionRule(style, costume = "", minHeads = characterMinHeads("$anchor $desc ${asset.brief.orEmpty()}"))
             val decorTail = "\n\n【成图自检·服装款式·最后执行】核对剪裁轮廓：领型、袖型、衣长、下装类型、腰线位置是否与角色设定的款式一致；画风的装饰密度只允许把材质画细（织纹、缝线、刺绣针脚、纽扣、蕾丝与缎带层数），不得据此加蕾丝大领、裙撑、束腰、披帛、肩章、长手套或把长裤改成裙。轮廓与设定不一致就重画。"
             if (!sheet) {
-                return "${stick}${proportionRule}${DEFAULT_DRESS_RULE}\n${mixedStyleRule(style, "全身")}角色设定立绘，全身正面站姿，自然放松。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}浅灰纯色背景，光线均匀，高清细节。$NO_TEXT$decorTail"
+                return "${stick}${proportionRule}${DEFAULT_DRESS_RULE}\n${mixedStyleRule(style, "全身")}${portraitPropLine(style)}【单人白底立绘·版式·最高优先级】整张图只画这一个角色的一张全身正面立绘，居中竖构图，头顶留白约 8%、脚底到画布底部留白，人物完整入画不裁切；背景必须是纯白（#FFFFFF）纯色，没有任何渐变、色罩、纹理、投影、地面线、光圈或场景元素，最多允许脚下一小片极淡的接触阴影。严禁出现第二个人物、镜像分身、多视图（正面/侧面/背面并列）、分区框、色卡、文字标注、气泡或任何说明文字。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}高清细节。$NO_TEXT$decorTail"
             }
             val extraRules = listOf(mixedSheetRule(style), faceConsistencyRule(style)).filter { it.isNotBlank() }.joinToString("\n")
             val head = if (stick.isNotBlank() || extraRules.isNotBlank() || proportionRule.isNotBlank())
