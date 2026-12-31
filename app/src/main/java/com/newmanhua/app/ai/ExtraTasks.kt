@@ -77,9 +77,13 @@ suspend fun regenerateDescs(projectId: String, clearOverride: Boolean, onProgres
                 val cur = p.data ?: return@update
                 for (i in b until end) {
                     val pg = cur.pages.getOrNull(i) ?: continue
+                    val oldDesc = pg.description.orEmpty()
                     pg.description = descs[i]
                     for (pn in pg.panels) pn.imagePrompt = descs[i]
                     if (clearOverride) pg.promptOverride = null
+                    // 描述词重写后，旧的「手动参考图绑定」可能还钉着上一版场景（例如已换场景却仍绑着温泉客房），
+                    // 这里清空让它按新描述词重新自动推导，避免换了资产/改了场景还用旧图
+                    if (oldDesc != descs[i]) pg.refAssetIds = null
                 }
                 p.updatedAt = System.currentTimeMillis()
             }

@@ -833,6 +833,10 @@ suspend fun generatePageImage(
     else Prompts.autoPagePrompt(data.pages[pageIdx], data, styleText, settings, refAssets, d.bannedWords)
     // 参考图按张序绑定：模型看不到「哪张是角色、哪张是场景」，不点明顺序就会把样张里的人物当角色画。
     // 必须与 refs 的实际追加顺序一致：资产按角色→场景→道具，画风参考图永远在最后一张
+    // 裸露表述在代码层直接改写（不依赖模型遵守提示词）：旧描述词里的「仅露肩膀」「未着衣物」在这里被换成穿浴袍
+    val before = prompt
+    prompt = Prompts.sanitizeModesty(prompt)
+    if (prompt != before) onProgress("本页描述词含裸露表述，已按【不得裸露】规则改写为穿浴袍／睡衣的同一构图")
     val binding = Prompts.refBindingRule(refAssets, styleUri != null)
     if (binding.isNotBlank()) prompt = prompt.trimEnd() + "\n" + binding
     if (styleUri != null) refs.add(styleUri)
