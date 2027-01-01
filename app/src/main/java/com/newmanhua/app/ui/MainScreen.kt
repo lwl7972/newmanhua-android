@@ -1613,7 +1613,7 @@ private fun AssetsTab(
                             if (!a.pendingUrl.isNullOrBlank() || draftOnly) {
                                 TextButton(onClick = {
                                     runTask("下载 ${a.name}") { p ->
-                                        val ok = downloadPendingAsset(tabProjectId, a.id) { onProgress(it) }
+                                        val ok = downloadPendingAsset(tabProjectId, a.id, { onProgress(it) }, continueSecondPass = true)
                                         onRefresh(); onNotify(
                                             if (ok) "「${a.name}」下载完成"
                                             else "链接仍取不回；点「生成图片」会自动改用 base64 重出这一遍（不再走链接）",
@@ -1623,10 +1623,10 @@ private fun AssetsTab(
                             }
                         }
                         if (a.draftPending && a.image.isNullOrBlank()) Text(
-                            "第 1 遍（1K 草图）已生成，链接待下载：点「下载草图」取回，再点「重生成」直接出第 2 遍（不再花 1K 额度）",
+                            "第 1 遍（1K 草图）已生成，链接待下载：点「下载草图」会自动取回并接着出第 2 遍（不重跑 1K）；点「重生成」则两遍都重跑",
                             fontSize = 10.sp, color = MaterialTheme.colorScheme.tertiary,
                         ) else if (!a.draftImage.isNullOrBlank() && a.image.isNullOrBlank()) Text(
-                            "第 1 遍草图已在本机：点「重生成」直接出第 2 遍（不再花 1K 额度）",
+                            "第 1 遍草图已在本机：点「下载草图」会接着出第 2 遍；点「重生成」则两遍都重跑",
                             fontSize = 10.sp, color = MaterialTheme.colorScheme.tertiary,
                         )
                         if (!a.pendingUrl.isNullOrBlank()) Text(

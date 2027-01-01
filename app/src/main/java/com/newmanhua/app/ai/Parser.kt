@@ -553,6 +553,7 @@ suspend fun generateAssetImage(
     assetId: String,
     onProgress: (String) -> Unit,
     projectId: String? = null,
+    reuseDraft: Boolean = false,
 ): String = withContext(Dispatchers.IO) {
     // 对齐 web queueAssetImage：入队即删旧图并置 generating；失败时落 error 状态供卡片展示
     Store.update { st ->
@@ -662,7 +663,14 @@ suspend fun generateAssetImage(
     }
     if (asset.type == "character" && refs.isEmpty() && styleUriNow != null && !settings.assetTwoPass)
         onProgress("已关闭「角色资产两遍法定人」：本次直接按样张出一遍（省额度，人物长相会更贴近样张里那个人）；想要定人效果可到设置里打开")
-    if (needsIdentityPass) {
+    if (needsIdentityPass && !reuseDraft) {
+        // 用户口径：点「重生成」就是整套重来——第 1 遍 1K 草图也重新出，不复用上一轮那张，
+        // 否则人物会被旧草图长期锁死。只有「下载草图」补下载后自动续跑第二遍时才走复用。
+        asset.draftImage?.let { ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(it))) }
+        saveDraftImage(null); saveDraftUrl(null)
+        onProgress("重生成：第 1 遍 1K 草图也重新出（不复用上一轮草图）")
+    }
+    if (needsIdentityPass && reuseDraft) {
         // 上一轮「第 1 遍 1K 草图」已经取回并落盘：直接当身份锚，连网络都不用碰
         val localDraft = asset.draftImage?.takeIf { it.isNotBlank() }?.let { ImageRepo.dataUriForRef(it) }
         if (localDraft != null) {
@@ -719,7 +727,7 @@ suspend fun generateAssetImage(
                 st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
                     ?.let { a ->
                         a.status = "pending"
-                        a.error = "第 1 遍（1K 草图）已生成、链接待下载：点「下载」取回它，再点「重生成」就直接出第 2 遍（不再花 1K 额度）"
+                        a.error = "第 1 遍（1K 草图）已生成、链接待下载：点「下载草图」自动取回并接着出第 2 遍；点「重生成」则两遍都重跑"
                     }
             }
             onProgress("1K 草图没取回：已存链接并标记「第 1 遍待下载」，本次不进行第二遍，避免白花一次成图额度")
@@ -842,7 +850,7 @@ suspend fun generateAssetImage(
                 // 第 1 遍草图已生成、只差下载时，状态保持「待下载」并写清它是第一遍，别被一句通用失败覆盖掉
                 if (a.draftPending && !a.draftUrl.isNullOrBlank() && a.image.isNullOrBlank()) {
                     a.status = "pending"
-                    a.error = "第 1 遍（1K 草图）已生成、链接待下载：点「下载草图」取回，再点「重生成」直接出第 2 遍（不再花 1K 额度）"
+                    a.error = "第 1 遍（1K 草图）已生成、链接待下载：点「下载草图」会自动取回并接着出第 2 遍（不重跑 1K）；点「重生成」则两遍都重跑"
                 } else {
                     a.status = "error"; a.error = "$hint｜$msg"
                 }
@@ -1102,13 +1110,16 @@ suspend fun generatePagesBatch(
 
 
 /** 用暂存链接重新取图（不重新生成）。成功返回 true */
-suspend fun downloadPendingAsset(projectId: String?, assetId: String, onProgress: (String) -> Unit): Boolean {
+suspend fun downloadPendingAsset(
+    projectId: String?, assetId: String, onProgress: (String) -> Unit,
+    continueSecondPass: Boolean = false,
+): Boolean {
     val d = Store.data
     val asset = d.project(projectId)?.data?.let { dd ->
         (dd.characters + dd.scenes + dd.props).find { it.id == assetId }
     } ?: run { onProgress("资产不存在"); return false }
     // 成图待下载优先；没有成图链接但有「第 1 遍草图」链接时，取回的是那张草图（身份锚），
-    // 取回后点「重生成」直接出第 2 遍，不再花一次 1K 额度
+    // 取回后自动接着出第 2 遍（单卡入口），不再花一次 1K 额度；「重生成」则两遍全重跑
     val draftOnly = asset.pendingUrl.isNullOrBlank() && !asset.draftUrl.isNullOrBlank()
     val url = (asset.pendingUrl?.takeIf { it.isNotBlank() }
         ?: asset.draftUrl?.takeIf { it.isNotBlank() })
@@ -1122,10 +1133,15 @@ suspend fun downloadPendingAsset(projectId: String?, assetId: String, onProgress
                 val a = st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
                 if (a != null) {
                     a.draftImage = path; a.draftUrl = null; a.draftPending = false
-                    a.error = "第 1 遍草图已取回本机：点「重生成」直接出第 2 遍（不再花 1K 额度）"
+                    a.error = "第 1 遍草图已取回本机：点「下载草图」会接着出第 2 遍；点「重生成」则两遍都重跑"
                 }
             }
             onProgress("第 1 遍草图已取回并落盘：「${asset.name}」")
+            if (continueSecondPass) {
+                onProgress("接着贴画风样张出第 2 遍（不再花 1K 额度）")
+                runCatching { generateAssetImage(assetId, onProgress, projectId, reuseDraft = true) }
+                    .onFailure { onProgress("第 2 遍没出成：" + (it.message ?: "未知原因").take(120)) }
+            }
             true
         } catch (e: Exception) {
             onProgress("第 1 遍草图仍然取不到：${e.message?.take(200) ?: "网络不可达"}（链接已保留）")
