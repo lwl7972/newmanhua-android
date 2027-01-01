@@ -1071,6 +1071,7 @@
       "costume": "国风古装",
       "enabled": true,
       "refImage": null,
+      "sceneSampleImage": "styles/sys-guofeng-matchstick-scene.jpg",
       "anchorImage": null,
       "useRefImage": false
     }

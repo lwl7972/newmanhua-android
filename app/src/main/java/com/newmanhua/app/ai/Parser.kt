@@ -626,7 +626,11 @@ suspend fun generateAssetImage(
     // 场景/道具的画法锚：画风样张是「上人物＋下场景」的上下分区样本板，空镜只该拿下方场景块。
     // 整张板传给空镜时，上方人物块会被模型当成环境参考（把人物、室内家具、构图带进空镜），下方场景画法又被稀释；
     // 旧样张若是「人物＋纯白底」，底部取不到场景块 → 返回 null，不拿白底当锚，并提示用户重出样本板。
-    val sceneBlockUri = if (asset.type == "scene" || asset.type == "prop") Store.styleSceneBlockUriOf(activeStyle) else null
+    // 专门的「场景画法样张」（一张按本画风上色法画的无人空镜）优先：人物样张的下方场景块再怎么约束都容易出照片质感，
+    // 空镜拿它当锚才能真的跟画风；没有场景样张时退回样本板的下方场景块。
+    val sceneSampleUri = if (asset.type == "scene" || asset.type == "prop") Store.styleSceneSampleUriOf(activeStyle) else null
+    val sceneBlockUri = if (asset.type == "scene" || asset.type == "prop")
+        (sceneSampleUri ?: Store.styleSceneBlockUriOf(activeStyle)) else null
     if ((asset.type == "scene" || asset.type == "prop") && styleUriNow != null && sceneBlockUri == null)
         onProgress("提示：当前画风样张是纯人物白底，没有场景画法块，场景/道具只能按画风文字上色；到「画风」页点「生成参考图」重出一张含场景块的样本板，画法才会跟画风")
     val assetStyleRef: String? = if (asset.type == "character") (Store.stylePersonBlockUriOf(activeStyle) ?: styleUriNow) else sceneBlockUri
@@ -638,7 +642,7 @@ suspend fun generateAssetImage(
         val ignoreMeta = "忽略参考图中的文字、水印、对话框、UI 边框与分格线，只取画法。"
         val priority = "画风文字为最高依据、画风参考图为画法样本，两者冲突时以画风文字为准，参考图仅补充文字未写明的线条、上色、配色、光影与质感细节。"
         prompt += when (asset.type) {
-            "scene" -> "\n【附加画风参考图·本图已只截取「下方场景块」·场景专用·色相归零】本次最后一张（第 $refNo 张）是从画风样本板上裁下来的场景画法块（样本板的上方人物区已裁掉），它就是本图唯一的画法依据：线条粗细、上色方式（平涂/厚涂/阴影软硬）、笔触质感、饱和度区间、光影处理与细节密度，一律照它对齐；本图必须与它同一套画法，绝不允许自己退回写实摄影、CG 厚涂或默认插画风。【只取画法·不取题材与构图】这块样本画的是什么景物不构成本图的题材依据，不得照抄它的家具、门窗、陈设、透视与光源方向，本图内容只按上面的环境描述绘制。$ignoreMeta 【配色绝对不从画风参考图取】画风样张整体是什么色系都不构成本图配色依据，本图配色只按场景真实环境色与光照呈现。$priority\n" +
+            "scene" -> "\n【附加画风参考图·" + (if (sceneSampleUri != null) "本图已只挂「场景画法样张」" else "本图已只截取「下方场景块」") + "·场景专用·色相归零】本次最后一张（第 $refNo 张）是" + (if (sceneSampleUri != null) "该画风专门的无人空镜画法样张（按本画风上色法画的空镜，画面里没有人）" else "从画风样本板上裁下来的场景画法块（样本板的上方人物区已裁掉）") + "，它就是本图唯一的画法依据：线条粗细、上色方式（平涂/厚涂/阴影软硬）、笔触质感、饱和度区间、光影处理与细节密度，一律照它对齐；本图必须与它同一套画法，绝不允许自己退回写实摄影、CG 厚涂或默认插画风。【只取画法·不取题材与构图】这块样本画的是什么景物不构成本图的题材依据，不得照抄它的家具、门窗、陈设、透视与光源方向，本图内容只按上面的环境描述绘制。$ignoreMeta 【配色绝对不从画风参考图取】画风样张整体是什么色系都不构成本图配色依据，本图配色只按场景真实环境色与光照呈现。$priority\n" +
                 "【场景资产专用·纯空镜】本张为无人环境设定图，不得出现任何人物、人脸、背影、剪影或人影。"
             "prop" -> "\n【附加画风参考图·道具专用·只取画法】本次最后一张（第 $refNo 张）是画风样本板的场景画法块，只用于对齐线条粗细、上色方式、笔触质感、饱和度与光影处理；不得照抄它的景物、陈设与构图，也不得带入任何人物；本图只画上面的道具描述，背景保持纯白。$ignoreMeta $priority"
             else -> "\n【附加画风参考图·最高优先级·画法以此为准】本次最后一张（第 $refNo 张）为画风参考图，统一头身比、五官画法体系、四肢形态（含火柴肢/手脚画法）、线条粗细、上色技法、配色、阴影与画面质感；$ignoreMeta 严禁复刻其中的人物长相、发型长短、脸型轮廓、服装、动作、场景或构图。前面的参考图只按上述用途提供形象/环境/道具的身份与内容特征，其自带画法（如写实人体、正常五指手、成人头身或不同上色质感）一律不作为画法依据。$priority" +
@@ -788,7 +792,10 @@ suspend fun generatePageImage(
     // 再给它一张自带完整人物的样张，模型就会把样张里那个人当成本页某个角色（实测：样张人物又出现在分镜里）。
     // 只传样本板下方场景块（线条/上色/配色/光影/质感），人物画法由角色资产图 + 画风全文 + 四肢与头身硬约束承担。
     // 旧样张若没有场景块（纯人物白底），宁可这次不附样张，也不把那个人送进分镜。
-    val styleBoardUri = if (styleRefCandidate != null) Store.styleSceneBlockUriOf(activeStyle) else null
+    // 优先用专门的「场景画法样张」（按本画风上色法画的无人空镜），没有才退回样本板下方场景块
+    val pageSceneSample: String? = if (styleRefCandidate != null) Store.styleSceneSampleUriOf(activeStyle) else null
+    val styleBoardUri = if (styleRefCandidate != null)
+        (pageSceneSample ?: Store.styleSceneBlockUriOf(activeStyle)) else null
     if (styleRefCandidate != null && styleBoardUri == null)
         onProgress("提示：当前画风样张里没有场景画法块（纯人物白底样张），为避免把样张里那个人画进分镜，本次不附画风样张；到「画风」页点「生成参考图」重出样本板后即可附带")
     val (provider, imageModel) = resolveModel(settings.pageModel.ifBlank { settings.imageModel }, "image")

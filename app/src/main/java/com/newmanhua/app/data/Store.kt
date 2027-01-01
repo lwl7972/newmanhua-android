@@ -126,24 +126,27 @@ object Store {
         )
         // 系统画风参考图来自 web 服务器，APK 无本地文件，清空引用避免加载失败
         for (s in d.styles) s.refImage = null
-        // 例外：内置「精绘火柴肢古风」自带一张「上人物＋下场景」的画法样本板（assets/styles/…），
-        // 首次安装/升级时落到本机 images 目录并挂成它的参考图——没有样张这个画风出图会漂成写实厚涂，
-        // 而场景/道具/分镜都靠这张板的下方场景块取画法，所以必须开箱即有。
-        runCatching {
-            val genId = "sys-guofeng-matchstick"
-            val st = d.styles.find { it.id == genId }
-            if (st != null) {
-                val rel = "styles/$genId.jpg"
-                val dstDir = File(File(context.filesDir, "images"), "styles").apply { mkdirs() }
-                val dst = File(dstDir, "$genId.jpg")
-                if (!dst.exists() || dst.length() < 1024) {
-                    context.assets.open(rel).use { input -> dst.outputStream().use { out -> input.copyTo(out) } }
-                }
-                if (dst.exists() && dst.length() > 1024) st.refImage = rel
-            }
+        // 例外：内置系统画风自带随包资源——<id>.jpg ＝「上人物＋下场景」画法样本板，<id>-scene.jpg ＝ 场景画法样张。
+        // 首次安装/升级时落到本机 images 目录再挂上去：没有样张该画风出图会漂成写实厚涂，
+        // 而角色资产取上方人物块、场景/道具取场景样张取画法，所以必须开箱即有。
+        for (s in d.styles) {
+            ensureBundledStyleArt("${s.id}.jpg")?.let { s.refImage = it }
+            ensureBundledStyleArt("${s.id}-scene.jpg")?.let { s.sceneSampleImage = it }
         }
         return d
     }
+
+    /** 把随包内置的画风图片（assets/styles/<name>）复制到 filesDir/images/styles/ 并返回相对路径；
+     *  包内没有该文件、或复制后不足 1KB 都返回 null（老包里没有 -scene 图时自然跳过）。 */
+    private fun ensureBundledStyleArt(assetName: String): String? = runCatching {
+        val rel = "styles/$assetName"
+        val dstDir = File(File(context.filesDir, "images"), "styles").apply { mkdirs() }
+        val dst = File(dstDir, assetName)
+        if (!dst.exists() || dst.length() < 1024) {
+            context.assets.open(rel).use { input -> dst.outputStream().use { out -> input.copyTo(out) } }
+        }
+        if (dst.exists() && dst.length() > 1024) rel else null
+    }.getOrNull()
 
     private fun fallbackDefaults(): StoreData {
         val banned = runCatching {
@@ -167,6 +170,7 @@ object Store {
             if (cs.category != "系统") return@update
             cs.name = b.name; cs.prompt = b.prompt; cs.description = b.description
             cs.negative = b.negative; cs.category = b.category
+            if (b.sceneSampleImage != null) cs.sceneSampleImage = b.sceneSampleImage
             cs.customized = false
             if (cur.settings.styleId == cs.id) cur.settings.style = cs.prompt
         }
@@ -220,6 +224,9 @@ object Store {
                     cs.name = bs.name; cs.prompt = bs.prompt; cs.description = bs.description
                     cs.negative = bs.negative; cs.category = bs.category
                 }
+                // 老用户（v0.1.378 及以前）只有人物样张、没有场景画法样张：升级时补挂，空镜才有自己的画法锚
+                if (cs.sceneSampleImage.isNullOrBlank() && !bs.sceneSampleImage.isNullOrBlank())
+                    cs.sceneSampleImage = bs.sceneSampleImage
             }
         }
         // 清理已下线的旧系统画风（对齐 web migrate）；用户画风不受影响
@@ -377,6 +384,10 @@ object Store {
     /** 场景/道具资产专用的场景画法块：取自画风样张的下方场景块（样本板）；旧的白底人物样张取不到时返回 null */
     fun styleSceneBlockUriOf(style: Style?): String? =
         style?.refImage?.let { ImageRepo.styleSceneBlockUriOf(it) }
+
+    /** 专门的场景画法样张（一张按本画风上色法画的无人空镜）：优先于人物样张的下方场景块 */
+    fun styleSceneSampleUriOf(style: Style?): String? =
+        style?.sceneSampleImage?.let { ImageRepo.dataUriForRef(it, maxEdge = 1600, quality = 90) }
 
     /** 画法切片 URI：从样张裁掉人物区后的底部画法条带，只给「没有身份参考图」的资产图用 */
     fun styleSwatchUriOf(style: Style?): String? =
