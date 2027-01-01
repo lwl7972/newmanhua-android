@@ -207,6 +207,9 @@ data class Settings(
     var wmTo: Int = 7,
     /** 上次导出选择的文件夹（SAF tree uri），下次导出默认使用 */
     var exportDirUri: String = "",
+    /** 角色资产是否走「两遍法定人」：true=先 1K 草图定人再贴样张重绘（人物不会被样张带跑，约 1.17 张额度）；
+     *  false=直接一遍出图（省额度/省时间，但人物长相容易被画风样张带跑） */
+    var assetTwoPass: Boolean = true,
     /** 图片取回方式：auto=自动（先探图床域名通不通，不通就直出 base64）/ base64=总是直出 base64（免代理）/
      *  url=只用图床链接（最快，但 r2.fycsai.com 在部分网络需代理才能取图） */
     var imageTransport: String = "auto",

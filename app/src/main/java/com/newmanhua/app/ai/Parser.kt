@@ -642,12 +642,15 @@ suspend fun generateAssetImage(
     // 实测别在这步换「快模型」省钱：快模型连 1K 草图都会把男性皇帝画成女相，第 2 遍会忠实保留那个错误身份；
     // 同一模型降到 1K 时草图是对的（男相、束发、金冠），第 2 遍只补画法与火柴肢。
     // 已经有该角色旧图（refs 非空）时不需要第 1 遍，仍然一遍出图，不多花额度。
-    val needsIdentityPass = asset.type == "character" && refs.isEmpty() && styleUriNow != null
+    // 设置里可整体关掉两遍法：关掉时角色资产只出一遍（省额度，但人物长相更容易被样张带跑）
+    val needsIdentityPass = asset.type == "character" && refs.isEmpty() && styleUriNow != null && settings.assetTwoPass
     var identityPassDone = false
     suspend fun saveDraftUrl(url: String?) = Store.update { st ->
         st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
             ?.let { it.draftUrl = url }
     }
+    if (asset.type == "character" && refs.isEmpty() && styleUriNow != null && !settings.assetTwoPass)
+        onProgress("已关闭「角色资产两遍法定人」：本次直接按样张出一遍（省额度，人物长相会更贴近样张里那个人）；想要定人效果可到设置里打开")
     if (needsIdentityPass) {
         // 上一轮草图「画出来了但链接取不回」时留下的那个链接：先拿它当身份锚，
         // 省掉一次 1K 生成（草图本来就只是临时锚，重跑一次定人纯属多花额度）

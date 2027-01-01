@@ -3166,6 +3166,15 @@ private fun SettingsTab(
                     // 对齐 web SettingsCard：画面比例与图片尺寸可选值逐项一致
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
+                            Text("角色资产生成两遍（定人）", fontSize = 13.sp)
+                            HintText("开：先出 1K 草图定性别/脸型/发型/服装，再贴画风样张重绘，人物不会被样张带跑（约 1.17 张额度）。关：直接一遍出图，省钱省时间，但人物长相会更像样张里那个人")
+                        }
+                        Switch(checked = settings.assetTwoPass, onCheckedChange = { on ->
+                            scope.launch { Store.update { it.settings.assetTwoPass = on }; onRefresh() }
+                        })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
                             Text("资产图更新后自动重画分镜页", fontSize = 13.sp)
                             HintText("重出资产图或改资产提示词后，绑过它的分镜页自动排进队列重画；关掉则只在页面上标「参考图已更新」")
                         }
