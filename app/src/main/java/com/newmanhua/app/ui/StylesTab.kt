@@ -259,13 +259,15 @@ fun StylesTab(
                                 TextButton(onClick = {
                                     editing = s.copy(); showEdit = true
                                 }) { Text("编辑") }
-                                if (s.category == "系统" && s.customized) {
+                                // 系统画风常驻「恢复内置」：文字与样张图片一起还原（升级后旧样张、
+                                // 被改坏的头身比都能一键回到内置定义），不只对被改过的画风开放
+                                if (s.category == "系统") {
                                     TextButton(onClick = {
                                         scope.launch {
                                             Store.resetSystemStyle(s.id)
-                                            onRefresh(); onNotify("已恢复内置定义：${s.name}")
+                                            onRefresh(); onNotify("已恢复内置定义与样张：${s.name}")
                                         }
-                                    }) { Text("恢复内置") }
+                                    }) { Text("恢复内置（含样张）") }
                                 }
                             }
                         }
