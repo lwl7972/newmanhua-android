@@ -277,6 +277,10 @@ object Store {
             if (p.homepage.isNullOrBlank()) {
                 p.homepage = homepagePresets.firstOrNull { p.baseUrl.contains(it.first) }?.second
             }
+            // 一次性迁移：老的「全局取图方式」搬到各服务商自己的设置上（之后一律由用户在「模型」页手选）
+            if (p.imageTransport == null) {
+                p.imageTransport = if (cur.settings.imageTransport == "base64") "base64" else "url"
+            }
         }
         val builtinSysIds = builtin.styles.filter { it.category == "系统" }.map { it.id }.toSet()
         for (bs in builtin.styles) {

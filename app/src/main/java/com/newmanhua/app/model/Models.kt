@@ -138,6 +138,11 @@ data class Provider(
     var modelEnabled: MutableMap<String, Boolean> = mutableMapOf(),
     var parseChunkChars: Int? = null,
     var parseConcurrency: Int? = null,
+    /** 图片取回方式（**按服务商单独设**，不再自动判断）：
+     *  "url"＝只拿图床链接（最快，但图床在你网络上不通时会「生成成功却取不回」）；
+     *  "base64"＝让服务商把图内联成 base64 直接回来（完全不碰图床，慢、响应体大）；
+     *  null＝尚未设置，迁移时按旧的全局值补一次。 */
+    var imageTransport: String? = null,
 )
 
 @Serializable
@@ -217,8 +222,7 @@ data class Settings(
     /** 资产图纯文本生成：true=完全不传画风样张/场景样张，画法与配色只按画风文字走
      *  （省一次参考图上传、也不受样张人物影响，但线条上色质感会明显不如样张贴近） */
     var assetTextOnly: Boolean = false,
-    /** 图片取回方式：auto=自动（先探图床域名通不通，不通就直出 base64）/ base64=总是直出 base64（免代理）/
-     *  url=只用图床链接（最快，但 r2.fycsai.com 在部分网络需代理才能取图） */
+    /** 【已废弃·仅迁移用】旧的全局取图方式，现在按服务商在 Provider.imageTransport 里单独设 */
     var imageTransport: String = "auto",
     /** 一次性画风精简迁移标记：已把画风库清理为仅保留「华丽厚涂火柴肢漫风」，之后不再干预用户新建画风 */
     var stylesPruned: Boolean = false,

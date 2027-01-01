@@ -89,6 +89,19 @@ fun ModelsTab(
                         Text(p.baseUrl, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("密钥：${if (p.apiKey.isNotBlank()) "已配置（${p.apiKey.take(6)}…）" else "未配置"} · 文本 ${p.chatModels.size} / 图像 ${p.imageModels.size}",
                             fontSize = 11.sp, color = if (p.apiKey.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+                        // 图片取回方式：按服务商单独手选（不自动切换）。
+                        // 图床链接＝最快，但该图床在你网络不通常「生成成功却取不回」；直出 base64＝完全不碰图床，慢但稳。
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("图片取回", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.weight(1f))
+                            val isB64 = p.imageTransport == "base64"
+                            TextButton(onClick = {
+                                scope.launch { Store.update { d -> d.providers.find { it.id == p.id }?.imageTransport = "url" }; onRefresh() }
+                            }) { Text(if (!isB64) "✓ 图床链接" else "图床链接", fontSize = 11.sp) }
+                            TextButton(onClick = {
+                                scope.launch { Store.update { d -> d.providers.find { it.id == p.id }?.imageTransport = "base64" }; onRefresh() }
+                            }) { Text(if (isB64) "✓ 直出 base64" else "直出 base64", fontSize = 11.sp) }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             // 对齐 web ModelsPage：填写官网地址后在服务商卡片显示「打开官网」，跳转服务商官网获取 Key/查看模型价格
                             if (!p.homepage.isNullOrBlank()) {

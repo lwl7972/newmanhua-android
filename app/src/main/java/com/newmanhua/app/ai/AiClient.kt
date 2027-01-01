@@ -75,63 +75,12 @@ class DownloadFailedException(val url: String, cause: Throwable) :
 /** 按已保存的链接重新取图（不重新生成）：资产「下载 / 批量下载」用这个入口 */
 suspend fun fetchUrlBytes(url: String): ByteArray = downloadImage(url)
 
-/** 每个服务商各自最近一次返回的图片 CDN 域名（从生图 url 学到）：探测必须按服务商分开记，
- *  否则换服务商后会拿「上一个服务商的被封域名」去做探测，把本来健康的通道误判成需要直出 base64 */
-private val cdnHostByProvider = java.util.concurrent.ConcurrentHashMap<String, String>()
-/** 探测结果缓存：域名 → (是否可直连, 到期时间)，10 分钟有效 */
-private val hostProbeCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Boolean, Long>>()
-
-/** 直连取不回的图床域名：记 30 分钟，这段时间直接让服务商直出 base64，
- *  避免每次都先白跑一轮生成再取图失败（用户口径：不做任何第三方中转） */
-private val blockedHosts = java.util.concurrent.ConcurrentHashMap<String, Long>()
-
-/** 某个图片链接所在的图床是否已经被证实在当前网络取不回（刚失败过，记 30 分钟）。
- *  上层据此不再白跑一次「先拿链接再下载」，直接让服务商直出 base64。 */
-fun imageHostBlocked(url: String?): Boolean {
-    val host = url?.substringAfter("://")?.substringBefore('/')?.takeIf { it.isNotBlank() } ?: return false
-    val until = blockedHosts[host] ?: return false
-    return System.currentTimeMillis() < until
-}
-
-/** 本次生图要不要让服务商直出 base64（绕开图床 CDN，免代理）。
- *  auto：先探一下图片 CDN 域名通不通（HEAD，几百毫秒，不扣额度），不通就直出 base64——
- *  起因：r2.fycsai.com 在部分网络必须挂代理才取得回图，URL 模式会「生成成功但下载不回来」，
- *  用户既拿不到图又已经扣了额度。探测结果缓存 10 分钟，避免每次出图都探。 */
-suspend fun shouldAskBase64(providerId: String): Boolean {
-    return when (Store.data.settings.imageTransport) {
-        "base64" -> true
-        "url" -> false
-        else -> {
-            // 还没见过这个服务商返回的图床域名：不猜，先按直连走一遍，
-            // 免得给一个健康的新服务商白白加上 base64 的分钟级等待（取图失败会记下来，下一轮自动切 base64）
-            val host = cdnHostByProvider[providerId] ?: return false
-            val now = System.currentTimeMillis()
-            // 上一轮直连没取回：这段时间直接走 base64，不再陪跑一次生成
-            blockedHosts[host]?.let { until -> if (now < until) return true }
-            hostProbeCache[host]?.let { (directOk, until) -> if (now < until) return !directOk }
-            // 只走两条路：图床直连（快）；直连不通就让服务商直出 base64（慢但不依赖任何第三方中转）
-            val needB64 = !cdnReachable("https://$host/")
-            if (needB64) android.util.Log.i("AiClient", "图片 CDN $host 直连不可达：改为服务商直出 base64")
-            hostProbeCache[host] = !needB64 to (now + 10 * 60_000L)
-            needB64
-        }
-    }
-}
-
-/** CDN 是否可达：只要能建连拿到 HTTP 响应就算通（403/404 也算，说明域名没被封） */
-private suspend fun cdnReachable(url: String): Boolean = withContext(Dispatchers.IO) {
-    val req = try { Request.Builder().url(url).head().build() } catch (e: Exception) { return@withContext false }
-    for (c in listOf(clientDoh, client)) {
-        try {
-            val call = c.newCall(req)
-            // 探测限时 4 秒：域名被封时不要让每次出图都先卡十几秒
-            runCatching { call.timeout().timeout(4, java.util.concurrent.TimeUnit.SECONDS) }
-            call.execute().use { _ -> return@withContext true }
-        } catch (_: Exception) {
-        }
-    }
-    false
-}
+/** 这个服务商的图片取回方式（**人为设定，不自动切换**）：
+ *  "base64"＝让服务商把图内联成 base64 直接回来（完全不碰图床，慢）；其余一律走图床链接。
+ *  以前这里是「自动探测 + 失败自动切 base64」，实测反而让人不知道到底走了哪条路，
+ *  改成按服务商手选：设置 →「模型」页 每张服务商卡片上各有「图床链接 / 直出 base64」两个选项。 */
+fun transportOf(provider: Provider): String =
+    if (provider.imageTransport == "base64") "base64" else "url"
 
 /** 单次取图（带 UA，避免个别图床拒绝空 UA）；25 秒超时，失败返回 null 由上层继续换解析再试 */
 private fun fetchOnce(c: OkHttpClient, target: String): ByteArray? = try {
@@ -144,8 +93,8 @@ private fun fetchOnce(c: OkHttpClient, target: String): ByteArray? = try {
     null
 }
 
-/** 取图：只走直连（常规 DNS → DoH 兜底 → 再常规），不经任何第三方中转；
- *  取不回就把图床记成不可达，下一轮生成直接让服务商直出 base64。 */
+/** 取图：只走直连（常规 DNS → DoH 兜底 → 再常规），不经任何第三方中转，也不自动切 base64；
+ *  取不回就抛给上层存链接，由用户去「模型」页把该服务商改成「直出 base64」。 */
 private suspend fun downloadImage(url: String): ByteArray = withContext(Dispatchers.IO) {
     val tries = mutableListOf<String>()
     // 第 1 段：直连（常规解析 → DoH 兜底 → 再常规，偶发抖动）
@@ -156,15 +105,10 @@ private suspend fun downloadImage(url: String): ByteArray = withContext(Dispatch
         }
         if (round < 2) delay(1200L * (round + 1))
     }
-    // 不经过任何第三方中转：直连取不回就记下这个图床，下一次生图直接让服务商直出 base64
-    // （代价是那一遍要等更久，但图不经过任何第三方）
-    url.substringAfter("://").substringBefore('/').takeIf { it.isNotBlank() }?.let {
-        blockedHosts[it] = System.currentTimeMillis() + 30 * 60_000L
-    }
     android.util.Log.w("AiClient", "图片全部取法失败：$tries | $url")
     throw IllegalStateException(
         "生成已成功但图片下载不回来（$url）。本次已依次尝试：${tries.distinct().joinToString("、")}。" +
-            "该图床域名在你当前网络不通：下一次生成会自动改为服务商直出 base64，也可以现在就到设置里把「图片取回方式」改成「直出 base64」",
+            "该图床域名在你当前网络不通：到「模型」页把当前服务商的图片取回方式改成「直出 base64」即可（也可以先点「下载」重取这个链接）",
     )
 }
 
@@ -559,9 +503,6 @@ suspend fun generateImage(
     category: String,
     prefix: String,
     expectedRatio: String? = null,
-    // 仅当上层已经证实「这个图床在当前网络取不回」（比如上一轮就栽在同一个域名）时置 true：
-    // 这一次直接把 base64 一起要到，不再先白跑一轮生成再取图失败
-    forceBase64: Boolean = false,
     onLog: ((String) -> Unit)? = null,
 ): String {
     val caps = capsOf(provider, model)
@@ -576,7 +517,8 @@ suspend fun generateImage(
     // 图床域名取不回时的免代理方案：本次直接让服务商内联返回 base64（同一请求，不重画、不多扣额度）
     // 默认按「先拿链接（最快）」走；只有链接取不回（CDN 不可达）时，才把同一条请求改成 base64 直出重取一次。
     // 不在开头就强制 base64：base64 慢且体积大，命中率高的网络完全不需要它。
-    var askB64 = forceBase64 || shouldAskBase64(provider.id)
+    // 取图方式只看该服务商自己的设置（人为切换，不再自动判断/自动兜底）
+    val askB64 = transportOf(provider) == "base64"
     suspend fun callEdits(): ByteArray = extractImage(apiPostEdits(provider, model, prompt, sp, refs, askBase64 = askB64), provider.id)
 
     fun isImageSizeError(msg: String): Boolean = Regex(
@@ -640,16 +582,8 @@ suspend fun generateImage(
 
     val target = ImageRepo.ratioOf(expectedRatio)
     // 只调一次：比例不合时优先「裁切归一」而不是重画重试（重试 4 次等于白花 4 次额度，还让用户等更久）
-    val bytes = try {
-        generateOnce()
-    } catch (e: DownloadFailedException) {
-        // 图已经画出来了，只是这个 CDN 链接当下取不回：同一条提示词改让服务商直出 base64 再取一次，
-        // 不让这一张白丢（两遍法的 1K 草图丢了就整轮作废）。已经走 base64 仍失败才继续往上抛。
-        if (askB64) throw e
-        askB64 = true
-        onLog?.invoke("链接取不回（图床 ${e.url.substringAfter("//").substringBefore("/").take(40)}），改为直出 base64 重取同一张")
-        generateOnce()
-    }
+    // 只出一次：取图失败就抛给上层（存链接 / 中止），不再自动改 base64 重发一次
+    val bytes = generateOnce()
     val actual = ImageRepo.ratioOf(bytes)
     if (target == null || actual == null || kotlin.math.abs(actual - target) / target <= 0.015f) {
         return ImageRepo.save(bytes, category, prefix)
