@@ -868,11 +868,16 @@ suspend fun generatePageImage(
     val pagePersonSample: String? = if (styleRefCandidate != null) Store.stylePersonBlockUriOf(activeStyle) else null
     val pageSceneSample: String? = if (styleRefCandidate != null)
         (Store.styleSceneSampleUriOf(activeStyle) ?: Store.styleSceneBlockUriOf(activeStyle)) else null
-    val styleBoardUris: List<Pair<String, String>> = listOfNotNull(
+    // 纯文本模式（设置里「资产图纯文本生成」开启）同样适用于分镜：整页也不挂任何画风样张，
+    // 画法只由画风文字 + 角色资产图承担（口径与资产图一致：要么一起贴样张，要么一起不贴）
+    val textOnlyPage = settings.assetTextOnly
+    if (textOnlyPage && (pagePersonSample != null || pageSceneSample != null))
+        onProgress("已开启「纯文本生成」：本页不附画风样张（人物/场景画法样张都不传），画法只按画风文字与角色资产图走")
+    val styleBoardUris: List<Pair<String, String>> = if (textOnlyPage) emptyList() else listOfNotNull(
         pagePersonSample?.let { it to "角色画法样张（管人物怎么画，图中示例人物不是本页角色）" },
         pageSceneSample?.let { it to "场景画法样张（无人空镜，管场景怎么画）" },
     )
-    if (styleRefCandidate != null && styleBoardUris.isEmpty())
+    if (!textOnlyPage && styleRefCandidate != null && styleBoardUris.isEmpty())
         onProgress("提示：当前画风没有样张，本次不附画风样张；到「画风」卡片点「生成场景样张」/「上传场景样张」后即可附带")
     val (provider, imageModel) = resolveModel(settings.pageModel.ifBlank { settings.imageModel }, "image")
     val maxRefs = provider.modelCaps[imageModel]?.maxRefs ?: 4

@@ -3175,8 +3175,8 @@ private fun SettingsTab(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("资产图纯文本生成（不传样张）", fontSize = 13.sp)
-                            HintText("开：角色/场景/道具资产都不挂画风样张，画法与配色只按画风文字走（不上传参考图、也不受样张人物影响，但线条上色质感会比贴样张差一截）；开这个时两遍法定人自动跳过")
+                            Text("纯文本生成（资产与分镜都不传样张）", fontSize = 13.sp)
+                            HintText("开：角色/场景/道具资产与整页分镜都不挂任何画风样张，画法与配色只按画风文字走（不受样张人物影响，但线条上色质感会比贴样张差一截）；开这个时两遍法定人自动跳过")
                         }
                         Switch(checked = settings.assetTextOnly, onCheckedChange = { on ->
                             scope.launch { Store.update { it.settings.assetTextOnly = on }; onRefresh() }
