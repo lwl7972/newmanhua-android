@@ -144,7 +144,7 @@ private suspend fun downloadImage(url: String): ByteArray = withContext(Dispatch
     for (round in 0 until 3) {
         for ((name, c) in listOf("直连" to client, "DoH" to clientDoh)) {
             fetchOnce(c, url)?.let { return@withContext it }
-            tries += "$name失败"
+            tries += "${name}失败"
         }
         if (round < 2) delay(1200L * (round + 1))
     }
