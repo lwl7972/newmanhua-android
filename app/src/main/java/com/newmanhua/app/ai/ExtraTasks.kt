@@ -812,16 +812,58 @@ suspend fun generateStyleRef(styleId: String, onProgress: (String) -> Unit): Str
     onProgress(if (sampleRef != null)
         "以上一版样张为参考重绘画风参考图「${style.name}」" else "生成画风参考图「${style.name}」（纯文生图，不传解析原图）")
     val prompt = Prompts.buildStyleRefPrompt(style.name, style.prompt, style.negative, style.costume, withRef = sampleRef != null)
-    val ref = retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
-        generateImage(provider, model, prompt, settings.imageSize, "3:4",
-            listOfNotNull(sampleRef), "styles", "style_${style.id}_${style.name}")
+    val ref = try {
+        retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
+            generateImage(provider, model, prompt, settings.imageSize, "3:4",
+                listOfNotNull(sampleRef), "styles", "style_${style.id}_${style.name}")
+        }
+    } catch (e: DownloadFailedException) {
+        // 图已经画出来了，只是 r2 CDN 在当前网络取不回：存链接，网络恢复后点「下载参考图」重取，
+        // 不重新出图、不重复扣额度。旧参考图保持不动，绝不因为取图失败把画风搞成没图。
+        val url = e.url
+        onProgress("画风参考图已生成，但图片链接当前取不到：$url")
+        onProgress("已保存该链接：切到能打开该域名的网络后，在画风卡片点「下载参考图」重取（不会重新出图、不再扣额度）")
+        Store.update { d ->
+            d.styles.find { it.id == styleId }?.let { st -> st.pendingRefUrl = url }
+        }
+        throw IllegalStateException("画风参考图已生成但图片下载取不回（链接已保存）：切网络后在画风卡片点「下载参考图」重取，不会重新出图")
     }
     // 生成成功后才替换引用并删除旧图（含 _hd 增强原图）；失败时保留旧图不丢失
     Store.update { d ->
-        d.styles.find { it.id == styleId }?.let { s -> s.refImage = ref }
+        d.styles.find { it.id == styleId }?.let { s ->
+            s.refImage = ref
+            s.pendingRefUrl = null
+        }
     }
     if (oldRef != null && oldRef != ref) ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(oldRef)))
     ref
+}
+
+/** 按已保存的链接重取画风参考图（不重新生成、不扣额度）；成功则替换 refImage */
+suspend fun downloadStyleRef(styleId: String, onProgress: (String) -> Unit): Boolean = withContext(Dispatchers.IO) {
+    val style = Store.data.styles.find { it.id == styleId } ?: run { onProgress("画风不存在"); return@withContext false }
+    val url = style.pendingRefUrl?.takeIf { it.isNotBlank() } ?: run {
+        onProgress("「${style.name}」没有待下载的参考图链接")
+        return@withContext false
+    }
+    onProgress("正在按链接取图：「${style.name}」")
+    val old = style.refImage
+    return@withContext try {
+        val bytes = fetchUrlBytes(url)
+        val path = ImageRepo.save(bytes, "styles", "url_style_${style.id}_${style.name}")
+        Store.update { d ->
+            d.styles.find { it.id == styleId }?.let { st ->
+                st.refImage = path
+                st.pendingRefUrl = null
+            }
+        }
+        if (old != null && old != path) ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(old)))
+        onProgress("「${style.name}」参考图下载完成")
+        true
+    } catch (e: Exception) {
+        onProgress("「${style.name}」仍然取不到：${e.message?.take(200) ?: "网络不可达"}；链接已保留，换网络后可再点一次")
+        false
+    }
 }
 
 /** 参考图已更新、需要重画的分镜页 id（只算已出图、且记录了版本快照的页） */

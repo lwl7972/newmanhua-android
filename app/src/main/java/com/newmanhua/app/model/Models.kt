@@ -62,6 +62,9 @@ data class Asset(
     var bodyType: String? = null,
     var image: String? = null,
     var refImage: String? = null,
+    /** 已生成但当下取不回来的样张链接：CDN 在该网络不可达时存这里，网络恢复后点「下载参考图」重取，
+     *  不重新出图、不重复扣额度（与资产/分镜的 pendingUrl 同一套口径，不走 base64） */
+    var pendingRefUrl: String? = null,
     /** 身份归属：同一人物的不同造型（如便装/官服）拆成多个资产时共享同一 identity（对齐 web）。
      *  生成资产图时同一 identity 的造型之间不互传参考图，避免幼态脸被带偏 */
     var identity: String? = null,

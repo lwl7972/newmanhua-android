@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.newmanhua.app.ai.analyzeStyleFromImages
 import com.newmanhua.app.ai.StyleAnalysis
+import com.newmanhua.app.ai.downloadStyleRef
 import com.newmanhua.app.ai.generateStyleRef
 import com.newmanhua.app.ai.isSupportedImage
 import com.newmanhua.app.ai.Prompts
@@ -277,6 +278,23 @@ fun StylesTab(
                             )) { Text(if (s.useRefImage) "直传：开" else "直传：关") }
                             if (s.refImage != null) {
                                 TextButton(onClick = { confirmClearRef = s }) { Text("清空参考图") }
+                            }
+                            // 参考图已生成但 CDN 在该网络取不回：链接存在画风上，换网络后一键重取，不重新出图
+                            if (!s.pendingRefUrl.isNullOrBlank()) {
+                                TextButton(onClick = {
+                                    runTask("下载画风参考图") { p ->
+                                        refBusy = s.id
+                                        try {
+                                            val ok = downloadStyleRef(s.id, onProgress)
+                                            onRefresh()
+                                            onNotify(if (ok) "参考图已取回：${s.name}" else "仍取不到，链接已保留，换网络后再点一次")
+                                        } finally {
+                                            refBusy = null
+                                        }
+                                    }
+                                }, colors = ButtonDefaults.textButtonColors(contentColor = AppColors.accentLight)) {
+                                    Text(if (refBusy == s.id) "取图中…" else "下载参考图")
+                                }
                             }
                             val refDirect = s.useRefImage && !s.refImage.isNullOrBlank()
                             TextButton(onClick = {
