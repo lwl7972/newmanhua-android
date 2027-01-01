@@ -784,11 +784,18 @@ suspend fun generatePageImage(
     // 画风文字与直传参考图取同一份快照，避免排队期间切换画风造成文字与参考图错配
     val activeStyle = Store.currentStyle(d)
     val styleRefCandidate = Store.styleRefUriOf(activeStyle)
+    // 分镜页的画法锚：样本板里那块「人物」绝不能传进分镜——分镜里每个角色都已经有角色资产图作身份与画法锚，
+    // 再给它一张自带完整人物的样张，模型就会把样张里那个人当成本页某个角色（实测：样张人物又出现在分镜里）。
+    // 只传样本板下方场景块（线条/上色/配色/光影/质感），人物画法由角色资产图 + 画风全文 + 四肢与头身硬约束承担。
+    // 旧样张若没有场景块（纯人物白底），宁可这次不附样张，也不把那个人送进分镜。
+    val styleBoardUri = if (styleRefCandidate != null) Store.styleSceneBlockUriOf(activeStyle) else null
+    if (styleRefCandidate != null && styleBoardUri == null)
+        onProgress("提示：当前画风样张里没有场景画法块（纯人物白底样张），为避免把样张里那个人画进分镜，本次不附画风样张；到「画风」页点「生成参考图」重出样本板后即可附带")
     val (provider, imageModel) = resolveModel(settings.pageModel.ifBlank { settings.imageModel }, "image")
     val maxRefs = provider.modelCaps[imageModel]?.maxRefs ?: 4
     // 可选高还原模式：仅为画风参考图预留 1 个名额，不能额外压缩资产参考图数量——
     // 否则本页多个角色资产图会被挤掉、被迫走文字兜底而画成写实人体，造成同页画风不一致
-    val styleUri = if (maxRefs > 0) styleRefCandidate else null
+    val styleUri = if (maxRefs > 0) styleBoardUri else null
     if (styleRefCandidate != null && styleUri == null)
         onProgress("该模型参考图上限为 $maxRefs，本次未附带画风参考图")
     val assetMaxRefs = if (styleUri != null) maxRefs - 1 else maxRefs
