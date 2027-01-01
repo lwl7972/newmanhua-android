@@ -97,6 +97,7 @@ object Store {
     private fun syncSysPrompts() {
         Prompts.sysPromptCommonOverride = data.settings.sysPromptCommon
         Prompts.sysPromptPageOverride = data.settings.sysPromptPage
+        Prompts.sysPromptAssetOverride = data.settings.sysPromptAsset
     }
 
     /** 备份损坏的 store.json，保留最近 2 份供用户/排查恢复 */

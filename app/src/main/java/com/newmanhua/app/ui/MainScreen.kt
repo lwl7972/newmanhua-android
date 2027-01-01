@@ -3102,7 +3102,7 @@ private fun SettingsTab(
         }
     }
     var showPrompts by remember { mutableStateOf(false) }
-    // 系统内置提示词编辑：0 关；1 共用段（资产+分镜）；2 仅成页段（分镜）
+    // 系统内置提示词编辑：0 关；1 共用段（角色资产+分镜）；2 仅成页段（分镜）；3 场景与道具资产段
     var sysEdit by remember { mutableIntStateOf(0) }
     // 对齐 web ModelSelect：任一用途持久化的模型若已停用，仍补进选项避免选中值凭空消失
     fun options(kind: String, vararg currents: String): List<String> {
@@ -3285,11 +3285,13 @@ private fun SettingsTab(
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SectionHeading("系统内置提示词（画风层总纲）")
-                    HintText("生图时程序自动把这份规则拼在画风全文后面：资产立绘与分镜页共用「共用段」，分镜页再加「仅成页段」。这里可查看与修改，改完两侧同时生效；画风页只改画风本身。")
+                    HintText("生图时程序自动把这份规则拼在画风全文后面，三段各管一类图：①共用段＝角色资产立绘＋分镜页；②仅成页段＝只给分镜页；③场景与道具资产段＝只给场景资产图与道具图（不含人物、服装条）。这里可查看与修改，改完对应图片立即按新规则出图；画风页只改画风本身，不放系统提示词。")
                     val cText = settings.sysPromptCommon
                     val pText = settings.sysPromptPage
+                    val aText = settings.sysPromptAsset
                     val commonLen = remember { Prompts.sysStyleRulesCommonDefault().length }
                     val pageLen = remember { Prompts.sysStyleRulesPageDefault().length }
+                    val assetLen = remember { Prompts.sysStyleRulesAssetDefault().length }
                     Text(
                         "共用段：${if (cText.isBlank()) "内置默认 · 约 $commonLen 字" else "自定义 · ${cText.length} 字"}",
                         fontSize = 12.sp,
@@ -3298,21 +3300,27 @@ private fun SettingsTab(
                         "仅成页段：${if (pText.isBlank()) "内置默认 · 约 $pageLen 字" else "自定义 · ${pText.length} 字"}",
                         fontSize = 12.sp,
                     )
+                    Text(
+                        "场景与道具段：${if (aText.isBlank()) "内置默认 · 约 $assetLen 字" else "自定义 · ${aText.length} 字"}",
+                        fontSize = 12.sp,
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { sysEdit = 1 }, Modifier.weight(1f)) { Text("共用段") }
                         OutlinedButton(onClick = { sysEdit = 2 }, Modifier.weight(1f)) { Text("仅成页段") }
+                        OutlinedButton(onClick = { sysEdit = 3 }, Modifier.weight(1f)) { Text("场景/道具段") }
                     }
-                    if (cText.isNotBlank() || pText.isNotBlank()) {
+                    if (cText.isNotBlank() || pText.isNotBlank() || aText.isNotBlank()) {
                         TextButton(onClick = {
                             scope.launch {
                                 Store.update(immediate = true) {
                                     it.settings.sysPromptCommon = ""
                                     it.settings.sysPromptPage = ""
+                                    it.settings.sysPromptAsset = ""
                                 }
                                 onNotify("已恢复内置默认系统提示词")
                                 onRefresh()
                             }
-                        }) { Text("两段都恢复内置默认") }
+                        }) { Text("三段都恢复内置默认") }
                     }
                 }
             }
@@ -3335,23 +3343,39 @@ private fun SettingsTab(
         PromptLibraryDialog(context, onClose = { showPrompts = false })
     }
     if (sysEdit != 0) {
-        val isCommon = sysEdit == 1
-        val builtin = if (isCommon) Prompts.sysStyleRulesCommonDefault() else Prompts.sysStyleRulesPageDefault()
+        val kind = sysEdit
+        val builtin = when (kind) {
+            1 -> Prompts.sysStyleRulesCommonDefault()
+            2 -> Prompts.sysStyleRulesPageDefault()
+            else -> Prompts.sysStyleRulesAssetDefault()
+        }
         SysPromptEditDialog(
-            title = if (isCommon) "系统提示词·共用段" else "系统提示词·仅成页段",
-            hint = if (isCommon)
-                "资产立绘与分镜页共用这一份：画法质感、五官比例、参考图分工、默认穿着、装饰密度、禁止裸露。"
-            else
-                "只在分镜页追加：场景真实固有色、光照归属、背景配色与服从主体、细节密度、跨页同装。白底立绘不带这些。",
+            title = when (kind) {
+                1 -> "系统提示词·共用段"
+                2 -> "系统提示词·仅成页段"
+                else -> "系统提示词·场景与道具段"
+            },
+            hint = when (kind) {
+                1 -> "角色资产立绘与分镜页共用这一份：画法质感、五官比例、参考图分工、默认穿着、装饰密度、禁止裸露。"
+                2 -> "只在分镜页追加：场景真实固有色、光照归属、背景配色与服从主体、细节密度、跨页同装。白底立绘不带这些。"
+                else -> "只给场景资产图与道具图：画法质感、场景固有色、光照归属、背景配色与服从主体、细节密度。人物、服装、裸露、跨页同装不带——空镜里出现这些条会诱导模型画人。"
+            },
             builtin = builtin,
-            current = (if (isCommon) settings.sysPromptCommon else settings.sysPromptPage).ifBlank { builtin },
+            current = when (kind) {
+                1 -> settings.sysPromptCommon
+                2 -> settings.sysPromptPage
+                else -> settings.sysPromptAsset
+            }.ifBlank { builtin },
             onSave = { v ->
                 scope.launch {
                     Store.update(immediate = true) {
-                        if (isCommon) it.settings.sysPromptCommon = v.trim()
-                        else it.settings.sysPromptPage = v.trim()
+                        when (kind) {
+                            1 -> it.settings.sysPromptCommon = v.trim()
+                            2 -> it.settings.sysPromptPage = v.trim()
+                            else -> it.settings.sysPromptAsset = v.trim()
+                        }
                     }
-                    onNotify("系统提示词已保存，资产图与分镜图立即按新规则出图")
+                    onNotify("系统提示词已保存，对应图片立即按新规则出图")
                     onRefresh()
                 }
                 sysEdit = 0
@@ -3359,8 +3383,11 @@ private fun SettingsTab(
             onReset = {
                 scope.launch {
                     Store.update(immediate = true) {
-                        if (isCommon) it.settings.sysPromptCommon = ""
-                        else it.settings.sysPromptPage = ""
+                        when (kind) {
+                            1 -> it.settings.sysPromptCommon = ""
+                            2 -> it.settings.sysPromptPage = ""
+                            else -> it.settings.sysPromptAsset = ""
+                        }
                     }
                     onNotify("已恢复该段内置默认")
                     onRefresh()

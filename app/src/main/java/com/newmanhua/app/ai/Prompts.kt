@@ -1231,9 +1231,10 @@ object Prompts {
             "⑤ 判定：把成图与角色资产图并排比对，脸与发型明显不是同一个人、或角色穿上了另一套服装，即为不合格。\n"
     }
 
-    /** 系统内置提示词的用户覆盖值：空＝用内置默认（设置页可查看/修改，改完两侧提示词同时生效） */
+    /** 系统内置提示词的用户覆盖值：空＝用内置默认（设置页可查看/修改，改完对应图片的提示词同时生效） */
     @Volatile var sysPromptCommonOverride: String = ""
     @Volatile var sysPromptPageOverride: String = ""
+    @Volatile var sysPromptAssetOverride: String = ""
 
     /** 块与块之间补换行：常量里有的自带结尾换行、有的没有，直接拼接会黏成一行 */
     private fun joinRules(blocks: List<String>): String =
@@ -1266,6 +1267,25 @@ object Prompts {
         val body = common.trimEnd('\n') + if (pageOnly.isBlank()) "" else "\n" + pageOnly.trimEnd('\n')
         return "【系统硬性要求·全作固定·与画风全文同等效力】\n" + body + "\n"
     }
+
+    /** 内置默认·场景与道具资产段：只留「画法质感 + 场景固有色/光照/背景/细节件数」，
+     *  人物、服装、裸露、跨页同装一律不带——空镜里出现这些条会诱导模型画人，或把白底道具画成有陈设的场景 */
+    fun sysStyleRulesAssetDefault(): String = joinRules(
+        listOf(
+            SHOT_RENDER_FIDELITY, SHOT_SCENE_COLOR, SHOT_LIGHT_BY_SCENE,
+            SHOT_BG_PALETTE, SHOT_BG_SUBORDINATE, SHOT_DETAIL_BRIEF,
+        )
+    )
+
+    /** 场景资产图的系统层：此前场景图只拼画风全文、没有系统条款，于是场景画法只有画风卡一句兜底 */
+    fun sysStyleRulesScene(): String {
+        val body = sysPromptAssetOverride.trim().ifEmpty { sysStyleRulesAssetDefault() }
+        return "【系统硬性要求·全作固定·与画风全文同等效力】\n" + body.trimEnd('\n') + "\n"
+    }
+
+    /** 道具资产图的系统层：白底单件主体，只取画法质感与明度清晰（背景条与「陈设 6~10 件」会与纯白底打架） */
+    fun sysStyleRulesObject(): String =
+        "【系统硬性要求·全作固定·与画风全文同等效力】\n" + SHOT_RENDER_FIDELITY.trimEnd('\n') + "\n"
 
     /** 画风头段：画风全文、无鼻、明度铁律、逐格景别。分镜页把它放在最前，
      *  后面紧跟四肢/头身/上下身，再跟系统总纲——实测四肢条排到总纲之后（第 5~6k 字处）模型直接无视画成肉色五指手。 */
@@ -2064,14 +2084,14 @@ object Prompts {
                 "【唯一画法依据·画风全文】场景的线条、描边、上色技法、光影处理方式与质感严格按下面画风全文执行；配色只取该画风允许的饱和度区间，具体色相一律按场景真实环境色（见【场景配色】条），画风或画风参考图举例的具体色调不外溢到场景；画风未单独写明场景画法时，沿用与人物同一套线条、上色与质感体系，禁止套用写实厚涂默认风格。\n画风全文：\n$style\n"
             else ""
             if (!sheet) {
-                return "$SCENE_NO_PEOPLE${sceneStyleHead}${SCENE_NATURAL_PALETTE_RULE}${SCENE_DETAIL_DENSITY_RULE}漫画场景空镜设定图。场景：$desc。${OBJECT_STYLE_NOTE}画面充满整张画布，边缘到边缘，上下左右不留白边、不加边框。构图完整、光照自然，高清细节。$NO_TEXT"
+                return "$SCENE_NO_PEOPLE${sceneStyleHead}${sysStyleRulesScene()}${SCENE_NATURAL_PALETTE_RULE}${SCENE_DETAIL_DENSITY_RULE}漫画场景空镜设定图。场景：$desc。${OBJECT_STYLE_NOTE}画面充满整张画布，边缘到边缘，上下左右不留白边、不加边框。构图完整、光照自然，高清细节。$NO_TEXT"
             }
             // 最高优先级纯空镜规则前置，防止环境描述里的「学生/老师」或画风参考图带的人物被画进场景资产
-            return "$SCENE_NO_PEOPLE\n" + buildDesktopScenePrompt(style, sanitizeForImage(asset.name), desc.ifBlank { anchor })
+            return "$SCENE_NO_PEOPLE\n" + sysStyleRulesScene() + buildDesktopScenePrompt(style, sanitizeForImage(asset.name), desc.ifBlank { anchor })
         }
         if (!sheet) {
-            return "漫画道具设定图，单个主体居中，白底。道具：$desc。统一画风：$style。${OBJECT_STYLE_NOTE}高清细节。$NO_TEXT"
+            return "漫画道具设定图，单个主体居中，白底。" + sysStyleRulesObject() + "道具：$desc。统一画风：$style。${OBJECT_STYLE_NOTE}高清细节。$NO_TEXT"
         }
-        return "漫画道具设定图，单张画布分栏版式：\n- 左约 2/3：道具主体大图（3/4 角度展示整体造型，白色纯背景）\n- 右约 1/3：带浅灰小标题的子面板——正面视图、侧面视图、细节特写（材质/纹理/机关）\n- 所有视图为同一道具、同材质同配色同比例；白色纯背景，浅灰细分隔线，面板可印视图小标题（如「正面」「侧面」「细节」），除版式内小标题外不要出现其他文字\n道具：$desc。统一画风（所有视图严格一致）：$style。${OBJECT_STYLE_NOTE}高清细节。"
+        return sysStyleRulesObject() + "漫画道具设定图，单张画布分栏版式：\n- 左约 2/3：道具主体大图（3/4 角度展示整体造型，白色纯背景）\n- 右约 1/3：带浅灰小标题的子面板——正面视图、侧面视图、细节特写（材质/纹理/机关）\n- 所有视图为同一道具、同材质同配色同比例；白色纯背景，浅灰细分隔线，面板可印视图小标题（如「正面」「侧面」「细节」），除版式内小标题外不要出现其他文字\n道具：$desc。统一画风（所有视图严格一致）：$style。${OBJECT_STYLE_NOTE}高清细节。"
     }
 }

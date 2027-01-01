@@ -209,6 +209,8 @@ data class Settings(
     var sysPromptCommon: String = "",
     /** 系统内置提示词·仅成页段（空＝用内置默认）：场景色/光照/背景/细节密度/跨页同装，白底立绘不带 */
     var sysPromptPage: String = "",
+    /** 系统内置提示词·场景与道具资产段（空＝用内置默认）：画法质感/场景固有色/光照/背景/细节件数，人物相关条不带 */
+    var sysPromptAsset: String = "",
 ) {
     companion object {
         const val DEFAULT_STYLE =
