@@ -1613,6 +1613,18 @@ object Prompts {
             "【黑圆球手的位置·最高优先级】黑圆球手必须位于黑细线手臂末端、且与躯干明确分离：手臂要画出长度与走向（垂在身侧、抬到胸前、指向对方都要先从肩部长出一条线），黑圆球与衣服之间必须留出可见空隙或叠在衣服外侧的轮廓上，绝不允许一颗黑球直接贴在胸口、肚子上或衣襟中间看起来像纽扣/贴片；凡是手必须碰到身体的动作（拉衣襟、捂嘴、抱胸、按胸口），也必须让黑细线手臂从肩部绕出、这条线一眼能看见连到那颗球，球只落在衣物轮廓的边缘而不是躯干正中央；抱臂动作只允许「黑细线手臂交叠、黑圆球落在手臂上」并同样要与躯干离开，不得压进衣服里。\n"
     }
 
+    /** 角色资产图专用：黑圆球手必须整颗露在袖口之外。
+     *  起因（实测）：2K 纯文生图单遍出「陆承舟」时，黑圆球被袖口边缘遮住一半、缩成椭圆嵌在袖内，
+     *  看着像袖口里一团黑而不是一颗球；分镜图里手常要拿道具、插兜、被动作遮挡，不追求「整颗露出」，
+     *  故本条**只挂在角色资产图**，分镜图不加（用户口径：资产图要露出，分镜图不要这条硬约束）。 */
+    fun ballExposedRule(style: String): String {
+        if (!isStickFigureStyle(style)) return ""
+        return "【黑圆球手必须整颗露出袖口·角色资产图专用·最后执行】① 每只手的黑圆球都必须落在袖口下沿之外：球心在袖口线以下，球的上下左右轮廓完整可见，" +
+            "严禁被袖口、袖缘、袖衩、飘带、垂纱、衣襟或袖子本身遮住任何一半，严禁缩成袖口内的椭圆、半圆或一团黑色阴影；" +
+            "② 袖口与黑圆球之间允许露出一小段黑细线手腕，但不得让布料包住球；③ 球径约等于头宽的 1/6~1/5，两只球大小一致、圆度一致，纯黑实心、无分块、无金属护片、无高光分片；" +
+            "④ 若角色双手交叠、插兜或被衣物遮挡，改为自然垂放身侧或微微离开躯干，保证至少两只手都整颗可见——资产图就是给分镜与后续所有出图定画法的样板，手被遮住等于没定义火柴肢。\n"
+    }
+
     /** 紧贴【画面】的头身硬约束：头身规则放在长前缀里时，多人全身同框会漂到 5.5 头身（实测）。
      *  这里把头身换算成「头高占全身百分之几」，比「4~4.5 头身」更容易被模型当尺寸约束执行 */
     /** 眼型硬约束：半 Q 画风默认会把眼睛画成正圆大玻璃球＋大片高光，与参考页（横向椭圆眼、
@@ -2155,7 +2167,7 @@ object Prompts {
             val proportionRule = bodyProportionRule(style, costume = "", minHeads = characterMinHeads("$anchor $desc ${asset.brief.orEmpty()}"))
             val decorTail = "\n\n【成图自检·服装款式·最后执行】核对剪裁轮廓：领型、袖型、衣长、下装类型、腰线位置是否与角色设定的款式一致；画风的装饰密度只允许把材质画细（织纹、缝线、刺绣针脚、纽扣、蕾丝与缎带层数），不得据此加蕾丝大领、裙撑、束腰、披帛、肩章、长手套或把长裤改成裙。轮廓与设定不一致就重画。"
             if (!sheet) {
-                return "${proportionRule}${sysStyleRules(style, forPage = false)}${limbHardLine(style)}\n${mixedStyleRule(style, "全身")}${portraitPropLine(style)}【单人白底立绘·版式·最高优先级】整张图只画这一个角色的一张全身正面立绘，居中竖构图，头顶留白约 8%、脚底到画布底部留白，人物完整入画不裁切；背景必须是纯白（#FFFFFF）纯色，至多带极淡米白倾向（不深于 #FAF7F2），没有任何渐变、色罩、纹理、投影、地面线、光圈或场景元素，最多允许脚下一小片极淡的接触阴影；背景严禁发灰、发黄成米黄纸色。严禁出现第二个人物、镜像分身、多视图（正面/侧面/背面并列）、分区框、色卡、文字标注、气泡或任何说明文字。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}高清细节。$NO_TEXT$decorTail$QUALITY_SHARP_RULE${FACE_EYE_RULE}"
+                return "${proportionRule}${sysStyleRules(style, forPage = false)}${limbHardLine(style)}\n${mixedStyleRule(style, "全身")}${portraitPropLine(style)}【单人白底立绘·版式·最高优先级】整张图只画这一个角色的一张全身正面立绘，居中竖构图，头顶留白约 8%、脚底到画布底部留白，人物完整入画不裁切；背景必须是纯白（#FFFFFF）纯色，至多带极淡米白倾向（不深于 #FAF7F2），没有任何渐变、色罩、纹理、投影、地面线、光圈或场景元素，最多允许脚下一小片极淡的接触阴影；背景严禁发灰、发黄成米黄纸色。严禁出现第二个人物、镜像分身、多视图（正面/侧面/背面并列）、分区框、色卡、文字标注、气泡或任何说明文字。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}高清细节。$NO_TEXT$decorTail$QUALITY_SHARP_RULE${FACE_EYE_RULE}${ballExposedRule(style)}"
             }
             val extraRules = listOf(mixedSheetRule(style), faceConsistencyRule(style)).filter { it.isNotBlank() }.joinToString("\n")
             val head = if (stick.isNotBlank() || extraRules.isNotBlank() || proportionRule.isNotBlank())
@@ -2167,7 +2179,7 @@ object Prompts {
                 else
                     "\n\n【成图自检·比例·最后执行】出图前按这四条核对整张设定板：① 裤腰在全身高度约一半处，衬衫下摆只到裤腰、不盖住臀部大半；② 裤裆到鞋底这一段，与「下巴到裤腰」那一段长度接近（下半身不许明显长过上半身）；③ 裤管从腰线一路包到鞋口，裤脚下面直接接鞋；④ 头高不小于全身的 1/6.5、头宽约为肩宽一半。哪一条不达标就重画到达标，宁可腿短一点也不能腿长。"
             else ""
-            return head + buildDesktopCharacterSheetPrompt(sanitizeForImage(asset.name), sanitizeForImage(asset.brief.orEmpty()), anchor, style, "3:2") + tail + decorTail
+            return head + buildDesktopCharacterSheetPrompt(sanitizeForImage(asset.name), sanitizeForImage(asset.brief.orEmpty()), anchor, style, "3:2") + tail + decorTail + ballExposedRule(style)
         }
         if (asset.type == "scene") {
             val sceneStyleHead = if (style.isNotBlank())
