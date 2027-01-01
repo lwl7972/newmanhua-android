@@ -788,6 +788,44 @@ private fun PromptLibraryDialog(context: Context, onClose: () -> Unit) {
     )
 }
 
+/** 系统内置提示词编辑：默认值可看可改、可一键恢复；保存后写回 settings 并由 Store 下发给 Prompt 组装层 */
+@Composable
+private fun SysPromptEditDialog(
+    title: String,
+    hint: String,
+    builtin: String,
+    current: String,
+    onSave: (String) -> Unit,
+    onReset: () -> Unit,
+    onClose: () -> Unit,
+) {
+    var text by remember { mutableStateOf(current) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(hint, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "当前 ${text.length} 字（内置默认 ${builtin.length} 字）。留空保存＝恢复内置默认。",
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = text, onValueChange = { text = it },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp, max = 320.dp),
+                    textStyle = MaterialTheme.typography.bodySmall,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { text = builtin }) { Text("载入内置默认", fontSize = 12.sp) }
+                    TextButton(onClick = onReset) { Text("恢复内置默认", fontSize = 12.sp) }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(text) }) { Text("保存") } },
+        dismissButton = { TextButton(onClick = onClose) { Text("取消") } },
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun UpdateDialog(
@@ -3064,6 +3102,8 @@ private fun SettingsTab(
         }
     }
     var showPrompts by remember { mutableStateOf(false) }
+    // 系统内置提示词编辑：0 关；1 共用段（资产+分镜）；2 仅成页段（分镜）
+    var sysEdit by remember { mutableIntStateOf(0) }
     // 对齐 web ModelSelect：任一用途持久化的模型若已停用，仍补进选项避免选中值凭空消失
     fun options(kind: String, vararg currents: String): List<String> {
         val list = Store.data.providers.filter { it.enabled }.flatMap { p ->
@@ -3242,6 +3282,42 @@ private fun SettingsTab(
             ) { Text("清理未引用图片") }
         }
         item {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionHeading("系统内置提示词（画风层总纲）")
+                    HintText("生图时程序自动把这份规则拼在画风全文后面：资产立绘与分镜页共用「共用段」，分镜页再加「仅成页段」。这里可查看与修改，改完两侧同时生效；画风页只改画风本身。")
+                    val cText = settings.sysPromptCommon
+                    val pText = settings.sysPromptPage
+                    val commonLen = remember { Prompts.sysStyleRulesCommonDefault().length }
+                    val pageLen = remember { Prompts.sysStyleRulesPageDefault().length }
+                    Text(
+                        "共用段：${if (cText.isBlank()) "内置默认 · 约 $commonLen 字" else "自定义 · ${cText.length} 字"}",
+                        fontSize = 12.sp,
+                    )
+                    Text(
+                        "仅成页段：${if (pText.isBlank()) "内置默认 · 约 $pageLen 字" else "自定义 · ${pText.length} 字"}",
+                        fontSize = 12.sp,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { sysEdit = 1 }, Modifier.weight(1f)) { Text("共用段") }
+                        OutlinedButton(onClick = { sysEdit = 2 }, Modifier.weight(1f)) { Text("仅成页段") }
+                    }
+                    if (cText.isNotBlank() || pText.isNotBlank()) {
+                        TextButton(onClick = {
+                            scope.launch {
+                                Store.update(immediate = true) {
+                                    it.settings.sysPromptCommon = ""
+                                    it.settings.sysPromptPage = ""
+                                }
+                                onNotify("已恢复内置默认系统提示词")
+                                onRefresh()
+                            }
+                        }) { Text("两段都恢复内置默认") }
+                    }
+                }
+            }
+        }
+        item {
             OutlinedButton(onClick = { showPrompts = true }, Modifier.fillMaxWidth()) { Text("提示词库") }
         }
         item {
@@ -3257,6 +3333,42 @@ private fun SettingsTab(
     }
     if (showPrompts) {
         PromptLibraryDialog(context, onClose = { showPrompts = false })
+    }
+    if (sysEdit != 0) {
+        val isCommon = sysEdit == 1
+        val builtin = if (isCommon) Prompts.sysStyleRulesCommonDefault() else Prompts.sysStyleRulesPageDefault()
+        SysPromptEditDialog(
+            title = if (isCommon) "系统提示词·共用段" else "系统提示词·仅成页段",
+            hint = if (isCommon)
+                "资产立绘与分镜页共用这一份：画法质感、五官比例、参考图分工、默认穿着、装饰密度、禁止裸露。"
+            else
+                "只在分镜页追加：场景真实固有色、光照归属、背景配色与服从主体、细节密度、跨页同装。白底立绘不带这些。",
+            builtin = builtin,
+            current = (if (isCommon) settings.sysPromptCommon else settings.sysPromptPage).ifBlank { builtin },
+            onSave = { v ->
+                scope.launch {
+                    Store.update(immediate = true) {
+                        if (isCommon) it.settings.sysPromptCommon = v.trim()
+                        else it.settings.sysPromptPage = v.trim()
+                    }
+                    onNotify("系统提示词已保存，资产图与分镜图立即按新规则出图")
+                    onRefresh()
+                }
+                sysEdit = 0
+            },
+            onReset = {
+                scope.launch {
+                    Store.update(immediate = true) {
+                        if (isCommon) it.settings.sysPromptCommon = ""
+                        else it.settings.sysPromptPage = ""
+                    }
+                    onNotify("已恢复该段内置默认")
+                    onRefresh()
+                }
+                sysEdit = 0
+            },
+            onClose = { sysEdit = 0 },
+        )
     }
 }
 

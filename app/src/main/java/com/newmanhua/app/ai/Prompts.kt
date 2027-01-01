@@ -1229,21 +1229,40 @@ object Prompts {
             "⑤ 判定：把成图与角色资产图并排比对，脸与发型明显不是同一个人、或角色穿上了另一套服装，即为不合格。\n"
     }
 
+    /** 系统内置提示词的用户覆盖值：空＝用内置默认（设置页可查看/修改，改完两侧提示词同时生效） */
+    @Volatile var sysPromptCommonOverride: String = ""
+    @Volatile var sysPromptPageOverride: String = ""
+
+    /** 块与块之间补换行：常量里有的自带结尾换行、有的没有，直接拼接会黏成一行 */
+    private fun joinRules(blocks: List<String>): String =
+        blocks.filter { it.isNotBlank() }.joinToString("\n") { it.trimEnd('\n') } + "\n"
+
+    /** 内置默认·共用段：角色资产图与分镜图共用同一份（不要在两处各写一遍） */
+    fun sysStyleRulesCommonDefault(): String = joinRules(
+        listOf(
+            SHOT_RENDER_FIDELITY, SHOT_FACE_RATIO, SHOT_NO_CHIBI_CLICHE, REF_SPLIT_RULE,
+            SHOT_REF_FEATURE_EXCLUSION, SHOT_DRESS_RULE, DECOR_DENSITY_SCOPE_RULE, SHOT_MODESTY_RULE,
+        )
+    )
+
+    /** 内置默认·仅成页段：场景色、光照、背景、细节密度、跨页同装；白底立绘不能带这些 */
+    fun sysStyleRulesPageDefault(): String = joinRules(
+        listOf(
+            SHOT_SCENE_COLOR, SHOT_LIGHT_BY_SCENE, SHOT_BG_PALETTE, SHOT_BG_SUBORDINATE,
+            SHOT_DETAIL_BRIEF, SHOT_COSTUME_LOCK,
+        )
+    )
+
     /** 系统硬性要求总纲：全作固定，与画风全文同等效力；**资产图与分镜图共用这一份**，
      *  各自提示词里不再复述（此前四肢/头身/服装/细节/背景各写 3~4 遍，单页白烧上万字）。
-     *  forPage=false 用于资产立绘：去掉只对成页有意义的场景色、光照、背景与头身落点约束。 */
+     *  forPage=false 用于资产立绘：去掉只对成页有意义的场景色、光照、背景与跨页同装约束。 */
     fun sysStyleRules(styleText: String, forPage: Boolean): String {
-        val common = SHOT_RENDER_FIDELITY + SHOT_FACE_RATIO + SHOT_NO_CHIBI_CLICHE +
-            REF_SPLIT_RULE + SHOT_REF_FEATURE_EXCLUSION + SHOT_DRESS_RULE +
-            DECOR_DENSITY_SCOPE_RULE + SHOT_MODESTY_RULE
-        // 四肢与头身%不放总纲：埋在长前缀里时配角会退回写实手脚、多人同框会漂 5.5 头身，
-        // 这两条必须紧贴【画面】（分镜）与版式行（资产），由各自的组装函数各带一次。
-        // 「背景要画 6~10 件陈设」「跨页同装」只对成页成立，白底立绘带进去会与纯白背景打架
-        val pageOnly = if (forPage)
-            SHOT_SCENE_COLOR + SHOT_LIGHT_BY_SCENE + SHOT_BG_PALETTE + SHOT_BG_SUBORDINATE +
-                SHOT_DETAIL_BRIEF + SHOT_COSTUME_LOCK
-        else ""
-        return "【系统硬性要求·全作固定·与画风全文同等效力】\n" + common + pageOnly
+        val common = sysPromptCommonOverride.trim().ifEmpty { sysStyleRulesCommonDefault() }
+        // 四肢与头身%不在总纲里：埋在长前缀中时配角会退回写实手脚、多人同框会漂 5.5 头身，
+        // 这两条必须紧贴【画面】（分镜）与版式行（资产），由各自的组装函数各带一次
+        val pageOnly = if (forPage) sysPromptPageOverride.trim().ifEmpty { sysStyleRulesPageDefault() } else ""
+        val body = common.trimEnd('\n') + if (pageOnly.isBlank()) "" else "\n" + pageOnly.trimEnd('\n')
+        return "【系统硬性要求·全作固定·与画风全文同等效力】\n" + body + "\n"
     }
 
     fun shotStyleEnforcementPrefix(styleText: String): String {
@@ -1514,7 +1533,7 @@ object Prompts {
      *  配角或穿长裤长袖的角色退回写实手脚（实测用户第 1 页三人同框出现写实手） */
     fun limbHardLine(styleText: String): String {
         if (!isStickFigureStyle(styleText)) return ""
-        return "【本页四肢·硬约束·逐格逐角色核对】本页所有角色一律：手＝肢端一颗实心纯黑圆球（没有手指、手掌、指甲、指节、指缝与任何肉色）+ 手臂＝单根等粗纯黑细线；" +
+        return "【本页四肢·硬约束·逐格逐角色核对】先明确「火柴肢」的定义：角色本体是正常人（有完整的头、脖、躯干、肩、胯与正常头身比，衣服穿在身上有体积感），只有四肢被画成黑细线＋黑圆球；严禁把整个人物画成细棍火柴人（没有躯干体积、头直接连到手臂、身体也变成一根黑线）。本页所有角色一律：手＝肢端一颗实心纯黑圆球（没有手指、手掌、指甲、指节、指缝与任何肉色）+ 手臂＝单根等粗纯黑细线；" +
             "露出的腿＝单根等粗纯黑细线，脚＝实心纯黑圆球；鞋按设定颜色画成简化整块鞋形（设定为黑鞋＝纯黑，白球鞋＝纯白），不画鞋带、鞋底纹、鞋垫、袜子，不露肉色脚背与脚趾；黑圆球手就是赤裸的手本身，绝不允许把黑圆球画成黑手套、黑拳套、护腕、袖套或连指手套——不得出现手套口、手套分指、黑圆球与手腕之间的手套边缘线；" +
             "长袖只到袖口，袖口以下仍必须是黑细线手臂接黑圆球手；长裤长裙只改变覆盖长度，绝不画成写实手臂、五指手、肉色腿脚、鞋里露出的肉色脚背。" +
             "下装长度按款式画全，不许用「裤脚＋细长黑线小腿」冒充腿：长裤（西裤/运动长裤/打底裤）从腰线一路包到鞋面、裤脚落在黑圆球脚上方，绝不截在大腿或膝上；短裤画到大腿中段；及膝裤、七分裤、灯笼裤、百慕大短裤这类中长款必须画到膝下或小腿中段，不得停在膝盖上；短裙画在膝上，到踝的长裙与连衣裙画到小腿下端或踝部，裙摆以下接黑细线腿与黑圆球脚。" +

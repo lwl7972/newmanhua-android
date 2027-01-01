@@ -3,6 +3,7 @@ package com.newmanhua.app.data
 import android.content.Context
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import com.newmanhua.app.ai.Prompts
 import com.newmanhua.app.model.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +59,7 @@ object Store {
             // 配置损坏时先备份原文件再回退内置配置，绝不静默覆盖用户数据；最多保留 2 份损坏备份
             if (corrupt) backupCorruptFile()
             data = loaded ?: builtin
+            syncSysPrompts()
             // 启动自愈（对齐 web index.ts）：队列在内存中，进程被杀后遗留的 generating 状态永远不会有任务更新，
             // 统一置为 error，避免资产/页永久卡在「生成中…」
             var stuck = 0
@@ -89,6 +91,12 @@ object Store {
             ImageRepo.gc(data.collectRefs())
             withContext(Dispatchers.Main) { ready.value = true }
         }
+    }
+
+    /** 系统内置提示词覆盖值下发给 Prompt 组装层：设置页改完立刻对资产图与分镜图同时生效 */
+    private fun syncSysPrompts() {
+        Prompts.sysPromptCommonOverride = data.settings.sysPromptCommon
+        Prompts.sysPromptPageOverride = data.settings.sysPromptPage
     }
 
     /** 备份损坏的 store.json，保留最近 2 份供用户/排查恢复 */
@@ -358,6 +366,7 @@ object Store {
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 block(data)
+                syncSysPrompts()
                 version.intValue++
                 schedulePersist(immediate)
             }

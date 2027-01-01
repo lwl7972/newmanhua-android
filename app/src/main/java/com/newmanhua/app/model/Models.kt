@@ -205,6 +205,10 @@ data class Settings(
     var fastPageModel: Boolean = false,
     /** 参考图资产更新（重出图/改提示词）后，自动重画受影响的分镜页；关掉则只在页面上标记「待重画」 */
     var autoRedrawPages: Boolean = true,
+    /** 系统内置提示词·共用段（空＝用内置默认）：角色资产图与分镜图共用这一份，在设置页可查看修改 */
+    var sysPromptCommon: String = "",
+    /** 系统内置提示词·仅成页段（空＝用内置默认）：场景色/光照/背景/细节密度/跨页同装，白底立绘不带 */
+    var sysPromptPage: String = "",
 ) {
     companion object {
         const val DEFAULT_STYLE =
