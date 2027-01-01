@@ -25,7 +25,9 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.newmanhua.app.ai.analyzeStyleFromImages
 import com.newmanhua.app.ai.StyleAnalysis
+import com.newmanhua.app.ai.downloadSceneSample
 import com.newmanhua.app.ai.downloadStyleRef
+import com.newmanhua.app.ai.generateSceneSample
 import com.newmanhua.app.ai.generateStyleRef
 import com.newmanhua.app.ai.isSupportedImage
 import com.newmanhua.app.ai.Prompts
@@ -52,6 +54,7 @@ fun StylesTab(
     var confirmClearRef by remember { mutableStateOf<Style?>(null) }
     var viewer by remember { mutableStateOf<Pair<String, String?>?>(null) }
     var uploadRefFor by remember { mutableStateOf<Style?>(null) }
+    var uploadSceneFor by remember { mutableStateOf<Style?>(null) }
     // 对齐 web StylesPage 的 styleRefTask：参考图生成中/失败状态展示
     var refBusy by remember { mutableStateOf<String?>(null) }
     var refError by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -87,19 +90,28 @@ fun StylesTab(
     val pickRefImage = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val uri = result.pickedUris().firstOrNull()
         val target = uploadRefFor
+        val sceneTarget = uploadSceneFor
         uploadRefFor = null
-        if (uri == null || target == null) return@rememberLauncherForActivityResult
+        uploadSceneFor = null
+        if (uri == null || (target == null && sceneTarget == null)) return@rememberLauncherForActivityResult
         scope.launch {
             try {
                 val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                     ?: throw IllegalStateException("读取图片失败")
-                val stored = ImageRepo.save(bytes, "styles", "styleref_${target.id}")
+                val id = (target ?: sceneTarget)!!.id
+                val stored = ImageRepo.save(bytes, "styles", if (sceneTarget != null) "scenesample_$id" else "styleref_$id")
                 Store.update { d ->
-                    val s = d.styles.find { it.id == target.id } ?: return@update
-                    s.refImage?.let { ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(it))) }
-                    s.refImage = stored
+                    val s = d.styles.find { it.id == id } ?: return@update
+                    if (sceneTarget != null) {
+                        s.sceneSampleImage?.let { ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(it))) }
+                        s.sceneSampleImage = stored
+                    } else {
+                        s.refImage?.let { ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(it))) }
+                        s.refImage = stored
+                    }
                 }
-                onRefresh(); onNotify("已上传画风参考图：${target.name}")
+                onRefresh()
+                onNotify(if (sceneTarget != null) "已上传场景样张：${(sceneTarget).name}" else "已上传画风参考图：${(target)!!.name}")
             } catch (e: Exception) {
                 onNotify("上传失败：${e.message?.take(120)}")
             }
@@ -278,6 +290,41 @@ fun StylesTab(
                             )) { Text(if (s.useRefImage) "直传：开" else "直传：关") }
                             if (s.refImage != null) {
                                 TextButton(onClick = { confirmClearRef = s }) { Text("清空参考图") }
+                            }
+                            // 场景样张：与人物样张拆开——空镜的画法锚单独一张，人物样张不再带场景块
+                            TextButton(onClick = { uploadSceneFor = s; pickRefImage.launch(albumPickIntent(context, multiple = false)) }) {
+                                Text(if (s.sceneSampleImage == null) "上传场景样张" else "换场景样张", fontSize = 12.sp)
+                            }
+                            TextButton(onClick = {
+                                if (s.prompt.isBlank()) { onNotify("该画风还没有描述提示词，请先编辑"); return@TextButton }
+                                onNotify("将生成「${s.name}」的场景样张：纯文生图的无人空镜，只用来做空镜的画法锚，与人物样张互不干扰")
+                                runTask("生成场景样张") { p ->
+                                    refBusy = s.id
+                                    try {
+                                        generateSceneSample(s.id, onProgress)
+                                        onRefresh()
+                                        onNotify("场景样张已生成：${s.name}")
+                                    } catch (e: Exception) {
+                                        refError = s.id to (e.message?.take(120) ?: "未知错误")
+                                        throw e
+                                    } finally {
+                                        refBusy = null
+                                    }
+                                }
+                            }, enabled = refBusy != s.id) { Text(if (refBusy == s.id) "生成中…" else "生成场景样张", fontSize = 12.sp) }
+                            if (!s.pendingSceneUrl.isNullOrBlank()) {
+                                TextButton(onClick = {
+                                    runTask("下载场景样张") { p ->
+                                        refBusy = s.id
+                                        try {
+                                            val ok = downloadSceneSample(s.id, onProgress)
+                                            onRefresh()
+                                            onNotify(if (ok) "场景样张已取回：${s.name}" else "仍取不到，链接已保留")
+                                        } finally { refBusy = null }
+                                    }
+                                }, colors = ButtonDefaults.textButtonColors(contentColor = AppColors.accentLight)) {
+                                    Text(if (refBusy == s.id) "取图中…" else "下载场景样张", fontSize = 12.sp)
+                                }
                             }
                             // 参考图已生成但 CDN 在该网络取不回：链接存在画风上，换网络后一键重取，不重新出图
                             if (!s.pendingRefUrl.isNullOrBlank()) {

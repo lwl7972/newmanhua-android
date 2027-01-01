@@ -156,6 +156,8 @@ data class Style(
      *  起因：人物样张的下方场景块无论怎么约束都会出照片级质感，空镜照它对齐就成写实摄影；
      *  这块专门给场景/道具资产（以及分镜）当画法锚，只取线条、上色、质感、饱和度，不取它的建筑与陈设。 */
     var sceneSampleImage: String? = null,
+    /** 场景样张已生成但当下取不回时的链接（与 pendingRefUrl 同一套口径，网络恢复后一键重取） */
+    var pendingSceneUrl: String? = null,
     /** 高还原模式：开启后资产生图与分镜生图会把本画风参考图一并直传生图模型；
      *  默认关闭以对齐 web 口径（画风只由提示词文字约束） */
     var useRefImage: Boolean = false,

@@ -632,7 +632,7 @@ suspend fun generateAssetImage(
     val sceneBlockUri = if (asset.type == "scene" || asset.type == "prop")
         (sceneSampleUri ?: Store.styleSceneBlockUriOf(activeStyle)) else null
     if ((asset.type == "scene" || asset.type == "prop") && styleUriNow != null && sceneBlockUri == null)
-        onProgress("提示：当前画风样张是纯人物白底，没有场景画法块，场景/道具只能按画风文字上色；到「画风」页点「生成参考图」重出一张含场景块的样本板，画法才会跟画风")
+        onProgress("提示：当前画风没有「场景样张」，场景/道具只能按画风文字上色；到「画风」卡片点「生成场景样张」（或上传一张同画风的空镜），空镜就会跟画风")
     val assetStyleRef: String? = if (asset.type == "character") (Store.stylePersonBlockUriOf(activeStyle) ?: styleUriNow) else sceneBlockUri
     // 可选高还原模式：画风卡片开启「参考图直传」时，把画风样张（或无身份图时的画法切片）追加到 refs 末尾
     // 场景资产只取线条/上色/配色/光影/质感，剔除头身比、五官、四肢等人物专属规则，避免稀释纯空镜与画法提取
@@ -797,7 +797,7 @@ suspend fun generatePageImage(
     val styleBoardUri = if (styleRefCandidate != null)
         (pageSceneSample ?: Store.styleSceneBlockUriOf(activeStyle)) else null
     if (styleRefCandidate != null && styleBoardUri == null)
-        onProgress("提示：当前画风样张里没有场景画法块（纯人物白底样张），为避免把样张里那个人画进分镜，本次不附画风样张；到「画风」页点「生成参考图」重出样本板后即可附带")
+        onProgress("提示：当前画风没有「场景样张」，为避免把人物样张里的人画进分镜，本次不附画风样张；到「画风」卡片点「生成场景样张」后即可附带")
     val (provider, imageModel) = resolveModel(settings.pageModel.ifBlank { settings.imageModel }, "image")
     val maxRefs = provider.modelCaps[imageModel]?.maxRefs ?: 4
     // 可选高还原模式：仅为画风参考图预留 1 个名额，不能额外压缩资产参考图数量——

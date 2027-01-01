@@ -263,7 +263,26 @@ object ImageRepo {
         return try {
             val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
             val full = android.graphics.BitmapFactory.decodeFile(f.absolutePath, opts) ?: return null
-            val keepH = (full.height * topFraction.coerceIn(0.5f, 0.9f)).toInt().coerceIn(2, full.height)
+            // 新样张＝单人全身立绘（整张图不分区）：先看下方 25% 是不是整片留白。
+            // 是 → 就是单区样张，绝不能裁掉 30%（那会把腿和黑圆球脚切掉）；不是 → 老版「上人物＋下场景」样本板，按比例裁掉下方场景块。
+            val bandTop = (full.height * 0.75f).toInt().coerceIn(0, full.height - 1)
+            var nearWhite = 0; var sampled = 0
+            val stepX = maxOf(1, full.width / 48); val stepY = maxOf(1, (full.height - bandTop) / 24)
+            var yy = bandTop
+            while (yy < full.height) {
+                var xx = 0
+                while (xx < full.width) {
+                    val c = full.getPixel(xx, yy)
+                    val lum = ((c shr 16 and 0xFF) * 299 + (c shr 8 and 0xFF) * 587 + (c and 0xFF) * 114) / 1000
+                    if (lum > 236) nearWhite++
+                    sampled++
+                    xx += stepX
+                }
+                yy += stepY
+            }
+            val singleZone = sampled > 0 && nearWhite * 100 / sampled >= 88
+            val keepH = if (singleZone) full.height
+            else (full.height * topFraction.coerceIn(0.5f, 0.9f)).toInt().coerceIn(2, full.height)
             val cropped = android.graphics.Bitmap.createBitmap(full, 0, 0, full.width, keepH)
             val maxSide = maxOf(cropped.width, cropped.height)
             val scale = if (maxSide <= maxEdge) 1f else maxEdge.toFloat() / maxSide

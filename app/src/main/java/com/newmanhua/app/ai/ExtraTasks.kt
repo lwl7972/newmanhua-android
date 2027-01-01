@@ -866,6 +866,56 @@ suspend fun downloadStyleRef(styleId: String, onProgress: (String) -> Unit): Boo
     }
 }
 
+/** 生成该画风的「场景样张」（无人空镜画法锚）：纯文生图，不传任何参考图，避免把人物样张带进来 */
+suspend fun generateSceneSample(styleId: String, onProgress: (String) -> Unit): String = withContext(Dispatchers.IO) {
+    val style = Store.data.styles.find { it.id == styleId } ?: throw IllegalStateException("画风不存在")
+    if (style.prompt.isBlank()) throw IllegalStateException("该画风还没有描述提示词，请先编辑")
+    val settings = Store.data.settings
+    val (provider, model) = resolveModel(settings.refModel.ifBlank { settings.imageModel }, "image")
+    onProgress("生成场景样张「${style.name}」（无人空镜，纯文生图）")
+    val prompt = Prompts.buildSceneSamplePrompt(style.name, style.prompt, style.negative, style.costume)
+    val path = try {
+        retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
+            generateImage(provider, model, prompt, settings.imageSize, "3:2",
+                emptyList(), "styles", "scene_${style.id}_${style.name}")
+        }
+    } catch (e: DownloadFailedException) {
+        onProgress("场景样张已生成，但图片链接当前取不到：${e.url}")
+        onProgress("已保存该链接：换网络后在画风卡片点「下载场景样张」重取（不会重新出图、不再扣额度）")
+        Store.update { d -> d.styles.find { it.id == styleId }?.let { it.pendingSceneUrl = e.url } }
+        throw IllegalStateException("场景样张已生成但图片下载取不回（链接已保存）：换网络后点「下载场景样张」重取")
+    }
+    val old = style.sceneSampleImage
+    Store.update { d ->
+        d.styles.find { it.id == styleId }?.let { it.sceneSampleImage = path; it.pendingSceneUrl = null }
+    }
+    if (old != null && old != path) ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(old)))
+    path
+}
+
+/** 按已保存链接重取场景样张（不重新生成） */
+suspend fun downloadSceneSample(styleId: String, onProgress: (String) -> Unit): Boolean = withContext(Dispatchers.IO) {
+    val style = Store.data.styles.find { it.id == styleId } ?: run { onProgress("画风不存在"); return@withContext false }
+    val url = style.pendingSceneUrl?.takeIf { it.isNotBlank() } ?: run {
+        onProgress("「${style.name}」没有待下载的场景样张链接"); return@withContext false
+    }
+    onProgress("正在按链接取场景样张：「${style.name}」")
+    val old = style.sceneSampleImage
+    try {
+        val bytes = fetchUrlBytes(url)
+        val path = ImageRepo.save(bytes, "styles", "url_scene_${style.id}_${style.name}")
+        Store.update { d ->
+            d.styles.find { it.id == styleId }?.let { it.sceneSampleImage = path; it.pendingSceneUrl = null }
+        }
+        if (old != null && old != path) ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(old)))
+        onProgress("「${style.name}」场景样张下载完成")
+        true
+    } catch (e: Exception) {
+        onProgress("「${style.name}」仍取不到：${e.message?.take(200) ?: "网络不可达"}；链接已保留")
+        false
+    }
+}
+
 /** 参考图已更新、需要重画的分镜页 id（只算已出图、且记录了版本快照的页） */
 fun staleRedrawPages(projectId: String? = null): List<String> {
     val data = Store.data.project(projectId)?.data ?: return emptyList()
