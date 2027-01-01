@@ -636,7 +636,7 @@ object Prompts {
         else ""
         val single = panelCount == 1 || (panelCount <= 0 && !Regex("第\\s*[2-9一二三四]\\s*格").containsMatchIn(desc))
         val layoutRule = if (single) SINGLE_PANEL_RULE
-        else "\n【格数】恰好 ${panelCount.coerceAtLeast(1)} 格，从上到下竖排，格间极细深色线分隔，无白边、页边距或分格框增减，顺序与描述词一致。"
+        else "\n【格数】恰好 ${panelCount.coerceAtLeast(1)} 格，从上到下竖排，格间极细深色线分隔，无白边、页边距或分格框增减，顺序与描述词一致；下面【按格序排字】已经逐格点名（一格一条文字，个别格只有画面没有文字），格数与那里的格号数量必须完全相等，不许合并、不许拆分、不许增减页尾空格。"
         val textRule = "\n【文字】只画【按格序排字】里逐格标出的旁白/台词/心声，逐字完整、一条不落不多；旁白入纯白底黑描边圆角矩形字幕框、台词入纯白底黑描边气泡、心声入纯白云朵虚线气泡；白底黑字每行≤10字、不遮挡面部、不越界，整体在横向8%~92%、纵向8%~92%安全区内；禁止米黄底、花纹框、其他文字、标题、水印、英文日文韩文；【道具与屏幕】手机、平板、电脑、告示牌、招牌、病历、药盒等道具与屏幕上禁止出现任何可读文字、姓名、号码、时间、应用名、图标标签或来电界面字样，只许画图形化的界面块（头像占位圆、红绿按钮等），不得写字（实测模型会自己在通话界面写「某人 00:12」）。本条气泡与字幕规则优先于画风负面约束里涉及气泡、对话框、字幕、文字的条目：即使画风负面约束写了「不要气泡」「不要文字」，台词、心声、旁白仍必须按本条画出。"
         val qualityRule = "\n【画质】高清，线稿锐利、文字清晰。"
         // FJC 在「有花纹」风格下写出「带花纹边框的方框」，生图阶段覆盖为纯白简洁字幕框，避免花纹大框
@@ -1033,7 +1033,13 @@ object Prompts {
         // ② 画面描述里自带的「画面气泡样式呈现台词：「…」」会把台词二次塞进不该有它的格，
         // 文字既已在【格内文字】里钉死，就得从画面段里清掉。
         val panelScenes = panelSceneTexts(page)
-        val perPanel = page.panels.mapIndexed { i, pn ->
+        // 【格数＝文字条数】用户口径是「一句一格」：一格只放一条旁白/台词/心声。
+        // 原实现按 page.panels 出一格、把该格多条文字塞进同一格，版式段写 3 格而排字段列 5 条时，
+        // 模型会自己按文字数出 5 格（实测两套画风的分镜都是这样），格数与排字互相打架。
+        // 现在先把「面板×文字」摊平成格：一条文字一段（同一面板的多个文字各自成格、共用该面板的画面），
+        // 没有文字的面板保留一格只画画面，格数一律以摊平结果为准。
+        val cellText = mutableListOf<Pair<Int, String>>()
+        for ((i, pn) in page.panels.withIndex()) {
             val items = pn.bubbles.mapNotNull { b ->
                 val raw = stripBannedMarks(b.text).trim()
                 val t = raw.removeSurrounding("「", "」").removeSurrounding("『", "』")
@@ -1045,17 +1051,22 @@ object Prompts {
                     else -> "台词气泡（纯白底黑描边）一条 → 「$t」"
                 }
             }
+            if (items.isEmpty()) cellText += i to "" else items.forEach { cellText += i to it }
+        }
+        val perPanel = cellText.mapIndexed { idx, (pi, item) ->
+            val pn = page.panels[pi]
             // 画面词做安全改写（血腥/尸体/体液类会被上游拦截），文字本身一字不动
-            val scene = SafetySoften.apply(stripDialogueFromDesc(panelScenes.getOrElse(i) { "" }))
-            val costume = SafetySoften.apply(panelCostumeLine(page, pn, data, panelScenes.getOrElse(i) { "" }, carriedOutfit(data, page.id)))
-            "第${i + 1}格（自上而下第${i + 1}格）｜画面：${scene.ifEmpty { "按本格剧情绘制" }}$costume｜格内文字：" +
-                (if (items.isEmpty()) "无，这一格不画任何文字框" else items.joinToString(" ＋ "))
+            val scene = SafetySoften.apply(stripDialogueFromDesc(panelScenes.getOrElse(pi) { "" }))
+            val costume = SafetySoften.apply(panelCostumeLine(page, pn, data, panelScenes.getOrElse(pi) { "" }, carriedOutfit(data, page.id)))
+            "第${idx + 1}格（自上而下第${idx + 1}格）｜画面：${scene.ifEmpty { "按本格剧情绘制" }}$costume｜格内文字：" +
+                (if (item.isEmpty()) "无，这一格不画任何文字框" else item)
         }.joinToString("\n")
-        val totalText = page.panels.sumOf { pn -> pn.bubbles.count { it.text.isNotBlank() } }
+        val totalText = cellText.count { it.second.isNotEmpty() }
+        val cellCount = cellText.size
         // 画面段去掉台词/旁白子句：文字唯一来源是下面的【按格序排字】（改台词旁白后画面段不会再带旧文）
         val finalDesc = SafetySoften.apply(stripDialogueFromDesc(stripBannedMarks(desc))) +
             "\n【按格序排字·每条文字只属于它那一格】\n" + perPanel +
-            "\n【排字铁律】全页文字共 $totalText 条，只画上面逐格标出的这些字，一个不多一个不少：每条文字的座位在上一行已经钉死——禁止换格、禁止并格、禁止把两格文字塞进同一个气泡、禁止漏画，禁止把旁白当引子省略（旁白同样单独成框）。" +
+            "\n【排字铁律】全页文字共 $totalText 条、共 $cellCount 格（一格一条文字，无文字的格只画画面），只画上面逐格标出的这些字，一个不多一个不少：每条文字的座位在上一行已经钉死——禁止换格、禁止并格、禁止把两格文字塞进同一个气泡、禁止漏画，禁止把旁白当引子省略（旁白同样单独成框）。" +
             "文字框在该格内的位置由你按构图自行安排：选空白处安放，别压住脸、手与关键道具，也别越出该格边界；位置自由，但格属不能变。" +
             "\n【人物在格内的尺寸·不许画小】中景/全景/全身格：人物（含头发）高度占该格画面高度的 55%~85%，同一格的次要角色按透视略小但不得低于格高 45%；严禁把人物画成缩在画面一角的小人、也不得把人物画到越出格线；近景与特写按景别正常取景，头肩占满宽度。人物体型用画风写明的头身比，与角色资产图同一套比例，不得因为格子小而把角色画成幼童。" +
             "\n$QUALITY_SHARP_RULE" +
@@ -1067,7 +1078,7 @@ object Prompts {
             sanitizeForImage(finalDesc),
             settings.imageRatio.ifEmpty { "3:4" },
             markedWords.isNotEmpty(),
-            panelCount = page.panels.size,
+            panelCount = cellCount,
         )
     }
 
