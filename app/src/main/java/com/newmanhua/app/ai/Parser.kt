@@ -1023,12 +1023,46 @@ suspend fun generatePageImage(
     }
     // 安全改写只作用在「画面」段（见 Prompts.autoPagePrompt），气泡里的原文一字不动；
     // 若仍被拦截，说明触发点不在画面词，直接抛错（可用手改提示词处理），绝不改写台词
+    // 请求体大小：提示词字数 + 参考图编码体积。上游对超大请求体直接 400「消息过长」，
+    // 这里先把体量打出来，超了就自动把参考图压小重发一次（内容不变，只是重采样）。
+    val refKb = refs.sumOf { it.length } / 1024
+    onProgress("第 ${pageIdx + 1} 页请求：提示词 ${prompt.length} 字（画风 ${styleText.length} 字）· 参考图 ${refs.size} 张约 $refKb KB")
+    var shrunk = false
+    fun shrinkRefs(smallEdge: Int, q: Int): MutableList<String> {
+        val out = mutableListOf<String>()
+        for (a in boundAssets) {
+            if (out.size >= assetMaxRefs) break
+            val uri = a.image?.let { ImageRepo.dataUriForRef(it, smallEdge, q) } ?: continue
+            out.add(uri)
+        }
+        for ((u, _) in styleUris) {
+            // 样张同样按小图重采样
+            val small = runCatching { ImageRepo.dataUriForRef(u, smallEdge, q) }.getOrNull() ?: u
+            out.add(small)
+        }
+        return out
+    }
     val image = retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
-        generateImage(
-            provider, imageModel, prompt, settings.imageSize, pageRatio,
-            refs, "pages", "page_${String.format("%02d", pageIdx + 1)}_$pageId",
-            expectedRatio = pageRatio,
-        )
+        try {
+            generateImage(
+                provider, imageModel, prompt, settings.imageSize, pageRatio,
+                refs, "pages", "page_${String.format("%02d", pageIdx + 1)}_$pageId",
+                expectedRatio = pageRatio,
+            )
+        } catch (e: Exception) {
+            val msg = e.message.orEmpty()
+            val tooLong = !shrunk && (msg.contains("过长") || msg.contains("too long", true) ||
+                msg.contains("too_large", true) || msg.contains("request_too_large", true))
+            if (!tooLong) throw e
+            shrunk = true
+            val small = shrinkRefs(768, 72)
+            onProgress("上游判「消息过长」(${refKb} KB)：把 ${small.size} 张参考图压到 768 长边重发一次（构图与描述不变）")
+            generateImage(
+                provider, imageModel, prompt, settings.imageSize, pageRatio,
+                small, "pages", "page_${String.format("%02d", pageIdx + 1)}_$pageId",
+                expectedRatio = pageRatio,
+            )
+        }
     }
     Store.update { st ->
         val pg = st.project(projectId)?.data?.pages?.find { it.id == pageId }

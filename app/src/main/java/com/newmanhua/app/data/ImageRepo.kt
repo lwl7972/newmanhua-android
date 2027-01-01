@@ -219,15 +219,13 @@ object ImageRepo {
      *  多参考图（画风 + 角色 + 场景 + 分镜）同时编码时极易 OOM/卡顿。 */
     /** 直传参考图的编码参数：maxEdge 为长边上限，quality 为 JPEG 质量。
      *  角色/场景资产参考图用 1280/q88 足够；画风参考图是「画法锚」，细线与颗粒必须留住，用 1600/q90 */
-    fun dataUriForRef(ref: String?, maxEdge: Int = 1280, quality: Int = 88): String? {
+    fun dataUriForRef(ref: String?, maxEdge: Int = 1152, quality: Int = 84): String? {
         val f = abs(ref) ?: return null
-        val keepPng = f.extension.equals("png", ignoreCase = true)
-        val mime = if (keepPng) "image/png" else "image/jpeg"
         val bytes = try {
             val probe = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
             runCatching { android.graphics.BitmapFactory.decodeFile(f.absolutePath, probe) }
             val longSide = maxOf(probe.outWidth, probe.outHeight)
-            if (longSide <= 0) return "data:$mime;base64,${Base64.getEncoder().encodeToString(f.readBytes())}"
+            if (longSide <= 0) return "data:image/jpeg;base64,${Base64.getEncoder().encodeToString(f.readBytes())}"
             var sample = 1
             while (longSide / (sample * 2) >= maxEdge) sample *= 2
             val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
@@ -239,10 +237,13 @@ object ImageRepo {
                     android.graphics.Bitmap.createScaledBitmap(
                         bmp, maxOf(1, (bmp.width * scale).toInt()), maxOf(1, (bmp.height * scale).toInt()), true)
                 else bmp
+                // 只有真带透明通道才用 PNG：PNG(100) 的 1280 长边单张可到 1~2MB，
+                // 一页挂 4 张参考图时请求体会被上游判「消息过长」（HTTP 400）。JPEG 单张只有一两百 KB。
+                val png = scaled.hasAlpha()
                 val out = java.io.ByteArrayOutputStream()
                 val ok = scaled.compress(
-                    if (keepPng) android.graphics.Bitmap.CompressFormat.PNG else android.graphics.Bitmap.CompressFormat.JPEG,
-                    if (keepPng) 100 else quality, out,
+                    if (png) android.graphics.Bitmap.CompressFormat.PNG else android.graphics.Bitmap.CompressFormat.JPEG,
+                    if (png) 100 else quality, out,
                 )
                 if (scaled !== bmp) scaled.recycle()
                 bmp.recycle()
@@ -251,6 +252,8 @@ object ImageRepo {
         } catch (e: Exception) {
             runCatching { f.readBytes() }.getOrDefault(ByteArray(0))
         }
+        val png = bytes.size > 8 && bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte()
+        val mime = if (png) "image/png" else "image/jpeg"
         return "data:$mime;base64,${Base64.getEncoder().encodeToString(bytes)}"
     }
 
