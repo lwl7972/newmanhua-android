@@ -652,7 +652,9 @@ object Prompts {
             "\n【出图前自检·最后执行】按上面各铁律逐条核对，任一项不合格就按对应条款改回再交图：①细节密度（发丝数十缕、背景 6~10 件可辨陈设、线条仍极细、装饰层数够）；②色相（有没有整页色罩、实景有没有被染成画风主色、人物点缀色有没有取画风主色）；③服装（领型袖型衣长下装类型与本格服装行一致、同一角色跨格同一套、款式没被装饰带偏）；④画法质感（上色分层、阴影硬度、颗粒、饱和度与明暗对比不低于画风参考图）；⑤光照（光源方向与色温按本格场景定，不许整页套暖金侧光与同色轮廓光）；⑥四肢（黑细线＋实心黑圆球、黑圆球离开躯干，没有写实五指手、肉色手脚、黑手套）；⑦头身（量头高占全身百分比，落在画风头身档内）；⑧文字（逐字与【按格序排字】一致，每条在自己格内，不重复不漏画）。"
 
         return (if (refNote.isNotBlank()) "$refNote\n" else "") +
-            shotStyleEnforcementPrefix(styleText) + limbHardLine(styleText) + proportionHardLine(styleText) + bodyProportionRule(styleText, costume = "") + SHOT_SCENE_ANCHOR_RULE +
+            shotStyleHead(styleText) +
+            limbHardLine(styleText) + proportionHardLine(styleText) + bodyProportionRule(styleText, costume = "") +
+            sysStyleRules(styleText, forPage = true) + SHOT_SCENE_ANCHOR_RULE +
             "\n【画面】\n$cleanedDesc" + layoutRule + textRule + qualityRule + strikeRule + hueSelfCheck
     }
 
@@ -1265,7 +1267,9 @@ object Prompts {
         return "【系统硬性要求·全作固定·与画风全文同等效力】\n" + body + "\n"
     }
 
-    fun shotStyleEnforcementPrefix(styleText: String): String {
+    /** 画风头段：画风全文、无鼻、明度铁律、逐格景别。分镜页把它放在最前，
+     *  后面紧跟四肢/头身/上下身，再跟系统总纲——实测四肢条排到总纲之后（第 5~6k 字处）模型直接无视画成肉色五指手。 */
+    fun shotStyleHead(styleText: String): String {
         val fullStyle = if (styleText.isNotBlank())
             "【唯一画法依据·画风全文】本页全部格子的所有人物（含父母、配角）与背景一律严格按以下画风绘制，禁止写实人体、成人比例、正常五指手、肉色四肢；背景/场景画法未单独写明时，沿用与人物同一套线条、上色与质感体系，禁止套用写实厚涂默认风格：\n$styleText\n" +
             (if (Regex("不画鼻子|无鼻|不画鼻").containsMatchIn(styleText))
@@ -1276,8 +1280,12 @@ object Prompts {
         val shotRule = if (Regex("景别切换|按镜头景别|按画面景别").containsMatchIn(styleText))
             "【逐格景别】五官按景别切换：近景特写用精致虹膜睫毛高光，全身与中远景为极简符号化、不画鼻子、眼睛随表情呈黑圆点或粗线条。\n"
         else ""
-        return fullStyle + sysStyleRules(styleText, forPage = true) + shotRule
+        return fullStyle + shotRule
     }
+
+    /** 画风全文 + 系统总纲 + 逐格景别：给不分层的旧调用方（手改提示词分支）用 */
+    fun shotStyleEnforcementPrefix(styleText: String): String =
+        shotStyleHead(styleText) + sysStyleRules(styleText, forPage = true)
 
     /** 分镜细节密度：参考页是精修成稿，模型默认会把「一绺绺细发丝」降级成 3~5 个大发束、把背景降级成空荡色块，
      *  用户会直接看出「解析用的图更精细」；这里给出可数件数的下限，并要求成图与画风参考图并排比对 */
