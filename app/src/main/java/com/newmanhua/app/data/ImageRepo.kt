@@ -306,7 +306,7 @@ object ImageRepo {
      *  发量、袖型、火柴肢四肢、上色与线条全部保留，成品也是全清晰的（模糊不会被带进成品）。
      *  之前是在「上传参考图」时临时模糊，现在改成存盘即模糊：样张文件本身就是模糊版，任何调用方都直接用，
      *  不必每条链路各自处理（用户要求：样张直接生成模糊的，不要上传时才模糊）。 */
-    fun blurHeadOf(ref: String?, headFraction: Float = 0.235f, quality: Int = 92): Boolean {
+    fun blurHeadOf(ref: String?, headFraction: Float = 0.26f, quality: Int = 92): Boolean {
         val f = abs(ref) ?: return false
         return try {
             val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 1 }
@@ -314,7 +314,7 @@ object ImageRepo {
             val h = full.height
             val headH = (h * headFraction.coerceIn(0.12f, 0.34f)).toInt().coerceIn(4, h)
             val head = android.graphics.Bitmap.createBitmap(full, 0, 0, full.width, headH)
-            val tiny = android.graphics.Bitmap.createScaledBitmap(head, maxOf(2, full.width / 24), maxOf(2, headH / 24), true)
+            val tiny = android.graphics.Bitmap.createScaledBitmap(head, maxOf(2, full.width / 20), maxOf(2, headH / 20), true)
             val soft = android.graphics.Bitmap.createScaledBitmap(tiny, full.width, headH, true)
             val canvas = android.graphics.Canvas(full)
             canvas.drawBitmap(soft, 0f, 0f, null)
