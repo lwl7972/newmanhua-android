@@ -660,6 +660,8 @@ suspend fun generateAssetImage(
     }
     if (asset.type == "character" && refs.isEmpty() && styleUriNow != null && !settings.assetTwoPass)
         onProgress("已关闭「角色资产两遍法定人」：本次直接按样张出一遍（省额度，人物长相会更贴近样张里那个人）；想要定人效果可到设置里打开")
+    // 草图暂存链接所在图床是否已被证实取不回（决定这一遍要不要直接要 base64）
+    var draftHostBlocked = false
     if (needsIdentityPass) {
         // 上一轮「第 1 遍 1K 草图」已经取回并落盘：直接当身份锚，连网络都不用碰
         val localDraft = asset.draftImage?.takeIf { it.isNotBlank() }?.let { ImageRepo.dataUriForRef(it) }
@@ -673,7 +675,7 @@ suspend fun generateAssetImage(
         // 但如果这个图床刚刚就被证实取不回，就别再白等一轮（链接重取要 3 轮×25 秒），
         // 直接重出第 1 遍草图、并让服务商这次直出 base64。
         val cachedDraft = asset.draftUrl?.takeIf { it.isNotBlank() }
-        val draftHostBlocked = cachedDraft != null && imageHostBlocked(cachedDraft)
+        draftHostBlocked = cachedDraft != null && imageHostBlocked(cachedDraft)
         if (localDraft == null && cachedDraft != null && draftHostBlocked) {
             onProgress("草图那个图床当前取不回（刚失败过）：不再按链接重试，直接重出第 1 遍草图，本次让服务商直出 base64")
         }
