@@ -1278,6 +1278,17 @@ object Prompts {
         "画风是二次元平涂线稿时，场景同样先勾极细线稿、再上平涂色块、阴影整块硬边、加画风写明的颗粒，禁止照片级反射、真实砖缝纹理与景深虚化；画风本身是厚涂时，按该厚涂的笔触与色块过渡画，同样不得滑成照片。" +
         "配色仍按【场景配色】取场景真实固有色，但画法与质感只能来自画风。判定：把这张场景图与画风参考图并排看，线条、上色与质感必须是同一套；明显更写实、更摄影化即为不合格，重画。\n"
 
+    /** 场景侧「笔触必须看得见」：实测即使挂了场景画法样张，模型仍会给空镜补真实材质反光、景深虚化与软阴影，滑回照片质感。
+     *  这里把「能看出是画出来的」写成可判定的形态要求；画风本身写明照片写实用法（照片/写实摄影/实拍）时整条自动让位，
+     *  避免把本来就要写实摄影的画风改坏。 */
+    fun sceneBrushVisibleRule(style: String): String {
+        val st = style.trim()
+        if (st.isEmpty() || Regex("照片|写实摄影|摄影写实|实拍|拟真照片").containsMatchIn(st)) return ""
+        return "【笔触必须看得见·可判定·最高优先级】整张场景必须能看出是「画」出来的：勾边线稿可见、上色笔触与色块边缘可见、阴影是画笔排线或色块边界而不是真实软阴影；" +
+            "严禁照片级写实、严禁真实材质微距反光（瓷砖镜面反射、金属环境映射、布料纤维微距）、严禁摄影景深虚化把远景糊成一片、严禁胶片颗粒与真实镜头光晕、严禁三维渲染的平滑渐变与环境光遮蔽；" +
+            "材质只靠画风规定的线、色块与笔触交代，绝不用真实照片纹理贴图。判定：把远景放大看，能数出笔触方向与色块边界即为合格；看到真实材质反射或糊成一片的景深即为不合格，重画。\n"
+    }
+
     /** 内置默认·场景与道具资产段：只留「画法质感 + 场景固有色/光照/背景/细节件数」，
      *  人物、服装、裸露、跨页同装一律不带——空镜里出现这些条会诱导模型画人，或把白底道具画成有陈设的场景 */
     fun sysStyleRulesAssetDefault(): String = joinRules(
@@ -2109,10 +2120,10 @@ object Prompts {
                 "【唯一画法依据·画风全文】场景的线条、描边、上色技法、光影处理方式与质感严格按下面画风全文执行；配色只取该画风允许的饱和度区间，具体色相一律按场景真实环境色（见【场景配色】条），画风或画风参考图举例的具体色调不外溢到场景；画风未单独写明场景画法时，沿用与人物同一套线条、上色与质感体系，禁止套用写实厚涂默认风格。\n画风全文：\n$style\n"
             else ""
             if (!sheet) {
-                return "$SCENE_NO_PEOPLE${sceneStyleHead}${sysStyleRulesScene()}${SCENE_NATURAL_PALETTE_RULE}${SCENE_DETAIL_DENSITY_RULE}漫画场景空镜设定图。场景：$desc。${OBJECT_STYLE_NOTE}画面充满整张画布，边缘到边缘，上下左右不留白边、不加边框。构图完整、光照自然，高清细节。$NO_TEXT"
+                return "$SCENE_NO_PEOPLE${sceneStyleHead}${sysStyleRulesScene()}${sceneBrushVisibleRule(style)}${SCENE_NATURAL_PALETTE_RULE}${SCENE_DETAIL_DENSITY_RULE}漫画场景空镜设定图。场景：$desc。${OBJECT_STYLE_NOTE}画面充满整张画布，边缘到边缘，上下左右不留白边、不加边框。构图完整、光照自然，高清细节。$NO_TEXT"
             }
             // 最高优先级纯空镜规则前置，防止环境描述里的「学生/老师」或画风参考图带的人物被画进场景资产
-            return "$SCENE_NO_PEOPLE\n" + sysStyleRulesScene() + buildDesktopScenePrompt(style, sanitizeForImage(asset.name), desc.ifBlank { anchor })
+            return "$SCENE_NO_PEOPLE\n" + sysStyleRulesScene() + sceneBrushVisibleRule(style) + buildDesktopScenePrompt(style, sanitizeForImage(asset.name), desc.ifBlank { anchor })
         }
         if (!sheet) {
             return "漫画道具设定图，单个主体居中，白底。" + sysStyleRulesObject() + "道具：$desc。统一画风：$style。${OBJECT_STYLE_NOTE}高清细节。$NO_TEXT"

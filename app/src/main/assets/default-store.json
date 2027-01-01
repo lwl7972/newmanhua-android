@@ -1059,7 +1059,8 @@
       "enabled": true,
       "refImage": null,
       "anchorImage": null,
-      "useRefImage": false
+      "useRefImage": false,
+      "sceneSampleImage": "styles/sys-thermal-chibi-matchstick-scene.jpg"
     },
     {
       "id": "sys-guofeng-matchstick",
