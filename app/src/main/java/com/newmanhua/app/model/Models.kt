@@ -263,7 +263,8 @@ data class StoreData(
             out += ref
             ImageRepo.originalOf(ref)?.let { out += it }
         }
-        for (s in styles) { add(s.refImage); add(s.anchorImage) }
+        // 画风样张三张都要算引用：人物样张 refImage、锚图 anchorImage、场景画法样张 sceneSampleImage
+        for (s in styles) { add(s.refImage); add(s.anchorImage); add(s.sceneSampleImage) }
         for (p in projects) {
             val d = p.data ?: continue
             for (a in d.characters + d.scenes + d.props) {

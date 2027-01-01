@@ -419,10 +419,36 @@ object ImageRepo {
         return out
     }
 
+    /** 随包内置的画风样张（装包里带的、由代码复制的图片）：永远不许被孤儿清理删掉。
+     *  起因：这些图片引用曾以「styles/x.jpg」不带 /files/ 前缀的形式存在，清理时匹配不上，
+     *  每次冷启动都被当孤儿删掉，于是更新程序后系统画风样张「一直被清空」。 */
+    private val bundledProtect = mutableSetOf<String>()
+
+    fun protectBundled(vararg refs: String?) {
+        for (r in refs) {
+            val t = normRef(r) ?: continue
+            bundledProtect += t
+        }
+    }
+
+    /** 引用键归一化：一律补成 /files/<rel>，保证与 scanAllRefs 的键同一套写法 */
+    private fun normRef(ref: String?): String? {
+        var r = ref?.trim().orEmpty()
+        if (r.isEmpty()) return null
+        val q = r.indexOf('?')
+        if (q >= 0) r = r.substring(0, q)
+        if (!r.startsWith("/files/")) r = "/files/" + r.trimStart('/')
+        return r
+    }
+
     /** 清理不再被任何项目引用的孤儿图片（删除/重生成/重解析后调用） */
     fun gc(keep: Set<String>): Int {
+        // 关键：两边的键必须同一套写法（/files/...），否则「styles/x.jpg」这种相对引用永远匹配不上
+        val safe = keep.filter { !it.isNullOrBlank() }.mapNotNull { normRef(it) }.toSet() + bundledProtect
         var removed = 0
-        for (ref in scanAllRefs() - keep) {
+        for (ref in scanAllRefs() - safe) {
+            // 版本号、配置等非图片文件不许删
+            if (ref.endsWith("/.artver") || ref.substringAfterLast('/').startsWith(".")) continue
             val f = abs(ref)
             if (f != null && f.delete()) removed++
         }

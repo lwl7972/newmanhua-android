@@ -63,17 +63,28 @@ object Store {
             if (bundledArtVersion() < BUNDLED_ART_VERSION) {
                 var artChanged = false
                 for (st in data.styles) {
-                    val bundledPerson = "styles/${st.id}.jpg"
-                    if (st.refImage == null || st.refImage == bundledPerson) {
+                    if (st.refImage == null || st.refImage!!.endsWith("/${st.id}.jpg") || st.refImage == "${st.id}.jpg") {
                         ensureBundledStyleArt("${st.id}.jpg", true)?.let { st.refImage = it; artChanged = true }
                     }
-                    val bundledScene = "styles/${st.id}-scene.jpg"
-                    if (st.sceneSampleImage == null || st.sceneSampleImage == bundledScene || st.sceneSampleImage!!.endsWith("${st.id}-scene.jpg")) {
+                    if (st.sceneSampleImage == null || st.sceneSampleImage!!.endsWith("/${st.id}-scene.jpg") ||
+                        st.sceneSampleImage == "${st.id}-scene.jpg"
+                    ) {
                         ensureBundledStyleArt("${st.id}-scene.jpg", true)?.let { st.sceneSampleImage = it; artChanged = true }
                     }
                 }
                 markBundledArt()
                 if (artChanged) migratedOnLoad = true
+            }
+            // 自愈：旧版的启动清理把随包样张当孤儿图片删掉过（引用写法不带 /files/ 前缀，匹配不上就被删），
+            // 这里每次启动核对系统画风的人物样张与场景样张是否还在盘上，缺了就重新从安装包落地并指回去
+            for (st in data.styles) {
+                if (st.category != "系统") continue
+                if (st.refImage == null || ImageRepo.abs(st.refImage) == null) {
+                    ensureBundledStyleArt("${st.id}.jpg")?.let { st.refImage = it; migratedOnLoad = true }
+                } else ImageRepo.protectBundled(st.refImage)
+                if (st.sceneSampleImage == null || ImageRepo.abs(st.sceneSampleImage) == null) {
+                    ensureBundledStyleArt("${st.id}-scene.jpg")?.let { st.sceneSampleImage = it; migratedOnLoad = true }
+                } else ImageRepo.protectBundled(st.sceneSampleImage)
             }
             syncSysPrompts()
             // 启动自愈（对齐 web index.ts）：队列在内存中，进程被杀后遗留的 generating 状态永远不会有任务更新，
@@ -172,13 +183,17 @@ object Store {
     /** 把随包内置的画风图片（assets/styles/<name>）复制到 filesDir/images/styles/ 并返回相对路径；
      *  包内没有该文件、或复制后不足 1KB 都返回 null（老包里没有 -scene 图时自然跳过）。 */
     private fun ensureBundledStyleArt(assetName: String, force: Boolean = false): String? = runCatching {
-        val rel = "styles/$assetName"
+        val rel = "/files/styles/$assetName"
         val dstDir = File(File(context.filesDir, "images"), "styles").apply { mkdirs() }
         val dst = File(dstDir, assetName)
         if (force || !dst.exists() || dst.length() < 1024) {
-            context.assets.open(rel).use { input -> dst.outputStream().use { out -> input.copyTo(out) } }
+            context.assets.open("styles/$assetName").use { input -> dst.outputStream().use { out -> input.copyTo(out) } }
         }
-        if (dst.exists() && dst.length() > 1024) rel else null
+        if (dst.exists() && dst.length() > 1024) {
+            // 随包样张登记为受保护引用：孤儿清理永不删除（旧版每次启动都会把它删掉）
+            ImageRepo.protectBundled(rel)
+            rel
+        } else null
     }.getOrNull()
 
     private fun fallbackDefaults(): StoreData {
