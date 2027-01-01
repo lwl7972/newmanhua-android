@@ -75,35 +75,36 @@ class DownloadFailedException(val url: String, cause: Throwable) :
 /** 按已保存的链接重新取图（不重新生成）：资产「下载 / 批量下载」用这个入口 */
 suspend fun fetchUrlBytes(url: String): ByteArray = downloadImage(url)
 
-/** 最后一次见到的图片 CDN 域名（从生图返回的 url 学到），自动模式探测就用它 */
-@Volatile private var lastCdnHost: String? = null
-@Volatile private var cdnOkUntil: Long = 0L
-@Volatile private var cdnOkValue: Boolean = true
+/** 每个服务商各自最近一次返回的图片 CDN 域名（从生图 url 学到）：探测必须按服务商分开记，
+ *  否则换服务商后会拿「上一个服务商的被封域名」去做探测，把本来健康的通道误判成需要直出 base64 */
+private val cdnHostByProvider = java.util.concurrent.ConcurrentHashMap<String, String>()
+/** 探测结果缓存：域名 → (是否可直连, 到期时间)，10 分钟有效 */
+private val hostProbeCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Boolean, Long>>()
 
 /** 本次生图要不要让服务商直出 base64（绕开图床 CDN，免代理）。
  *  auto：先探一下图片 CDN 域名通不通（HEAD，几百毫秒，不扣额度），不通就直出 base64——
  *  起因：r2.fycsai.com 在部分网络必须挂代理才取得回图，URL 模式会「生成成功但下载不回来」，
  *  用户既拿不到图又已经扣了额度。探测结果缓存 10 分钟，避免每次出图都探。 */
-suspend fun shouldAskBase64(): Boolean {
+suspend fun shouldAskBase64(providerId: String): Boolean {
     return when (Store.data.settings.imageTransport) {
         "base64" -> true
         "url" -> false
         else -> {
+            // 还没见过这个服务商返回的图床域名：不猜，按直连走一遍（取图那步本来就有「直连→中转」兜底），
+            // 免得给一个健康的新服务商白白加上 base64 的分钟级等待
+            val host = cdnHostByProvider[providerId] ?: return false
             val now = System.currentTimeMillis()
-            if (now < cdnOkUntil) !cdnOkValue else {
-                val host = lastCdnHost ?: "r2.fycsai.com"
-                // 顺序：图床直连 → 公共图片中转 → 都不通才让服务商直出 base64（那份最慢）
-                var needB64 = false
-                if (!cdnReachable("https://$host/")) {
-                    val mirrorOk = cdnReachable(proxyMirrorUrl("https://$host/images/probe"))
-                    needB64 = !mirrorOk
-                    android.util.Log.i("AiClient",
-                        "图片 CDN $host 直连不可达：改用公共中转取图（镜像${if (mirrorOk) "可达" else "也不可达，退回直出 base64"}）")
-                }
-                cdnOkValue = !needB64
-                cdnOkUntil = now + 10 * 60_000L
-                needB64
+            hostProbeCache[host]?.let { (directOk, until) -> if (now < until) return !directOk }
+            // 顺序：图床直连 → 公共图片中转 → 都不通才让服务商直出 base64（那份最慢）
+            var needB64 = false
+            if (!cdnReachable("https://$host/")) {
+                val mirrorOk = cdnReachable("https://wsrv.nl/")
+                needB64 = !mirrorOk
+                android.util.Log.i("AiClient",
+                    "图片 CDN $host 直连不可达：改用公共中转取图（镜像${if (mirrorOk) "可达" else "也不可达，退回直出 base64"}）")
             }
+            hostProbeCache[host] = !needB64 to (now + 10 * 60_000L)
+            needB64
         }
     }
 }
@@ -523,7 +524,7 @@ private fun dataUriToBytes(dataUri: String): ByteArray {
     return Base64.getDecoder().decode(b64)
 }
 
-private suspend fun extractImage(data: JsonObject): ByteArray {
+private suspend fun extractImage(data: JsonObject, providerId: String? = null): ByteArray {
     val item = (data["data"] as? JsonArray)?.firstOrNull()
         ?: (data["images"] as? JsonArray)?.firstOrNull()
         ?: data
@@ -535,7 +536,9 @@ private suspend fun extractImage(data: JsonObject): ByteArray {
     val url = str(obj?.get("url")) ?: str(obj?.get("image_url"))
         ?: str((obj?.get("image_url") as? JsonObject)?.get("url"))
     if (!url.isNullOrBlank() && url.startsWith("http")) {
-        url.substringAfter("://").substringBefore('/').takeIf { it.isNotBlank() }?.let { lastCdnHost = it }
+        url.substringAfter("://").substringBefore('/').takeIf { it.isNotBlank() }?.let {
+            if (providerId != null) cdnHostByProvider[providerId] = it
+        }
         return try {
             downloadImage(url)
         } catch (e: Exception) {
@@ -570,8 +573,8 @@ suspend fun generateImage(
     // 只走 URL 模式（20~25 秒回图）；链接取不到时把 DownloadFailedException 抛给上层，
     // 由上层把链接存下来，用户网络恢复后点「下载」重取，不重画、不浪费额度
     // 图床域名取不回时的免代理方案：本次直接让服务商内联返回 base64（同一请求，不重画、不多扣额度）
-    val askB64 = shouldAskBase64()
-    suspend fun callEdits(): ByteArray = extractImage(apiPostEdits(provider, model, prompt, sp, refs, askBase64 = askB64))
+    val askB64 = shouldAskBase64(provider.id)
+    suspend fun callEdits(): ByteArray = extractImage(apiPostEdits(provider, model, prompt, sp, refs, askBase64 = askB64), provider.id)
 
     fun isImageSizeError(msg: String): Boolean = Regex(
         "尺寸|size.{0,24}(无效|不支持|错误|invalid|not allowed|exceeds)|invalid.{0,24}size|resolution.{0,24}(invalid|unsupported)|像素|exceeds|maximum.*size",
@@ -601,7 +604,7 @@ suspend fun generateImage(
 
         return try {
             val data = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps, refs, askBase64 = askB64), IMAGE_TIMEOUT_MS)
-            extractImage(data)
+            extractImage(data, provider.id)
         } catch (e: Exception) {
             val msg = e.message.orEmpty()
             // 降级顺序逐条对齐 web：参考图不被 generations 接受 → 改走 edits；不认标记 → 去掉；尺寸被拒 → 诊断文案
@@ -625,7 +628,7 @@ suspend fun generateImage(
                     it.modelCaps[model] = (it.modelCaps[model] ?: ModelCaps()).copy(noResponseFormatFlags = true)
                 }
                 val data2 = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps.copy(noResponseFormatFlags = true), refs, askBase64 = true), IMAGE_TIMEOUT_MS)
-                return extractImage(data2)
+                return extractImage(data2, provider.id)
             }
             if (isImageSizeError(msg)) throw sizeReject("images/generations", msg)
             throw e
