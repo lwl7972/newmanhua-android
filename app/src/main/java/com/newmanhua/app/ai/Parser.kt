@@ -15,6 +15,26 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
 import kotlin.math.max
 
+/** 服装类词：跨块合并角色设定时，第一套造型已经写过就不再追加别套，否则提示词会出现「两套造型」而被上游 400 */
+private val OUTFIT_WORDS = listOf(
+    "上装", "下装", "上衣", "外套", "衬衫", "毛衣", "卫衣", "夹克", "风衣", "大衣", "西装",
+    "裙", "裤", "鞋", "靴", "袜", "制服", "病号服", "军装", "旗袍", "校服", "戏服", "浴袍", "睡衣", "斗篷",
+)
+
+private fun hasOutfit(t: String): Boolean = OUTFIT_WORDS.any { t.contains(it) }
+
+/** 合并角色描写：非服装细节照旧追加；服装分句只在「还没有任何服装描述」时才收下 */
+private fun mergeRoleInfo(existing: String, incoming: String): String {
+    if (incoming.isBlank() || incoming == existing) return existing
+    if (existing.isBlank()) return incoming
+    val existingHasOutfit = hasOutfit(existing)
+    val added = incoming.split(Regex("[、，,；;。\\n]+"))
+        .map { it.trim() }.filter { it.isNotEmpty() && !existing.contains(it) }
+        .filter { !(existingHasOutfit && hasOutfit(it)) }
+        .distinct()
+    return if (added.isEmpty()) existing else (existing + "；" + added.joinToString("、")).take(1200)
+}
+
 private fun newId(prefix: String) = "${prefix}_${System.currentTimeMillis()}_${(Math.random() * 1e6).toInt()}"
 
 private fun str(v: kotlinx.serialization.json.JsonElement?): String =
@@ -119,6 +139,8 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     checkCancel()
     GenQueue.beginRunning()
     try {
+
+
     val roles = LinkedHashMap<String, Pair<String, String>>() // name -> occupation to information
     val envs = LinkedHashMap<String, String>()
     val shots = mutableListOf<Triple<String, List<String>, String>>() // text, role, cname
@@ -188,19 +210,9 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
             val prev = roles[nm]
             if (prev == null) roles[nm] = occ to info
             else {
-                // 跨块角色信息合并：后续块新出现的描写（换装、配饰等）按片段去重追加，不丢新细节
-                val mergedInfo = when {
-                    info.isBlank() || info == prev.second -> prev.second
-                    prev.second.isBlank() -> info
-                    else -> {
-                        val existing = prev.second
-                        val added = info.split(Regex("[、，,；;。\\n]+"))
-                            .map { it.trim() }.filter { it.isNotEmpty() && !existing.contains(it) }
-                            .distinct()
-                        if (added.isEmpty()) existing
-                        else (existing + "；" + added.joinToString("、")).take(1200)
-                    }
-                }
+                // 跨块角色信息合并：非服装细节（配饰、伤情等）按片段去重追加；服装只留第一套，
+                // 否则同一角色会出现「两套造型」，资产生图被上游 400 要求先确认用哪一套
+                val mergedInfo = mergeRoleInfo(prev.second, info)
                 roles[nm] = (prev.first.ifEmpty { occ }) to mergedInfo
             }
         }
@@ -300,17 +312,7 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         val prev = mergedRoles[canon]
         if (prev == null) mergedRoles[canon] = v
         else {
-            val mergedInfo = when {
-                v.second.isBlank() || v.second == prev.second -> prev.second
-                prev.second.isBlank() -> v.second
-                else -> {
-                    val added = v.second.split(Regex("[、，,；;。\\n]+"))
-                        .map { it.trim() }.filter { it.isNotEmpty() && !prev.second.contains(it) }.distinct()
-                    if (added.isEmpty()) prev.second
-                    else (prev.second + "；" + added.joinToString("、")).take(1200)
-                }
-            }
-            mergedRoles[canon] = (prev.first.ifEmpty { v.first }) to mergedInfo
+            mergedRoles[canon] = (prev.first.ifEmpty { v.first }) to mergeRoleInfo(prev.second, v.second)
         }
     }
     val mergedRoleGroups = roles.size - mergedRoles.size
