@@ -1445,7 +1445,7 @@ private fun AssetsTab(
     }
     // 批量生成资产图：已有设定图与生成中的资产自动跳过，只补生成未出图的资产（单卡片「重生成」仍可覆盖重做）
     val eligible = assets.filter { it.status != "generating" && it.image.isNullOrBlank() && assetGuard(it) == null }
-    val pendingAll = assets.count { !it.pendingUrl.isNullOrBlank() }
+    val pendingAll = assets.count { !it.pendingUrl.isNullOrBlank() || (!it.draftUrl.isNullOrBlank() && it.image.isNullOrBlank()) }
     val doneAll = assets.count { !it.image.isNullOrBlank() }
     val generatingAll = assets.count { it.status == "generating" }
     val blockedAll = (assets.size - doneAll - generatingAll - eligible.size).coerceAtLeast(0)
@@ -1608,15 +1608,24 @@ private fun AssetsTab(
                                     }
                                 }
                             ) { Text(if (isGenerating) "生成中…" else if (a.image.isNullOrBlank()) "生成图片" else "重生成") }
-                            if (!a.pendingUrl.isNullOrBlank()) {
+                            // 成图链接待下载，或只有「第 1 遍 1K 草图」链接待下载：都从这里取回，不重新出图
+                            val draftOnly = a.pendingUrl.isNullOrBlank() && !a.draftUrl.isNullOrBlank() && a.image.isNullOrBlank()
+                            if (!a.pendingUrl.isNullOrBlank() || draftOnly) {
                                 TextButton(onClick = {
                                     runTask("下载 ${a.name}") { p ->
                                         val ok = downloadPendingAsset(tabProjectId, a.id) { onProgress(it) }
                                         onRefresh(); onNotify(if (ok) "「${a.name}」下载完成" else "仍然取不到，链接已保留")
                                     }
-                                }) { Text("下载", fontSize = 12.sp) }
+                                }) { Text(if (draftOnly) "下载草图" else "下载", fontSize = 12.sp) }
                             }
                         }
+                        if (a.draftPending && a.image.isNullOrBlank()) Text(
+                            "第 1 遍（1K 草图）已生成，链接待下载：点「下载草图」取回，再点「重生成」直接出第 2 遍（不再花 1K 额度）",
+                            fontSize = 10.sp, color = MaterialTheme.colorScheme.tertiary,
+                        ) else if (!a.draftImage.isNullOrBlank() && a.image.isNullOrBlank()) Text(
+                            "第 1 遍草图已在本机：点「重生成」直接出第 2 遍（不再花 1K 额度）",
+                            fontSize = 10.sp, color = MaterialTheme.colorScheme.tertiary,
+                        )
                         if (!a.pendingUrl.isNullOrBlank()) Text(
                             "已生成，图片链接待下载（网络恢复后点「下载」，不重新出图）",
                             fontSize = 10.sp, color = MaterialTheme.colorScheme.tertiary,

@@ -652,27 +652,42 @@ suspend fun generateAssetImage(
     var identityPassDone = false
     suspend fun saveDraftUrl(url: String?) = Store.update { st ->
         st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
-            ?.let { it.draftUrl = url }
+            ?.let { it.draftUrl = url; it.draftPending = url != null }
+    }
+    suspend fun saveDraftImage(ref: String?) = Store.update { st ->
+        st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
+            ?.let { a -> a.draftImage = ref; if (ref != null) { a.draftUrl = null; a.draftPending = false } }
     }
     if (asset.type == "character" && refs.isEmpty() && styleUriNow != null && !settings.assetTwoPass)
         onProgress("已关闭「角色资产两遍法定人」：本次直接按样张出一遍（省额度，人物长相会更贴近样张里那个人）；想要定人效果可到设置里打开")
     if (needsIdentityPass) {
-        // 上一轮草图「画出来了但链接取不回」时留下的那个链接：先拿它当身份锚，
-        // 省掉一次 1K 生成（草图本来就只是临时锚，重跑一次定人纯属多花额度）
+        // 上一轮「第 1 遍 1K 草图」已经取回并落盘：直接当身份锚，连网络都不用碰
+        val localDraft = asset.draftImage?.takeIf { it.isNotBlank() }?.let { ImageRepo.dataUriForRef(it) }
+        if (localDraft != null) {
+            refs.add(0, localDraft)
+            identityPassDone = true
+            saveDraftImage(null)
+            onProgress("第 1 遍草图已在本机：直接拿它当身份锚贴画风重绘（本次不再出 1K 草图）")
+        }
+        // 只有暂存链接（上一轮草图取图失败留下的）：先试着按链接取回来，取回就照样跳过第 1 遍生成
         val cachedDraft = asset.draftUrl?.takeIf { it.isNotBlank() }
-        if (cachedDraft != null) {
-            onProgress("上一轮草图的链接还在，先试着直接取回来当身份锚（省掉 1K 生成）：$cachedDraft")
+        if (localDraft == null && cachedDraft != null) {
+            onProgress("上一轮第 1 遍草图还有暂存链接，先试取回来当身份锚（取回就不必再出 1K 草图）")
             val saved = runCatching {
                 ImageRepo.save(fetchUrlBytes(cachedDraft), "assets", "drafturl_${asset.type}_${asset.name}_${asset.id}")
             }.getOrNull()
             val uri = saved?.let { ImageRepo.dataUriForRef(it) }
-            if (uri != null) {
+            if (uri != null && saved != null) {
                 refs.add(0, uri)
                 identityPassDone = true
+                saveDraftImage(saved)
                 saveDraftUrl(null)
-                onProgress("草图链接已取回，直接贴画风样张重绘（本次没有再出 1K 草图）")
+                onProgress("第 1 遍草图链接已取回并落盘：直接贴画风样张重绘（本次没有再出 1K 草图）")
+            } else if (saved != null) {
+                saveDraftImage(saved)
+                onProgress("第 1 遍草图已取回并落盘，但编码失败，改为重新出一张 1K 草图")
             } else {
-                onProgress("草图链接这次还是取不回，改为重新出一张 1K 草图")
+                onProgress("第 1 遍草图链接这次还是取不回，改为重新出一张 1K 草图")
             }
         }
     }
@@ -687,14 +702,25 @@ suspend fun generateAssetImage(
             )
             ImageRepo.dataUriForRef(draft)?.let { refs.add(0, it) }
             identityPassDone = refs.isNotEmpty()
-            if (identityPassDone) saveDraftUrl(null)
+            if (identityPassDone) {
+                // 新草图已就位：清掉上一轮留下的暂存链接与本机草图，磁盘文件一并删掉免得变孤儿
+                asset.draftImage?.let { ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(it))) }
+                saveDraftImage(null); saveDraftUrl(null)
+            }
             onProgress("1K 草图已出，正在贴画风样张重绘")
         } catch (e: DownloadFailedException) {
             // 草图已经画出来了，只是这张图当下取不回（连 base64 兜底也没拿到）：链接存到资产上，
             // 下次点「重生成」先试它当身份锚。**不进行第二遍**——没有身份锚的第二遍等于「单遍传样张」，
             // 正是用户否掉的那条路子，白花一次 2K 额度还出个不像的人。
             saveDraftUrl(e.url)
-            onProgress("1K 草图没取回：已存链接（下次重生成先试它当身份锚），本次不进行第二遍，避免白花一次成图额度")
+            Store.update { st ->
+                st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
+                    ?.let { a ->
+                        a.status = "pending"
+                        a.error = "第 1 遍（1K 草图）已生成、链接待下载：点「下载」取回它，再点「重生成」就直接出第 2 遍（不再花 1K 额度）"
+                    }
+            }
+            onProgress("1K 草图没取回：已存链接并标记为「第 1 遍待下载」，本次不进行第二遍，避免白花一次成图额度")
             throw IllegalStateException(
                 "1K 草图未能取回（${e.url} 所在图床当下不可达，base64 兜底也没拿到），两遍法已中止、未出第二遍；" +
                     "可稍后点「重生成」，会先试已存的草图链接（取回即直接贴画风重绘，不再花 1K 额度）",
@@ -809,7 +835,15 @@ suspend fun generateAssetImage(
         heartbeat.cancel()
         Store.update { st ->
             val a = st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
-            if (a != null) { a.status = "error"; a.error = "$hint｜$msg" }
+            if (a != null) {
+                // 第 1 遍草图已生成、只差下载时，状态保持「待下载」并写清它是第一遍，别被一句通用失败覆盖掉
+                if (a.draftPending && !a.draftUrl.isNullOrBlank() && a.image.isNullOrBlank()) {
+                    a.status = "pending"
+                    a.error = "第 1 遍（1K 草图）已生成、链接待下载：点「下载草图」取回，再点「重生成」直接出第 2 遍（不再花 1K 额度）"
+                } else {
+                    a.status = "error"; a.error = "$hint｜$msg"
+                }
+            }
         }
         throw e
     }
@@ -823,7 +857,13 @@ suspend fun generateAssetImage(
     } catch (e: Exception) {
         Store.update { st ->
             val a = st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
-            if (a != null) { a.status = "error"; a.error = e.message?.take(300) ?: "资产生图失败" }
+            if (a != null) {
+                if (a.draftPending && !a.draftUrl.isNullOrBlank() && a.image.isNullOrBlank()) {
+                    a.status = "pending"
+                    if (a.error.isNullOrBlank())
+                        a.error = "第 1 遍（1K 草图）已生成、链接待下载：点「下载草图」取回，再点「重生成」直接出第 2 遍"
+                } else { a.status = "error"; a.error = e.message?.take(300) ?: "资产生图失败" }
+            }
         }
         throw e
     }
@@ -1064,8 +1104,31 @@ suspend fun downloadPendingAsset(projectId: String?, assetId: String, onProgress
     val asset = d.project(projectId)?.data?.let { dd ->
         (dd.characters + dd.scenes + dd.props).find { it.id == assetId }
     } ?: run { onProgress("资产不存在"); return false }
-    val url = asset.pendingUrl?.takeIf { it.isNotBlank() } ?: run { onProgress("「${asset.name}」没有待下载链接"); return false }
-    onProgress("正在按链接取图：「${asset.name}」")
+    // 成图待下载优先；没有成图链接但有「第 1 遍草图」链接时，取回的是那张草图（身份锚），
+    // 取回后点「重生成」直接出第 2 遍，不再花一次 1K 额度
+    val draftOnly = asset.pendingUrl.isNullOrBlank() && !asset.draftUrl.isNullOrBlank()
+    val url = (asset.pendingUrl?.takeIf { it.isNotBlank() }
+        ?: asset.draftUrl?.takeIf { it.isNotBlank() })
+        ?: run { onProgress("「${asset.name}」没有待下载链接"); return false }
+    onProgress(if (draftOnly) "正在取第 1 遍草图（只当身份锚，不是成图）：「${asset.name}」" else "正在按链接取图：「${asset.name}」")
+    if (draftOnly) {
+        return try {
+            val bytes = fetchUrlBytes(url)
+            val path = ImageRepo.save(bytes, "assets", "draft_${asset.type}_${asset.name}_${asset.id}")
+            Store.update { st ->
+                val a = st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
+                if (a != null) {
+                    a.draftImage = path; a.draftUrl = null; a.draftPending = false
+                    a.error = "第 1 遍草图已取回本机：点「重生成」直接出第 2 遍（不再花 1K 额度）"
+                }
+            }
+            onProgress("第 1 遍草图已取回并落盘：「${asset.name}」")
+            true
+        } catch (e: Exception) {
+            onProgress("第 1 遍草图仍然取不到：${e.message?.take(200) ?: "网络不可达"}（链接已保留）")
+            false
+        }
+    }
     return try {
         val bytes = fetchUrlBytes(url)
         val path = ImageRepo.save(bytes, "assets", "url_${asset.type}_${asset.name}_${asset.id}")
@@ -1085,7 +1148,7 @@ suspend fun downloadPendingAsset(projectId: String?, assetId: String, onProgress
 suspend fun downloadAllPendingAssets(projectId: String?, onProgress: (String) -> Unit): Pair<Int, Int> {
     val d = Store.data
     val list = d.project(projectId)?.data?.let { dd -> dd.characters + dd.scenes + dd.props } ?: emptyList()
-    val pending = list.filter { !it.pendingUrl.isNullOrBlank() }
+    val pending = list.filter { !it.pendingUrl.isNullOrBlank() || (!it.draftUrl.isNullOrBlank() && it.image.isNullOrBlank()) }
     if (pending.isEmpty()) return 0 to 0
     var ok = 0
     pending.forEachIndexed { i, a ->
