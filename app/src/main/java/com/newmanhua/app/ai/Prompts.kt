@@ -1995,8 +1995,18 @@ object Prompts {
     const val QUALITY_SHARP_RULE =
         "【清晰度与精致度·最高优先级·覆盖画风里的柔焦描述】成图必须是锐利、精致、可数的细节，不允许糊、雾、脏、噪、脏边：① 线稿极细但边缘干净锐利，衣褶与发丝一条一条分得开，不发虚、不糊成色块；② 发丝根根分明，发梢细尖可数，高光为清晰的细条高光而不是一片模糊亮斑；③ 五官边缘干净：虹膜与瞳孔边界清晰、睫毛是一根根极细的锐线；④ 材质分得开——针织有罗纹、皮革有细腻反光、布料有清楚褶皱走向；⑤ 画风里写的「柔焦/柔光/柔和过渡」只作用于光影与背景景深，绝不允许落在人物轮廓、五官与线条上；⑥ 严禁整体雾面滤镜、暗部糊成一团、边缘溢色、放大后一片糊。判定：把成图放大到 100% 看，发丝、睫毛、衣褶、纽扣与缝线必须仍是清楚的一条线，糊了即不合格。\n"
 
+    /** 角色单人立绘专用头段：STYLE_SUPREMACY_RULE 里「参考图不提供服装/装饰密度只改材质/画法颗粒度」几条
+     *  已由 sysStyleRules 统一承担，这里只留它没覆盖的固有色、色相归属、细节密度与服装体系不外溢（各写一次）。 */
+    private const val ASSET_STYLE_HEAD_RULE =
+        "【画风统一画法·最高优先级】传参的角色参考图只提供身份与内容（发型长短与发色、脸型轮廓、五官长相、体型年龄感），不提供画法：头身比、五官画法体系、四肢形态、线条、上色与质感一律按下面这份画风全文重画，参考图是写实人体或正常五指手也照样改画。\n" +
+            "【固有色保真】白色衣物与皮肤高光保持中性白，黑色衣物保持纯黑，皮肤保持自然肤色；冷暖只作光源色与边缘光，严禁把白衣服染成米黄、严禁整片罩暖色或棕褐滤镜。\n" +
+            "【色相归属】画风只决定饱和度区间、明暗对比与质感，不规定发色、瞳色与服装颜色；三者一律按角色设定执行，不得因画风主色改淡或改色。\n" +
+            "【细节密度保真】画风写明的可数细节必须画满：发丝数十缕各带独立高光暗面、装饰三层以上叠加、极细线稿不加粗黑外框；与画风参考图并排比较，件数少一档即视为简化，必须补画到达标。\n" +
+            "【画风服装体系不外溢】画风卡上的服装体系标签只用于生成画风样张，绝不用于角色资产图与分镜图：本角色穿什么只看角色设定与该格文字，严禁把宫廷礼裙、长袍、制服、蕾丝长裙套到现代角色身上。\n"
+
     fun buildAssetPrompt(asset: Asset, style: String, sheet: Boolean): String =
-        (if (asset.type == "character") CHARACTER_NO_SCENE_RULE + STYLE_SUPREMACY_RULE else SCENE_ASSET_SUPREMACY_RULE) +
+        (if (!(asset.type == "character" && !sheet)) STYLE_SUPREMACY_RULE else ASSET_STYLE_HEAD_RULE) +
+            (if (asset.type == "character") CHARACTER_NO_SCENE_RULE else SCENE_ASSET_SUPREMACY_RULE) +
             buildAssetPromptBody(asset, style, sheet)
 
     /** 单人立绘的比例与五官硬约束：画风卡里「头身比 4 头身、鼻子省略、嘴为短弧」这些句子在长卡里权重太低，
@@ -2027,7 +2037,7 @@ object Prompts {
             val proportionRule = bodyProportionRule(style, costume = "", minHeads = characterMinHeads("$anchor $desc ${asset.brief.orEmpty()}"))
             val decorTail = "\n\n【成图自检·服装款式·最后执行】核对剪裁轮廓：领型、袖型、衣长、下装类型、腰线位置是否与角色设定的款式一致；画风的装饰密度只允许把材质画细（织纹、缝线、刺绣针脚、纽扣、蕾丝与缎带层数），不得据此加蕾丝大领、裙撑、束腰、披帛、肩章、长手套或把长裤改成裙。轮廓与设定不一致就重画。"
             if (!sheet) {
-                return "${proportionRule}${sysStyleRules(style, forPage = false)}${limbHardLine(style)}\n${mixedStyleRule(style, "全身")}${portraitPropLine(style)}【单人白底立绘·版式·最高优先级】整张图只画这一个角色的一张全身正面立绘，居中竖构图，头顶留白约 8%、脚底到画布底部留白，人物完整入画不裁切；背景必须是纯白（#FFFFFF）纯色，至多带极淡米白倾向（不深于 #FAF7F2），没有任何渐变、色罩、纹理、投影、地面线、光圈或场景元素，最多允许脚下一小片极淡的接触阴影；背景严禁发灰、发黄成米黄纸色。严禁出现第二个人物、镜像分身、多视图（正面/侧面/背面并列）、分区框、色卡、文字标注、气泡或任何说明文字。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}高清细节。$NO_TEXT$decorTail$QUALITY_SHARP_RULE${portraitPropLine(style)}${FACE_EYE_RULE}"
+                return "${proportionRule}${sysStyleRules(style, forPage = false)}${limbHardLine(style)}\n${mixedStyleRule(style, "全身")}${portraitPropLine(style)}【单人白底立绘·版式·最高优先级】整张图只画这一个角色的一张全身正面立绘，居中竖构图，头顶留白约 8%、脚底到画布底部留白，人物完整入画不裁切；背景必须是纯白（#FFFFFF）纯色，至多带极淡米白倾向（不深于 #FAF7F2），没有任何渐变、色罩、纹理、投影、地面线、光圈或场景元素，最多允许脚下一小片极淡的接触阴影；背景严禁发灰、发黄成米黄纸色。严禁出现第二个人物、镜像分身、多视图（正面/侧面/背面并列）、分区框、色卡、文字标注、气泡或任何说明文字。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}高清细节。$NO_TEXT$decorTail$QUALITY_SHARP_RULE${FACE_EYE_RULE}"
             }
             val extraRules = listOf(mixedSheetRule(style), faceConsistencyRule(style)).filter { it.isNotBlank() }.joinToString("\n")
             val head = if (stick.isNotBlank() || extraRules.isNotBlank() || proportionRule.isNotBlank())
