@@ -3175,6 +3175,15 @@ private fun SettingsTab(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
+                            Text("资产图纯文本生成（不传样张）", fontSize = 13.sp)
+                            HintText("开：角色/场景/道具资产都不挂画风样张，画法与配色只按画风文字走（不上传参考图、也不受样张人物影响，但线条上色质感会比贴样张差一截）；开这个时两遍法定人自动跳过")
+                        }
+                        Switch(checked = settings.assetTextOnly, onCheckedChange = { on ->
+                            scope.launch { Store.update { it.settings.assetTextOnly = on }; onRefresh() }
+                        })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
                             Text("资产图更新后自动重画分镜页", fontSize = 13.sp)
                             HintText("重出资产图或改资产提示词后，绑过它的分镜页自动排进队列重画；关掉则只在页面上标「参考图已更新」")
                         }

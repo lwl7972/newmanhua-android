@@ -643,7 +643,12 @@ suspend fun generateAssetImage(
     // 同一模型降到 1K 时草图是对的（男相、束发、金冠），第 2 遍只补画法与火柴肢。
     // 已经有该角色旧图（refs 非空）时不需要第 1 遍，仍然一遍出图，不多花额度。
     // 设置里可整体关掉两遍法：关掉时角色资产只出一遍（省额度，但人物长相更容易被样张带跑）
-    val needsIdentityPass = asset.type == "character" && refs.isEmpty() && styleUriNow != null && settings.assetTwoPass
+    // 纯文本模式：不传画风样张，也就没有画法锚，两遍法第二遍无从贴画法，直接跳过
+    val textOnly = settings.assetTextOnly
+    if (textOnly && (asset.type == "character" || asset.type == "scene" || asset.type == "prop"))
+        onProgress("已开启「纯文本生成」：本次不传任何画风样张，画法与配色只按画风文字走（线条、上色、质感会不如样张贴近；想恢复就关掉该开关）")
+    val needsIdentityPass = asset.type == "character" && refs.isEmpty() && styleUriNow != null &&
+        settings.assetTwoPass && !textOnly
     var identityPassDone = false
     suspend fun saveDraftUrl(url: String?) = Store.update { st ->
         st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
@@ -696,7 +701,7 @@ suspend fun generateAssetImage(
     }
     // 可选高还原模式：画风卡片开启「参考图直传」时，把画风样张（或无身份图时的画法切片）追加到 refs 末尾
     // 场景资产只取线条/上色/配色/光影/质感，剔除头身比、五官、四肢等人物专属规则，避免稀释纯空镜与画法提取
-    assetStyleRef?.let { uri ->
+    if (!textOnly) assetStyleRef?.let { uri ->
         refs.add(uri)
         val refNo = refs.size
         val ignoreMeta = "忽略参考图中的文字、水印、对话框、UI 边框与分格线，只取画法。"
