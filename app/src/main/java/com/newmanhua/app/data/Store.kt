@@ -126,6 +126,22 @@ object Store {
         )
         // 系统画风参考图来自 web 服务器，APK 无本地文件，清空引用避免加载失败
         for (s in d.styles) s.refImage = null
+        // 例外：内置「精绘火柴肢古风」自带一张「上人物＋下场景」的画法样本板（assets/styles/…），
+        // 首次安装/升级时落到本机 images 目录并挂成它的参考图——没有样张这个画风出图会漂成写实厚涂，
+        // 而场景/道具/分镜都靠这张板的下方场景块取画法，所以必须开箱即有。
+        runCatching {
+            val genId = "sys-guofeng-matchstick"
+            val st = d.styles.find { it.id == genId }
+            if (st != null) {
+                val rel = "styles/$genId.jpg"
+                val dstDir = File(File(context.filesDir, "images"), "styles").apply { mkdirs() }
+                val dst = File(dstDir, "$genId.jpg")
+                if (!dst.exists() || dst.length() < 1024) {
+                    context.assets.open(rel).use { input -> dst.outputStream().use { out -> input.copyTo(out) } }
+                }
+                if (dst.exists() && dst.length() > 1024) st.refImage = rel
+            }
+        }
         return d
     }
 
