@@ -62,9 +62,6 @@ data class Asset(
     var bodyType: String? = null,
     var image: String? = null,
     var refImage: String? = null,
-    /** 已生成但当下取不回来的样张链接：CDN 在该网络不可达时存这里，网络恢复后点「下载参考图」重取，
-     *  不重新出图、不重复扣额度（与资产/分镜的 pendingUrl 同一套口径，不走 base64） */
-    var pendingRefUrl: String? = null,
     /** 身份归属：同一人物的不同造型（如便装/官服）拆成多个资产时共享同一 identity（对齐 web）。
      *  生成资产图时同一 identity 的造型之间不互传参考图，避免幼态脸被带偏 */
     var identity: String? = null,
@@ -149,6 +146,9 @@ data class Style(
     var costume: String? = null,
     var enabled: Boolean = true,
     var refImage: String? = null,
+    /** 已生成但当下取不回来的参考图链接：CDN 在该网络不可达时存这里，网络恢复后点「下载参考图」重取，
+     *  不重新出图、不重复扣额度（与资产/分镜的 pendingUrl 同一套口径，不走 base64） */
+    var pendingRefUrl: String? = null,
     /** 画法锚：图解析用的来源原图。生成画风样张时优先直传它（只取画法与色调、人物场景重画），
      *  保证样张与用户给的参考图风格一致；与 refImage（样张，会被重新生成覆盖）分开存，避免锚被样张顶掉。 */
     var anchorImage: String? = null,
