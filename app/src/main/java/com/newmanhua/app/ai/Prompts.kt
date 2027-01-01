@@ -1625,6 +1625,21 @@ object Prompts {
             "⑤头发：成组发绺，每缕 2 阶明暗。" +
             "⑥暗部不压死：最暗处仍能看出衣纹与结构走向，亮部不曝白。"
 
+    /** 画法量化只在「平涂/半Q/火柴肢」这类画风注入：写实厚涂画风本来就该有软过渡与多阶明暗，
+     *  硬套「3 阶、阶界清楚」会把写实画风压成平涂（用户口径：非火柴肢体画风也要兼容）。 */
+    private fun quantRule(style: String): String {
+        val heads = headCountRange(style)?.second ?: 9f
+        return if (isStickFigureStyle(style) || heads <= 4.5f) STYLE_QUANT_RULE else ""
+    }
+
+    /** 画风固定项 vs 角色可变项：任何画风都适用（不写死圆脸、不写死眼型数值）。
+     *  起因（实测）：角色资产传画风样张时，文字说「只借画法」也压不住——样张那个人的**脸**会被整张照抄，
+     *  外貌写「男性皇帝、束发」却画出女相；而裁掉样张头部改成模糊后，脸按角色画了、又差点把眼型也带丢。
+     *  所以把「哪些属于画风、哪些属于角色」写死：脸型轮廓/眼型画法/头身比/四肢/线条/上色/饱和度 = 画风；
+     *  发型/发色/发饰/服装/配饰/神情/身高体态/年龄感 = 角色。 */
+    private const val STYLE_VS_CHARACTER_RULE =
+        "\n【画风固定项 vs 角色可变项·最高优先级】①下列各项一律照本画风（画风全文＋画法样张），任何角色都不许因性别、年龄、性格、身份而改：脸型轮廓、眼型与眼部画法（眼的大小与形状、虹膜填充度、高光、睫毛、腮红）、头身比、四肢与手脚画法、线条粗细、上色技法、配色饱和度区间。②下列各项按本角色设定画，不得照搬样张里那个人：发型与发色、发饰、服装与配色、配饰、神情与眉眼走向、身高体态与年龄感。③并排检查：成品与样张应是「同一画风的两个人」——脸型、眼型、四肢与笔触一致，发型与服装神情不同；若成品与样张的脸型眼型不一致，或两者是同一张脸，都算不合格。④样张上的模糊只是遮脸手段、不是画法：成品整张图必须清晰锐利，绝不出现虚化、景深模糊、马赛克或无脸空白。"
+
     /** 角色资产图专用：黑圆球手必须整颗露在袖口之外。
      *  起因（实测）：2K 纯文生图单遍出「陆承舟」时，黑圆球被袖口边缘遮住一半、缩成椭圆嵌在袖内，
      *  看着像袖口里一团黑而不是一颗球；分镜图里手常要拿道具、插兜、被动作遮挡，不追求「整颗露出」，
@@ -2179,7 +2194,7 @@ object Prompts {
             val proportionRule = bodyProportionRule(style, costume = "", minHeads = characterMinHeads("$anchor $desc ${asset.brief.orEmpty()}"))
             val decorTail = "\n\n【成图自检·服装款式·最后执行】核对剪裁轮廓：领型、袖型、衣长、下装类型、腰线位置是否与角色设定的款式一致；画风的装饰密度只允许把材质画细（织纹、缝线、刺绣针脚、纽扣、蕾丝与缎带层数），不得据此加蕾丝大领、裙撑、束腰、披帛、肩章、长手套或把长裤改成裙。轮廓与设定不一致就重画。"
             if (!sheet) {
-                return "${proportionRule}${sysStyleRules(style, forPage = false)}${limbHardLine(style)}\n${mixedStyleRule(style, "全身")}${portraitPropLine(style)}【单人白底立绘·版式·最高优先级】整张图只画这一个角色的一张全身正面立绘，居中竖构图，头顶留白约 8%、脚底到画布底部留白，人物完整入画不裁切；背景必须是纯白（#FFFFFF）纯色，至多带极淡米白倾向（不深于 #FAF7F2），没有任何渐变、色罩、纹理、投影、地面线、光圈或场景元素，最多允许脚下一小片极淡的接触阴影；背景严禁发灰、发黄成米黄纸色。严禁出现第二个人物、镜像分身、多视图（正面/侧面/背面并列）、分区框、色卡、文字标注、气泡或任何说明文字。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}高清细节。$NO_TEXT$decorTail$QUALITY_SHARP_RULE${FACE_EYE_RULE}${ballExposedRule(style)}$STYLE_QUANT_RULE"
+                return "${proportionRule}${sysStyleRules(style, forPage = false)}${limbHardLine(style)}\n${mixedStyleRule(style, "全身")}${portraitPropLine(style)}【单人白底立绘·版式·最高优先级】整张图只画这一个角色的一张全身正面立绘，居中竖构图，头顶留白约 8%、脚底到画布底部留白，人物完整入画不裁切；背景必须是纯白（#FFFFFF）纯色，至多带极淡米白倾向（不深于 #FAF7F2），没有任何渐变、色罩、纹理、投影、地面线、光圈或场景元素，最多允许脚下一小片极淡的接触阴影；背景严禁发灰、发黄成米黄纸色。严禁出现第二个人物、镜像分身、多视图（正面/侧面/背面并列）、分区框、色卡、文字标注、气泡或任何说明文字。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}高清细节。$NO_TEXT$decorTail$QUALITY_SHARP_RULE${FACE_EYE_RULE}${ballExposedRule(style)}${quantRule(style)}$STYLE_VS_CHARACTER_RULE"
             }
             val extraRules = listOf(mixedSheetRule(style), faceConsistencyRule(style)).filter { it.isNotBlank() }.joinToString("\n")
             val head = if (stick.isNotBlank() || extraRules.isNotBlank() || proportionRule.isNotBlank())
@@ -2191,7 +2206,7 @@ object Prompts {
                 else
                     "\n\n【成图自检·比例·最后执行】出图前按这四条核对整张设定板：① 裤腰在全身高度约一半处，衬衫下摆只到裤腰、不盖住臀部大半；② 裤裆到鞋底这一段，与「下巴到裤腰」那一段长度接近（下半身不许明显长过上半身）；③ 裤管从腰线一路包到鞋口，裤脚下面直接接鞋；④ 头高不小于全身的 1/6.5、头宽约为肩宽一半。哪一条不达标就重画到达标，宁可腿短一点也不能腿长。"
             else ""
-            return head + buildDesktopCharacterSheetPrompt(sanitizeForImage(asset.name), sanitizeForImage(asset.brief.orEmpty()), anchor, style, "3:2") + tail + decorTail + ballExposedRule(style) + STYLE_QUANT_RULE
+            return head + buildDesktopCharacterSheetPrompt(sanitizeForImage(asset.name), sanitizeForImage(asset.brief.orEmpty()), anchor, style, "3:2") + tail + decorTail + ballExposedRule(style) + quantRule(style) + STYLE_VS_CHARACTER_RULE
         }
         if (asset.type == "scene") {
             val sceneStyleHead = if (style.isNotBlank())
