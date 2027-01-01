@@ -987,12 +987,12 @@ object Prompts {
             )
         }
         if (chars.isNotEmpty()) refParts.add(
-            "【身份对应】" + chars.joinToString("；") { "「${it.name}」=长相：${appearanceOf(it).ifEmpty { "见参考图" }}；穿着：${costumeOf(it).ifEmpty { fallbackOutfit(it) + "（默认穿着，覆盖手臂与腿）" }}" } +
+            "【身份对应】" + chars.joinToString("；") { "「${it.name}」=长相：${appearanceOf(it).ifEmpty { "见参考图" }}；穿着：${costumeOf(it).ifEmpty { fallbackOutfit(it, styleText) + "（默认穿着，覆盖手臂与腿）" }}" } +
                 "；参考图与本格【本格服装】行给的是同一个角色的标准造型：长相与发型发色照参考图，服装按本格服装行（该行来自角色设定卡时，就是参考图上那一套，照画即可，不得另换）；身体画法一律按画风铁律"
         )
         val noImgNotes = mutableListOf<String>()
         for (c in chars.filter { it.image.isNullOrBlank() }) {
-            noImgNotes.add("「${c.name}」无参考图，长相与穿着按：${appearanceOf(c).ifEmpty { "按剧情合理绘制" }}${if (costumeOf(c).isNotEmpty()) "；穿着：" + costumeOf(c) else "；穿着：" + fallbackOutfit(c)}")
+            noImgNotes.add("「${c.name}」无参考图，长相与穿着按：${appearanceOf(c).ifEmpty { "按剧情合理绘制" }}${if (costumeOf(c).isNotEmpty()) "；穿着：" + costumeOf(c) else "；穿着：" + fallbackOutfit(c, styleText)}")
         }
         for (s in scenes.filter { it.image.isNullOrBlank() }) {
             noImgNotes.add("场景「${s.name}」无参考图，环境按：${s.prompt.ifBlank { s.anchor }.trim().take(40).ifEmpty { "按场景名与剧情合理绘制" }}")
@@ -1103,7 +1103,7 @@ object Prompts {
     /** 分镜精简版：同一批规则在资产/样张提示词里保留完整版，分镜页只留可执行要点。
      *  起因：整页提示词把服装兜底、细节密度、背景色相各写三遍，单页上万字，模型注意力被稀释 */
     private const val SHOT_DRESS_RULE =
-        "【默认穿着·覆盖四肢·最高优先级】画面文字与角色设定都没写具体服装时，一律画整套「长袖上衣（长袖T恤/衬衫/毛衣/卫衣/外套）＋下装＋鞋」：下装按角色性别、年龄与气质选，男生可用长裤（西裤、直筒裤、运动长裤），女生可用到踝的长裙、连衣裙、长款半身裙或长裤，不强制统一长裤；裤脚或裙摆落在脚踝附近，手臂与腿被衣物覆盖，只在袖口露双手、裙摆或裤脚露小腿与鞋；严禁短袖＋短裤/短裙之后接出裸露的四肢，严禁用细黑线腿或肉色腿脚充当没穿裤子的下半身。文字已写明服装（含短袖、短裤、短裙、泳装、睡衣等）时以文字为准；写明的款式本身较短时，露出的手臂与腿仍须按画风的比例与画法绘制，不得单独拉长。【兜底不取画风服装体系】兜底时按「该角色造型设定 → 该格场景所处的时代与环境」选常规便装，绝不拿画风卡里的服装体系（欧式宫廷、国风古装、洛丽塔）当兜底，也绝不沿用画风参考图或样张里人物身上的衣服、裙型、头饰与鞋。【火柴肢不因穿衣而改变】若当前画风是火柴肢，穿长袖长裤或长裙只改变衣物覆盖长度，四肢画法完全不变：手臂与腿仍是单根等粗纯黑细线，从袖口、裤脚或裙摆处伸出；手与脚仍是实心纯黑圆球（露出的脚实心黑圆球，写明穿鞋时为简化整块鞋形、颜色按设定（黑鞋纯黑、白球鞋纯白））；严禁把长袖画成写实手臂与五指手，严禁把长裤画成包裹写实肉色腿的裤管，也严禁为了遮住四肢把黑细线整个埋进衣服里到看不见。"
+        "【默认穿着·覆盖四肢·最高优先级】画面文字与角色设定都没写具体服装时，一律画整套覆盖手臂与腿的常规衣装（现代场景＝长袖上衣＋长裤或到踝长裙＋鞋；古装/仙侠/武侠场景＝交领或圆领长衫长袍＋下裳或长裤＋布履布靴）：下装按角色性别、年龄与气质选，男生可用长裤（西裤、直筒裤、运动长裤），女生可用到踝的长裙、连衣裙、长款半身裙或长裤，不强制统一长裤；裤脚或裙摆落在脚踝附近，手臂与腿被衣物覆盖，只在袖口露双手、裙摆或裤脚露小腿与鞋；严禁短袖＋短裤/短裙之后接出裸露的四肢，严禁用细黑线腿或肉色腿脚充当没穿裤子的下半身。文字已写明服装（含短袖、短裤、短裙、泳装、睡衣等）时以文字为准；写明的款式本身较短时，露出的手臂与腿仍须按画风的比例与画法绘制，不得单独拉长。【兜底不取画风服装体系】兜底时按「该角色造型设定 → 该格场景所处的时代与环境」选常规便装，绝不拿画风卡里的服装体系（欧式宫廷、国风古装、洛丽塔）当兜底，也绝不沿用画风参考图或样张里人物身上的衣服、裙型、头饰与鞋。【火柴肢不因穿衣而改变】若当前画风是火柴肢，穿长袖长裤或长裙只改变衣物覆盖长度，四肢画法完全不变：手臂与腿仍是单根等粗纯黑细线，从袖口、裤脚或裙摆处伸出；手与脚仍是实心纯黑圆球（露出的脚实心黑圆球，写明穿鞋时为简化整块鞋形、颜色按设定（黑鞋纯黑、白球鞋纯白））；严禁把长袖画成写实手臂与五指手，严禁把长裤画成包裹写实肉色腿的裤管，也严禁为了遮住四肢把黑细线整个埋进衣服里到看不见。"
     /** 跨页服装锁定：同一角色在全书各页必须是同一套衣服，只有原文写换装才变 */
     private const val SHOT_COSTUME_LOCK =
         "【全篇造型锁定·最高优先级】同一角色在本页每一格、以及全书所有页里必须是同一套服装：上装（颜色＋款式）、下装（类型＋颜色）、鞋完全一致，配饰一致。唯一例外：本格文字带「换装：」或者原文明确写了换上/换回/改穿/披上/脱下。判定方法：拿本页任意两格里同一角色的衣服逐项比对，颜色、领型、袖型、衣长、下装或裙裤类型有任何一项不同即为不合格，按本页【本格服装】行改回同一套再交图。严禁因为换了场景、换了镜头、换了情绪、换了时间就重新设计衣服；严禁给同一角色在不同格分别画长大衣与西装、毛衣与连衣裙。"
@@ -1164,6 +1164,15 @@ object Prompts {
     /** 资产侧不得裸露：立绘同样必须是完整穿着，防止浴袍/睡衣被画成半裸 */
     private const val ASSET_MODESTY_NOTE =
         "【不得裸露·最高优先级】角色必须完整着装：肩背、胸口、腰腹、大腿一律被衣物覆盖，禁止裸体、裸露上身、只围浴巾、睡衣敞开露出胸口、吊带半露走光；设定或原文写的是浴袍、睡衣、病号服、家居服时按款式画，但必须完整穿着、衣领收在锁骨以下，不露胸口与肩背。"
+    /** 古装/仙侠/武侠画风用的兜底穿着：不给现代便装留口子，款式按当时常规衣着 */
+    private val ANCIENT_DRESS_RULE =
+        "【默认穿着·覆盖四肢·最高优先级·古装年代】本画风是古装/仙侠/武侠年代：角色设定与画面文字都没写具体服装时，" +
+            "一律画整套古装常规衣装——上身为交领或圆领长衫/长袍（按性别、身份与气质选直裰、圆领袍、对襟褙子、劲装短打、纱质长衫），" +
+            "下身为长裤、直裾下裳或到踝长裙，脚穿布履或布靴，配素色束带/腰封与布发带；手臂与腿被衣物覆盖，只在袖口露出双手、裙摆或裤脚露出小腿与鞋；" +
+            "**严禁把现代便装配到古装角色身上**：连帽卫衣、T 恤、衬衫、牛仔裤、运动裤、球鞋、皮鞋、皮带手表一律不许出现；" +
+            "文字已写明服装时以文字为准（含短袖、劲装、纱衣、寝衣等款式）。【火柴肢不因穿衣而改变】四肢画法完全不变：手臂与腿仍是单根等粗纯黑细线，" +
+            "从袖口与衣摆处伸出，手是实心纯黑圆球，脚为黑圆球或简化整块鞋形（布履布靴按设定色）。"
+
     const val DEFAULT_DRESS_RULE =
         "【默认穿着·覆盖四肢·最高优先级】当画面文字或角色设定没有写明具体服装时，一律给角色画「长袖上衣（长袖 T 恤/衬衫/毛衣/卫衣/外套）＋下装＋鞋」这一套完整穿着：下装按角色性别、年龄与气质自由选择——男生可用长裤（西裤、直筒裤、运动长裤），女生可用到踝的长裙、连衣裙、长款半身裙或长裤，不强制统一穿长裤；无论裤装裙装，裤脚或裙摆都落在脚踝附近，手臂与腿被衣物覆盖，只在袖口露出双手、裙摆或裤脚下露出小腿与鞋；严禁短袖＋短裤/短裙之后接出裸露的四肢，严禁用细黑线腿或肉色腿脚充当「没穿裤子的下半身」。文字已写明服装时以文字为准（含短袖、短裤、短裙、泳装、睡衣等款式），本条只作兜底：写明的服装本身较短时，露出的手臂与腿仍须按画风的比例与画法绘制，不得单独拉长。【兜底不取画风服装体系】兜底时按「该角色造型设定 → 该格场景所处的时代与环境」选常规便装，**绝不拿画风卡里的服装体系（costume，如欧式宫廷、国风古装、洛丽塔）当兜底**，也绝不沿用画风参考图/画风样张里人物身上的衣服、裙型、头饰与鞋。【火柴肢不因穿衣而改变】若当前画风是火柴肢，穿长袖长裤/长裙只改变衣物覆盖长度，四肢画法完全不变：手臂与腿仍是单根等粗纯黑细线，从袖口、裤脚或裙摆处伸出；手与脚仍是实心纯黑圆球（露出的脚为黑圆球，写明穿鞋时为简化整块鞋形、颜色按设定（黑鞋纯黑、白球鞋纯白））；严禁把长袖画成写实手臂与五指手，严禁把长裤画成包裹写实肉色腿的裤管，也严禁为了「遮住四肢」把黑细线整个埋进衣服里到看不见。"
     private const val NO_TEXT = "画面中绝对不要出现任何文字、字母、数字或水印。"
@@ -2187,8 +2196,9 @@ object Prompts {
     }
 
     /** 兜底服装色板：设定没写服装时，按角色 id+姓名 稳定取一套，重生成还是同一套，
-     *  不同角色之间又各不相同——避免「每次兜底都自配一身纯黑」。 */
-    private val FALLBACK_OUTFITS = listOf(
+     *  不同角色之间又各不相同——避免「每次兜底都自配一身纯黑」。
+     *  分年代：现代便装 / 国风古装 / 仙侠修仙 / 武侠江湖，免得给古风角色配连帽卫衣和球鞋。 */
+    private val FALLBACK_MODERN = listOf(
         "浅灰针织长袖上衣＋深灰直筒长裤＋白球鞋",
         "米白长袖衬衫＋藏青直筒长裤＋深棕短靴",
         "驼色针织衫＋深咖色长裤＋白球鞋",
@@ -2198,16 +2208,65 @@ object Prompts {
         "灰粉长袖毛衣＋深灰长裤＋白球鞋",
         "浅卡其长袖衬衫＋深蓝长裤＋棕球鞋",
     )
-
-    fun fallbackOutfit(asset: Asset): String {
-        val h = (asset.id + asset.name).hashCode() and 0x7fffffff
-        return FALLBACK_OUTFITS[h % FALLBACK_OUTFITS.size]
+    private val FALLBACK_GUFENG = listOf(
+        "素白交领长衫＋浅灰直裾下裳＋黑布履＋素色布发带",
+        "月白窄袖长袍＋墨色束腰腰封＋黑布靴",
+        "青灰圆领袍＋深灰长裤＋玄色布靴",
+        "米白上襦＋月白到踝长裙＋素色腰带＋白布鞋",
+        "深青直裰长袍＋同色布束带＋黑布履",
+        "浅杏色对襟褙子＋月白到踝长裙＋素色绦带＋白布鞋",
+        "浅茶色交领短打＋同色长裤＋布绑腿＋黑布靴",
+        "灰蓝长衫＋深灰下裳＋素色披帛＋黑布履",
+    )
+    private val FALLBACK_XIANXIA = listOf(
+        "月白广袖长袍＋浅灰内衬＋银灰云纹腰封＋白布靴",
+        "素白道袍式长衫＋浅青到踝下裳＋素色发带＋白布履",
+        "浅青纱质长衫＋月白内衬长裤＋淡青腰带＋白布靴",
+        "雪白交领长衣＋浅灰纱质外披＋素色腰封＋白布履",
+        "淡灰紫广袖长袍＋浅银内衬＋白玉色腰带＋白布靴",
+        "墨青长袍＋浅灰内衬＋玄色布靴＋素色发带",
+        "浅雪青窄袖长衫＋月白长裤＋银色腰封＋白布靴",
+        "米白仙门长衫＋浅青披帛＋素色腰封＋白布履",
+    )
+    private val FALLBACK_WUXIA = listOf(
+        "墨蓝交领劲装＋束袖护腕＋深灰长裤＋黑布靴",
+        "深灰短打＋同色束腰＋布绑腿＋黑布靴",
+        "藏青窄袖长衫＋黑色束带＋黑布靴＋护腕",
+        "褐青劲装＋皮质腰带＋深灰长裤＋黑布靴",
+        "浅灰交领短打＋墨色披风＋黑布靴",
+        "玄色窄袖长袍＋同色腰封＋黑布靴",
+        "墨绿劲装＋束袖＋深灰长裤＋布绑腿＋黑布靴",
+        "灰白短打＋深蓝束腰＋黑布靴＋护腕",
+    )
+    private fun fallbackPalette(style: String?): List<String> {
+        val t = style ?: ""
+        return when {
+            Regex("仙侠|修仙|仙门|修真|灵根|御剑|宗门|道袍|飞升").containsMatchIn(t) -> FALLBACK_XIANXIA
+            Regex("武侠|江湖|侠客|武林|镖局|门派|刀剑|轻功").containsMatchIn(t) -> FALLBACK_WUXIA
+            isAncientStyle(t) -> FALLBACK_GUFENG
+            else -> FALLBACK_MODERN
+        }
     }
 
-    private fun fallbackOutfitRule(asset: Asset): String =
-        "【兜底服装·本角色这一套】角色设定与画面文字都没写具体服装时，本角色固定穿「${fallbackOutfit(asset)}」，" +
-            "颜色与款式以这串字面为准：不许自己另挑一套、不许每次重生成换一个颜色、也不许照抄画风样张里那身黑衣；" +
+    fun fallbackOutfit(asset: Asset, style: String? = null): String {
+        val list = fallbackPalette(style)
+        val h = (asset.id + asset.name).hashCode() and 0x7fffffff
+        return list[h % list.size]
+    }
+
+    private fun fallbackOutfitRule(asset: Asset, style: String?): String {
+        val ancient = fallbackPalette(style) !== FALLBACK_MODERN
+        val era = if (!ancient) "现代便装"
+        else when {
+            fallbackPalette(style) === FALLBACK_XIANXIA -> "本画风年代的仙侠/仙门装束"
+            fallbackPalette(style) === FALLBACK_WUXIA -> "本画风年代的武侠劲装"
+            else -> "本画风年代的古装"
+        }
+        return "【兜底服装·本角色这一套】角色设定与画面文字都没写具体服装时，本角色固定穿「${fallbackOutfit(asset, style)}」" +
+            "（$era），颜色与款式以这串字面为准：不许自己另挑一套、不许每次重生成换一个颜色、" +
+            "也不许照抄画风样张里那身衣服；**更不许把现代便装（连帽卫衣、T 恤、牛仔裤、球鞋）配到古装/仙侠/武侠角色身上**；" +
             "若设定或画面文字写明了服装，则以写明为准，本条自动让位。"
+    }
 
     fun dedupeOutfit(text: String): String {
         if (text.isBlank()) return text
@@ -2262,11 +2321,11 @@ object Prompts {
             val proportionRule = bodyProportionRule(style, costume = "", minHeads = characterMinHeads("$anchor $desc ${asset.brief.orEmpty()}"))
             val decorTail = "\n\n【成图自检·服装款式·最后执行】核对剪裁轮廓：领型、袖型、衣长、下装类型、腰线位置是否与角色设定的款式一致；画风的装饰密度只允许把材质画细（织纹、缝线、刺绣针脚、纽扣、蕾丝与缎带层数），不得据此加蕾丝大领、裙撑、束腰、披帛、肩章、长手套或把长裤改成裙。轮廓与设定不一致就重画。"
             if (!sheet) {
-                return "$SINGLE_OUTFIT_RULE${fallbackOutfitRule(asset)}${proportionRule}${sysStyleRules(style, forPage = false)}${limbHardLine(style)}\n${mixedStyleRule(style, "全身")}${portraitPropLine(style)}【单人白底立绘·版式·最高优先级】整张图只画这一个角色的一张全身正面立绘，居中竖构图，头顶留白约 8%、脚底到画布底部留白，人物完整入画不裁切；背景必须是纯白（#FFFFFF）纯色，至多带极淡米白倾向（不深于 #FAF7F2），没有任何渐变、色罩、纹理、投影、地面线、光圈或场景元素，最多允许脚下一小片极淡的接触阴影；背景严禁发灰、发黄成米黄纸色。严禁出现第二个人物、镜像分身、多视图（正面/侧面/背面并列）、分区框、色卡、文字标注、气泡或任何说明文字。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}高清细节。$NO_TEXT$decorTail$QUALITY_SHARP_RULE${FACE_EYE_RULE}${ballExposedRule(style)}${quantRule(style)}$STYLE_VS_CHARACTER_RULE"
+                return "$SINGLE_OUTFIT_RULE${fallbackOutfitRule(asset, style)}${proportionRule}${sysStyleRules(style, forPage = false)}${limbHardLine(style)}\n${mixedStyleRule(style, "全身")}${portraitPropLine(style)}【单人白底立绘·版式·最高优先级】整张图只画这一个角色的一张全身正面立绘，居中竖构图，头顶留白约 8%、脚底到画布底部留白，人物完整入画不裁切；背景必须是纯白（#FFFFFF）纯色，至多带极淡米白倾向（不深于 #FAF7F2），没有任何渐变、色罩、纹理、投影、地面线、光圈或场景元素，最多允许脚下一小片极淡的接触阴影；背景严禁发灰、发黄成米黄纸色。严禁出现第二个人物、镜像分身、多视图（正面/侧面/背面并列）、分区框、色卡、文字标注、气泡或任何说明文字。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}高清细节。$NO_TEXT$decorTail$QUALITY_SHARP_RULE${FACE_EYE_RULE}${ballExposedRule(style)}${quantRule(style)}$STYLE_VS_CHARACTER_RULE"
             }
             val extraRules = listOf(mixedSheetRule(style), faceConsistencyRule(style)).filter { it.isNotBlank() }.joinToString("\n")
             val head = if (stick.isNotBlank() || extraRules.isNotBlank() || proportionRule.isNotBlank())
-                "$stick$proportionRule$DEFAULT_DRESS_RULE\n$extraRules\n\n" else ""
+                "$stick$proportionRule${if (isAncientStyle(style)) ANCIENT_DRESS_RULE else DEFAULT_DRESS_RULE}\n$extraRules\n\n" else ""
             // 比例条款放在最前会被长模板稀释，这里在末尾再压一条自检式复述（模型对末尾指令权重更高）
             val tail = if (proportionRule.isNotBlank() || styleSaysHeads)
                 if (stick.isNotBlank() || styleSaysStick)
