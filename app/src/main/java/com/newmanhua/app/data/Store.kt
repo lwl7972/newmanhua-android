@@ -59,6 +59,22 @@ object Store {
             // 配置损坏时先备份原文件再回退内置配置，绝不静默覆盖用户数据；最多保留 2 份损坏备份
             if (corrupt) backupCorruptFile()
             data = loaded ?: builtin
+            // 包内画风样张按版本号刷新（老版本落盘的旧样张必须被顶掉）；用户自己上传/生成的样张不覆盖
+            if (bundledArtVersion() < BUNDLED_ART_VERSION) {
+                var artChanged = false
+                for (st in data.styles) {
+                    val bundledPerson = "styles/${st.id}.jpg"
+                    if (st.refImage == null || st.refImage == bundledPerson) {
+                        ensureBundledStyleArt("${st.id}.jpg", true)?.let { st.refImage = it; artChanged = true }
+                    }
+                    val bundledScene = "styles/${st.id}-scene.jpg"
+                    if (st.sceneSampleImage == null || st.sceneSampleImage == bundledScene || st.sceneSampleImage!!.endsWith("${st.id}-scene.jpg")) {
+                        ensureBundledStyleArt("${st.id}-scene.jpg", true)?.let { st.sceneSampleImage = it; artChanged = true }
+                    }
+                }
+                markBundledArt()
+                if (artChanged) migratedOnLoad = true
+            }
             syncSysPrompts()
             // 启动自愈（对齐 web index.ts）：队列在内存中，进程被杀后遗留的 generating 状态永远不会有任务更新，
             // 统一置为 error，避免资产/页永久卡在「生成中…」
@@ -129,20 +145,37 @@ object Store {
         // 例外：内置系统画风自带随包资源——<id>.jpg ＝「上人物＋下场景」画法样本板，<id>-scene.jpg ＝ 场景画法样张。
         // 首次安装/升级时落到本机 images 目录再挂上去：没有样张该画风出图会漂成写实厚涂，
         // 而角色资产取上方人物块、场景/道具取场景样张取画法，所以必须开箱即有。
+        val refreshBundled = bundledArtVersion() < BUNDLED_ART_VERSION
         for (s in d.styles) {
-            ensureBundledStyleArt("${s.id}.jpg")?.let { s.refImage = it }
-            ensureBundledStyleArt("${s.id}-scene.jpg")?.let { s.sceneSampleImage = it }
+            ensureBundledStyleArt("${s.id}.jpg", refreshBundled)?.let { s.refImage = it }
+            ensureBundledStyleArt("${s.id}-scene.jpg", refreshBundled)?.let { s.sceneSampleImage = it }
         }
+        // 包内样张更新过（换成清晰脸 4.5 头身新样张等）时，本机旧文件必须被顶掉，否则升级后看到的还是旧样张
+        if (refreshBundled) markBundledArt()
         return d
+    }
+
+    /** 包内画风样张的版本号：每次替换 assets/styles/ 下的图片就 +1，升级后据此覆盖本机旧文件。
+     *  起因：安装包里已换成新样张，但 ensureBundledStyleArt 原来只在「文件不存在」时复制，
+     *  手机里落过盘的旧样张永远不会被更新，用户升级后看到的仍是老图。 */
+    private val BUNDLED_ART_VERSION = 3
+
+    private fun bundledArtVersion(): Int = runCatching {
+        File(File(File(context.filesDir, "images"), "styles"), ".artver").readText().trim().toInt()
+    }.getOrDefault(0)
+
+    private fun markBundledArt() = runCatching {
+        File(File(File(context.filesDir, "images"), "styles"), ".artver").writeText(BUNDLED_ART_VERSION.toString())
+        Unit
     }
 
     /** 把随包内置的画风图片（assets/styles/<name>）复制到 filesDir/images/styles/ 并返回相对路径；
      *  包内没有该文件、或复制后不足 1KB 都返回 null（老包里没有 -scene 图时自然跳过）。 */
-    private fun ensureBundledStyleArt(assetName: String): String? = runCatching {
+    private fun ensureBundledStyleArt(assetName: String, force: Boolean = false): String? = runCatching {
         val rel = "styles/$assetName"
         val dstDir = File(File(context.filesDir, "images"), "styles").apply { mkdirs() }
         val dst = File(dstDir, assetName)
-        if (!dst.exists() || dst.length() < 1024) {
+        if (force || !dst.exists() || dst.length() < 1024) {
             context.assets.open(rel).use { input -> dst.outputStream().use { out -> input.copyTo(out) } }
         }
         if (dst.exists() && dst.length() > 1024) rel else null
