@@ -125,6 +125,17 @@ private suspend fun cdnReachable(url: String): Boolean = withContext(Dispatchers
     false
 }
 
+/** 单次取图（带 UA，避免个别图床拒绝空 UA）；25 秒超时，失败返回 null 由上层继续换解析再试 */
+private fun fetchOnce(c: OkHttpClient, target: String): ByteArray? = try {
+    val call = c.newCall(Request.Builder().url(target).header("User-Agent", "Mozilla/5.0 (Android) Newmanhua").build())
+    runCatching { call.timeout().timeout(25, java.util.concurrent.TimeUnit.SECONDS) }
+    call.execute().use { r ->
+        if (r.isSuccessful) r.body?.bytes()?.takeIf { it.isNotEmpty() } else null
+    }
+} catch (e: Exception) {
+    null
+}
+
 /** 取图：只走直连（常规 DNS → DoH 兜底 → 再常规），不经任何第三方中转；
  *  取不回就把图床记成不可达，下一轮生成直接让服务商直出 base64。 */
 private suspend fun downloadImage(url: String): ByteArray = withContext(Dispatchers.IO) {
