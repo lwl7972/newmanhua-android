@@ -299,40 +299,6 @@ object ImageRepo {
         }
     }
 
-    /** 样张「存盘即模糊脸」：画风样张生成/下载/上传时就把头部条带模糊掉并写回同一个文件。
-     *  起因（实测）：角色资产传整张样张时，样张那个人的**长相**会被整张照抄（外貌写「男性皇帝、束发」也出女相），
-     *  文字里写「只借画法」压不住——edits 通道里样张就是底图，脸是视觉权重最高的内容；
-     *  把样张顶部约 23%（头部）模糊掉后，脸按角色设定画（粗眉长眼、下颌明确），而圆脸、眼型画法、头身比、
-     *  发量、袖型、火柴肢四肢、上色与线条全部保留，成品也是全清晰的（模糊不会被带进成品）。
-     *  之前是在「上传参考图」时临时模糊，现在改成存盘即模糊：样张文件本身就是模糊版，任何调用方都直接用，
-     *  不必每条链路各自处理（用户要求：样张直接生成模糊的，不要上传时才模糊）。 */
-    fun blurHeadOf(ref: String?, headFraction: Float = 0.26f, quality: Int = 92): Boolean {
-        val f = abs(ref) ?: return false
-        return try {
-            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 1 }
-            val full = android.graphics.BitmapFactory.decodeFile(f.absolutePath, opts) ?: return false
-            val h = full.height
-            val headH = (h * headFraction.coerceIn(0.12f, 0.34f)).toInt().coerceIn(4, h)
-            val head = android.graphics.Bitmap.createBitmap(full, 0, 0, full.width, headH)
-            val tiny = android.graphics.Bitmap.createScaledBitmap(head, maxOf(2, full.width / 20), maxOf(2, headH / 20), true)
-            val soft = android.graphics.Bitmap.createScaledBitmap(tiny, full.width, headH, true)
-            val canvas = android.graphics.Canvas(full)
-            canvas.drawBitmap(soft, 0f, 0f, null)
-            if (soft !== head) soft.recycle()
-            head.recycle(); tiny.recycle()
-            val out = java.io.ByteArrayOutputStream()
-            val keepPng = f.extension.equals("png", ignoreCase = true)
-            val ok = full.compress(
-                if (keepPng) android.graphics.Bitmap.CompressFormat.PNG else android.graphics.Bitmap.CompressFormat.JPEG,
-                quality, out,
-            )
-            full.recycle()
-            if (ok) { f.writeBytes(out.toByteArray()); true } else false
-        } catch (e: Exception) {
-            false
-        }
-    }
-
     /** 场景画法块：画风样张是「上人物＋下场景」的上下分区样本板，场景/道具资产只该拿下方场景块当画法锚。
      *  整张板传给空镜时，上方人物块会被模型当成环境参考（把人物、室内家具带进空镜），下方的场景画法权重又被稀释；
      *  只裁底部场景块（约 40%）既保住了线条/上色/配色/光影/质感，又不可能带进人物。
