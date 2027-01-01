@@ -1219,8 +1219,8 @@ object Prompts {
 
     /** 参考图按张序绑定：模型看不到「哪张是谁」，不点明顺序就只能凭画面猜，
      *  实测把画风样张里的人物当成角色、把场景图串到别的格（用户：分镜图要绑定角色和场景图） */
-    fun refBindingRule(orderedRefAssets: List<Asset>, hasStyleRef: Boolean): String {
-        if (orderedRefAssets.isEmpty() && !hasStyleRef) return ""
+    fun refBindingRule(orderedRefAssets: List<Asset>, hasStyleRef: Boolean = false, styleRefLabels: List<String> = emptyList()): String {
+        if (orderedRefAssets.isEmpty() && !hasStyleRef && styleRefLabels.isEmpty()) return ""
         val lines = mutableListOf<String>()
         var i = 1
         for (a in orderedRefAssets) {
@@ -1232,12 +1232,21 @@ object Prompts {
             lines += "第 $i 张＝$label"
             i++
         }
-        if (hasStyleRef) lines += "第 $i 张（最后一张）＝画风样张·场景与上色画法块（其中的人物已被裁掉，画面里没有人）"
-        val total = i - 1
+        // 分镜两张样张都传：先「角色画法样张」再「场景画法样张」，顺序与 refs 追加顺序一致
+        styleRefLabels.forEachIndexed { k, lbl ->
+            lines += "第 ${i + k} 张＝画风样张·$lbl"
+        }
+        val total = i - 1 + styleRefLabels.size
+        val hasPerson = styleRefLabels.any { it.startsWith("角色") }
+        val hasScene = styleRefLabels.any { it.startsWith("场景") }
         return "【参考图绑定·按张序对号入座·最高优先级】本页共 $total 张参考图，顺序固定：${lines.joinToString("；")}。" +
             "用法：① 角色资产图里那个人物的长相、发型、发色、瞳色、体型年龄感和那套服装，就是本页同名角色的身份，必须画成同一个人（可换姿势、换表情、换镜头，但脸、发型、服装不能换人）；" +
             "② 场景资产图的空间结构、陈设位置与材质只用于该场景出现的格子，不得把同一场景复制到其他格，也不得把别的格改成这个场景；" +
-            "③ 画风样张（最后一张）里已经没有人：它只提供线条粗细、上色技法、配色饱和度、光影与质感，其中的建筑、家具、陈设、器物一律不得搬进本页任何格（本页场景只来自场景资产图与该格文字）；本页所有人物的长相、发型、服装一律只能来自各自的角色资产图与该格文字，" +
+            "③ 画风样张分两张、各管一件事：" +
+            (if (hasPerson) "【角色画法样张】只提供人物的头身比、五官与眼睛画法、四肢形态（火柴肢：黑细线与实心黑圆球手脚）、线条、上色与配色——**图里那个示例人物不是本页任何角色**，她的脸、发型、发色、服装、姿态一律不得出现在本页，只能当成「这样画人物」的样板；" else "") +
+            (if (hasScene) "【场景画法样张】是一张无人空镜，只提供场景的线条、上色方式、笔触、光影与质感，其中的建筑、家具、陈设、器物一律不得搬进本页任何格（本页场景只来自场景资产图与该格文字）。" else "") +
+            (if (!hasPerson && !hasScene) "（画风样张里已经没有人）它只提供线条粗细、上色技法、配色饱和度、光影与质感。" else "") +
+            "本页所有人物的长相、发型、服装一律只能来自各自的角色资产图与该格文字，" +
             "**绝不许可凭空添一个「画风示例人物」进来**：不得出现任何未在本页文字与角色资产图里出现的人（含只露半张脸、背影、剪影、路过的第三人）；" +
             "尤其不得把画风样张/画风参考图里示例人物的脸、发型、发色、衣服搬到本页任何角色或任何多余人物身上；" +
             "若某个角色本页没有绑定资产图，就按画风全文＋该格文字画成与已绑定角色同一套画法（同头身比、同五官体系、同四肢形态），不得拿样张里的示例人物顶替；" +

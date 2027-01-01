@@ -793,20 +793,26 @@ suspend fun generatePageImage(
     // 只传样本板下方场景块（线条/上色/配色/光影/质感），人物画法由角色资产图 + 画风全文 + 四肢与头身硬约束承担。
     // 旧样张若没有场景块（纯人物白底），宁可这次不附样张，也不把那个人送进分镜。
     // 优先用专门的「场景画法样张」（按本画风上色法画的无人空镜），没有才退回样本板下方场景块
-    val pageSceneSample: String? = if (styleRefCandidate != null) Store.styleSceneSampleUriOf(activeStyle) else null
-    val styleBoardUri = if (styleRefCandidate != null)
-        (pageSceneSample ?: Store.styleSceneBlockUriOf(activeStyle)) else null
-    if (styleRefCandidate != null && styleBoardUri == null)
-        onProgress("提示：当前画风没有「场景样张」，为避免把人物样张里的人画进分镜，本次不附画风样张；到「画风」卡片点「生成场景样张」后即可附带")
+    // 用户口径：分镜图两张样张都传——角色画法样张（管人怎么画）＋场景画法样张（管景怎么画），
+    // 职责在 refBindingRule 里按张序写清，样张里的示例人物一律不许进成图。
+    val pagePersonSample: String? = if (styleRefCandidate != null) Store.stylePersonBlockUriOf(activeStyle) else null
+    val pageSceneSample: String? = if (styleRefCandidate != null)
+        (Store.styleSceneSampleUriOf(activeStyle) ?: Store.styleSceneBlockUriOf(activeStyle)) else null
+    val styleBoardUris: List<Pair<String, String>> = listOfNotNull(
+        pagePersonSample?.let { it to "角色画法样张（管人物怎么画，图中示例人物不是本页角色）" },
+        pageSceneSample?.let { it to "场景画法样张（无人空镜，管场景怎么画）" },
+    )
+    if (styleRefCandidate != null && styleBoardUris.isEmpty())
+        onProgress("提示：当前画风没有样张，本次不附画风样张；到「画风」卡片点「生成场景样张」/「上传场景样张」后即可附带")
     val (provider, imageModel) = resolveModel(settings.pageModel.ifBlank { settings.imageModel }, "image")
     val maxRefs = provider.modelCaps[imageModel]?.maxRefs ?: 4
     // 可选高还原模式：仅为画风参考图预留 1 个名额，不能额外压缩资产参考图数量——
     // 否则本页多个角色资产图会被挤掉、被迫走文字兜底而画成写实人体，造成同页画风不一致
-    val styleUri = if (maxRefs > 0) styleBoardUri else null
-    if (styleRefCandidate != null && styleUri == null)
+    val styleUris: List<Pair<String, String>> = if (maxRefs > 0) styleBoardUris.take(maxRefs) else emptyList()
+    if (styleRefCandidate != null && styleUris.isEmpty())
         onProgress("该模型参考图上限为 $maxRefs，本次未附带画风参考图")
-    val assetMaxRefs = if (styleUri != null) maxRefs - 1 else maxRefs
-    if (styleUri != null && assetMaxRefs == 0)
+    val assetMaxRefs = (maxRefs - styleUris.size).coerceAtLeast(0)
+    if (styleUris.isNotEmpty() && assetMaxRefs == 0)
         onProgress("该模型参考图上限为 $maxRefs，已优先附带画风参考图，本页无资产参考图（角色长相靠文字兜底，建议换支持更多参考图的模型）")
 
     val charMap = data.characters.associateBy { it.id }
@@ -862,9 +868,9 @@ suspend fun generatePageImage(
     val before = prompt
     prompt = Prompts.sanitizeModesty(prompt)
     if (prompt != before) onProgress("本页描述词含裸露表述，已按【不得裸露】规则改写为穿浴袍／睡衣的同一构图")
-    val binding = Prompts.refBindingRule(refAssets, styleUri != null)
+    val binding = Prompts.refBindingRule(refAssets, styleUris.isNotEmpty(), styleUris.map { it.second })
     if (binding.isNotBlank()) prompt = prompt.trimEnd() + "\n" + binding
-    if (styleUri != null) refs.add(styleUri)
+    for ((u, _) in styleUris) refs.add(u)
 
     // 删除旧图 + 清空引用
     Store.update { st ->
@@ -874,7 +880,7 @@ suspend fun generatePageImage(
             pg.image = null; pg.status = "generating"; pg.error = null; pg.pendingUrl = null
         }
     }
-    onProgress("生成第 ${pageIdx + 1} 页（参考图 ${refs.size} 张${if (styleUri != null) "，含画风参考" else ""}）")
+    onProgress("生成第 ${pageIdx + 1} 页（参考图 ${refs.size} 张${if (styleUris.isNotEmpty()) "，含画风样张 ${styleUris.size} 张" else ""}）")
     // 项目级画幅优先，空则跟随全局，最后兜底 3:4；只接受设置页允许的 5 项比例
     val validRatios = setOf("9:16", "3:4", "1:1", "4:3", "16:9")
     val projRatio = d.project(projectId)?.imageRatio.orEmpty()
