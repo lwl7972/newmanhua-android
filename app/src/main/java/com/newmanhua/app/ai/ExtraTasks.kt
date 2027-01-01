@@ -556,16 +556,17 @@ suspend fun reextractAsset(
     val msgs = Prompts.buildAssetReextractMessages(numbered, asset, styleText, d.bannedWords, rangeNote)
     val obj = retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
         onProgress("重新提取「${asset.name}」设定")
-        val raw = chat(provider, chatModel, msgs, provider.maxTokens ?: settings.maxTokens, temperature = 0.3)
+        val raw = chat(provider, chatModel, msgs, provider.maxTokens ?: settings.maxTokens, temperature = 0.6)
         val parsed = Prompts.extractJson(raw)
         if (textOf(parsed["anchor"]).isEmpty() && textOf(parsed["prompt"]).isEmpty()) {
             throw IllegalStateException("重新提取结果为空")
         }
         parsed
     }
-    val anchor = textOf(obj["anchor"])
+    // 「上装未详、下装未详」这类占位词不落库：它们不是信息，还会被当成「服装随便挑」的许可
+    val anchor = Prompts.stripUnknownPlaceholders(textOf(obj["anchor"]))
     val brief = textOf(obj["brief"])
-    val prompt = textOf(obj["prompt"])
+    val prompt = Prompts.stripUnknownPlaceholders(textOf(obj["prompt"]))
     // 结构化身体字段来自重新提取的原文描述；主次 importance 仍由解析确定性规则判定，不采信 AI
     val bodyFields = listOf("gender", "age", "height", "weight", "bodyType")
         .associateWith { k -> textOf(obj[k]).takeIf { it.isNotEmpty() } }
@@ -591,7 +592,11 @@ suspend fun reextractAsset(
             }
         }
     }
-    "已重新提取「${asset.name}」设定"
+    val changed = anchor.isNotEmpty() && anchor != asset.anchor || prompt.isNotEmpty() && prompt != asset.prompt
+    if (!changed) {
+        onProgress("原文里没有「${asset.name}」新的外貌/服装描写：重提取读的还是同一段文字，所以设定与上一版一致")
+        "已重新提取「${asset.name}」设定（原文无新增描写，设定未变化；要改请用「编辑设定」或「传图」）"
+    } else "已重新提取「${asset.name}」设定"
     } catch (e: Exception) {
         val msg = "重新提取失败：${e.message?.take(200) ?: "未知错误"}"
         Store.update { st ->

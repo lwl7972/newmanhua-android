@@ -1957,6 +1957,9 @@ object Prompts {
         val user = "【资产】${a.name}（${typeLabel}${if (a.importance == "minor") "，次要资产" else "，主要资产"}）\n" +
             "【当前描述（用户不满意，仅供对照，不要照抄）】\n" +
             "${current.ifEmpty { "（空）" }}\n\n" +
+            "【本次要求·最高优先级】① 必须给出与上面「当前描述」明显不同的一版：措辞、细节侧重、句式都换新的，严禁复用当前描述里的整句；" +
+            "② 原文确实没有写的项（如服装、身高、瞳色）直接不写，**严禁写「未详/不详/未知/待定」这类占位词**；" +
+            "③ 仍以小说原文为唯一依据，不得臆造原文没有的具体数值或款式。\n\n" +
             "【小说原文】\n$novelText"
         return listOf(
             JsonObject(mapOf("role" to JsonPrimitive("system"), "content" to JsonPrimitive(system))),
