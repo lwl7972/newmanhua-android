@@ -210,6 +210,9 @@ data class Settings(
     /** 图片取回方式：auto=自动（先探图床域名通不通，不通就直出 base64）/ base64=总是直出 base64（免代理）/
      *  url=只用图床链接（最快，但 r2.fycsai.com 在部分网络需代理才能取图） */
     var imageTransport: String = "auto",
+    /** 自定义图片中转前缀（如 https://my.proxy/?url= ）：图床直连不通时优先用它去取图，
+     *  适合自建域名或拥有一条稳定可用通道的情况；留空则只用内置的几个公共中转 */
+    var imageMirrorPrefix: String = "",
     /** 一次性画风精简迁移标记：已把画风库清理为仅保留「华丽厚涂火柴肢漫风」，之后不再干预用户新建画风 */
     var stylesPruned: Boolean = false,
     // 一次性补齐 gpt-image-2.6 系列的模型能力标注（refMode=edits 等），避免老安装里 2.6 带参考图时走错通道报「无法访问」

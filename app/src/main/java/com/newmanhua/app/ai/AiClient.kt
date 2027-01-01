@@ -81,6 +81,10 @@ private val cdnHostByProvider = java.util.concurrent.ConcurrentHashMap<String, S
 /** 探测结果缓存：域名 → (是否可直连, 到期时间)，10 分钟有效 */
 private val hostProbeCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Boolean, Long>>()
 
+/** 连「直连＋所有中转」都取不回的图床域名：记 30 分钟，这段时间直接让服务商直出 base64，
+ *  避免每次都先白跑一轮生成 + 三次取图（用户实测：直连与中转同时被封时就是这种局面） */
+private val blockedHosts = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
 /** 本次生图要不要让服务商直出 base64（绕开图床 CDN，免代理）。
  *  auto：先探一下图片 CDN 域名通不通（HEAD，几百毫秒，不扣额度），不通就直出 base64——
  *  起因：r2.fycsai.com 在部分网络必须挂代理才取得回图，URL 模式会「生成成功但下载不回来」，
@@ -94,6 +98,8 @@ suspend fun shouldAskBase64(providerId: String): Boolean {
             // 免得给一个健康的新服务商白白加上 base64 的分钟级等待
             val host = cdnHostByProvider[providerId] ?: return false
             val now = System.currentTimeMillis()
+            // 上一轮「直连＋全部中转」都没取回：这段时间直接走 base64，不再陪跑一次生成
+            blockedHosts[host]?.let { until -> if (now < until) return true }
             hostProbeCache[host]?.let { (directOk, until) -> if (now < until) return !directOk }
             // 顺序：图床直连 → 公共图片中转 → 都不通才让服务商直出 base64（那份最慢）
             var needB64 = false
@@ -127,46 +133,58 @@ private suspend fun cdnReachable(url: String): Boolean = withContext(Dispatchers
 /** 公共图片中转：把「取不回来的图床链接」交给中转服务端去取，再回传字节给手机。
  *  实测 wsrv.nl 对 r2.fycsai.com 的图返回 PNG 且像素级无损（解码后逐像素 diff 为 0），
  *  单图 2 秒左右；用它当直连失败的兜底，就不必为了取图挂代理，也不必让服务商直出 base64（那份要等几分钟）。 */
-internal fun proxyMirrorUrl(url: String): String {
+internal fun proxyMirrorUrls(url: String): List<Pair<String, String>> {
     val bare = url.removePrefix("https://").removePrefix("http://")
-    return "https://wsrv.nl/?url=" + java.net.URLEncoder.encode(bare, "UTF-8") + "&output=png&q=100"
+    val enc = java.net.URLEncoder.encode(bare, "UTF-8")
+    val encFull = java.net.URLEncoder.encode(url, "UTF-8")
+    val out = mutableListOf<Pair<String, String>>()
+    // 自定义中转优先（用户自建、最稳）：约定前缀直接拼上编码后的完整链接
+    val custom = Store.data.settings.imageMirrorPrefix.trim()
+    if (custom.isNotEmpty()) out += "自定义中转" to custom + encFull
+    out += "wsrv" to "https://wsrv.nl/?url=$enc&output=png&q=100"
+    out += "weserv" to "https://images.weserv.nl/?url=$enc&output=png&q=100"
+    out += "allorigins" to "https://api.allorigins.win/raw?url=$encFull"
+    out += "codetabs" to "https://api.codetabs.com/v1/proxy?quest=$encFull"
+    return out
+}
+
+/** 单次取图（带 UA，避免部分中转拒绝空 UA） */
+private fun fetchOnce(c: OkHttpClient, target: String): ByteArray? = try {
+    val call = c.newCall(Request.Builder().url(target).header("User-Agent", "Mozilla/5.0 (Android) Newmanhua").build())
+    runCatching { call.timeout().timeout(25, java.util.concurrent.TimeUnit.SECONDS) }
+    call.execute().use { r ->
+        if (r.isSuccessful) r.body?.bytes()?.takeIf { it.isNotEmpty() } else null
+    }
+} catch (e: Exception) {
+    null
 }
 
 private suspend fun downloadImage(url: String): ByteArray = withContext(Dispatchers.IO) {
-    var last: Exception? = null
-    // 三轮：常规解析 → DoH 兜底解析 → 再常规（偶发抖动）
+    val tries = mutableListOf<String>()
+    // 第 1 段：直连（常规解析 → DoH 兜底 → 再常规，偶发抖动）
     for (round in 0 until 3) {
-        for (c in listOf(client, clientDoh)) {
-            try {
-                c.newCall(Request.Builder().url(url).build()).execute().use { r ->
-                    if (!r.isSuccessful) throw IllegalStateException("下载生成图片失败 HTTP ${r.code}")
-                    return@withContext r.body?.bytes() ?: throw IllegalStateException("下载图片为空")
-                }
-            } catch (e: Exception) {
-                last = e
-            }
+        for ((name, c) in listOf("直连" to client, "DoH" to clientDoh)) {
+            fetchOnce(c, url)?.let { return@withContext it }
+            tries += "$name失败"
         }
         if (round < 2) delay(1200L * (round + 1))
     }
-    // 直连（常规＋DoH）都失败：再试一次公共图片中转，避开图床域名被封
-    val mirror = proxyMirrorUrl(url)
-    for (c in listOf(clientDoh, client)) {
-        try {
-            c.newCall(Request.Builder().url(mirror).build()).execute().use { r ->
-                if (r.isSuccessful) r.body?.bytes()?.takeIf { it.isNotEmpty() }?.let {
-                    android.util.Log.i("AiClient", "图片经公共中转取回（${it.size} 字节）：$mirror")
-                    return@withContext it
-                }
-            }
-        } catch (e: Exception) {
-            last = e
+    // 第 2 段：多个公共中转依次试（各家被封情况不一样，只要有一个通就能取回）
+    for ((name, target) in proxyMirrorUrls(url)) {
+        fetchOnce(clientDoh, target)?.let {
+            android.util.Log.i("AiClient", "图片经中转「$name」取回（${it.size} 字节）：$target")
+            return@withContext it
         }
+        tries += "$name失败"
     }
+    // 全都不通：把这个图床记成「不可达」，下一次生图直接让服务商直出 base64，不再白跑
+    url.substringAfter("://").substringBefore('/').takeIf { it.isNotBlank() }?.let {
+        blockedHosts[it] = System.currentTimeMillis() + 30 * 60_000L
+    }
+    android.util.Log.w("AiClient", "图片全部取法失败：$tries | $url")
     throw IllegalStateException(
-        "生成已成功但图片下载不回来（$url，已尝试${
-            if (last is java.net.UnknownHostException) "DoH 兜底解析" else "常规与 DoH 两种解析"
-        }）：多为该图片 CDN 域名在当前网络不可达，可切换网络/代理后点「重提取」，或让服务商直接返回 base64",
-        last,
+        "生成已成功但图片下载不回来（$url）。本次已依次尝试：${tries.distinct().joinToString("、")}。" +
+            "说明该图床域名与公共中转在你当前网络都不通，已在设置里改「图片取回方式＝直出 base64」或直接等下一次生成自动切 base64",
     )
 }
 
