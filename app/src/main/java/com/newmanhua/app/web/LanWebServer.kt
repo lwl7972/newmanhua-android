@@ -807,6 +807,8 @@ object LanWebServer {
             }
             "setStyleRef" -> runBlocking(Dispatchers.IO) {
                 val sid = str("styleId"); val ref = str("ref")
+                // 网页端上传的画风样张同样「存盘即模糊脸」（与 App 端上传、生成、下载三条路径一致）
+                if (ref != null) ImageRepo.blurHeadOf(ref)
                 Store.update(immediate = true) { d ->
                     d.styles.find { it.id == sid }?.let { st ->
                         if (ref != null && st.refImage != ref)

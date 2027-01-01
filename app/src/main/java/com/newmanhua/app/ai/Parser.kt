@@ -633,8 +633,7 @@ suspend fun generateAssetImage(
         (sceneSampleUri ?: Store.styleSceneBlockUriOf(activeStyle)) else null
     if ((asset.type == "scene" || asset.type == "prop") && styleUriNow != null && sceneBlockUri == null)
         onProgress("提示：当前画风没有「场景样张」，场景/道具只能按画风文字上色；到「画风」卡片点「生成场景样张」（或上传一张同画风的空镜），空镜就会跟画风")
-    // 角色资产一律传「头部已模糊」的画法锚（脸归角色设定，画法照样张）；分镜仍用未模糊的完整样张
-    val assetStyleRef: String? = if (asset.type == "character") (Store.stylePersonAnchorUriOf(activeStyle) ?: styleUriNow) else sceneBlockUri
+    val assetStyleRef: String? = if (asset.type == "character") (Store.stylePersonBlockUriOf(activeStyle) ?: styleUriNow) else sceneBlockUri
     // 【两遍法定人·省额度版】角色资产且**没有任何身份参考图**（refs 为空）时，样张一旦成为唯一底图，
     // 模型会把样张里那个人整张照抄（实测：外貌写「男性皇帝、束发」，出图是同款发髻＋发钗的少女）。
     // 改成两遍：第 1 遍纯文生图，**同一主力模型但降到 1K**（864×1152，约 2K 的 1/6 像素成本），只把性别/脸型/发型/服装定下来（画法差没关系）；

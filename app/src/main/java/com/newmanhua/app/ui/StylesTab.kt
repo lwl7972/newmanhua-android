@@ -100,6 +100,8 @@ fun StylesTab(
                     ?: throw IllegalStateException("读取图片失败")
                 val id = (target ?: sceneTarget)!!.id
                 val stored = ImageRepo.save(bytes, "styles", if (sceneTarget != null) "scenesample_$id" else "styleref_$id")
+                // 上传的画风样张同样「存盘即模糊脸」：样张只示范画法，人物长相由角色设定决定（场景样张无人脸，不处理）
+                if (sceneTarget == null) ImageRepo.blurHeadOf(stored)
                 Store.update { d ->
                     val s = d.styles.find { it.id == id } ?: return@update
                     if (sceneTarget != null) {

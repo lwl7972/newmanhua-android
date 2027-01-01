@@ -828,6 +828,8 @@ suspend fun generateStyleRef(styleId: String, onProgress: (String) -> Unit): Str
         }
         throw IllegalStateException("画风参考图已生成但图片下载取不回（链接已保存）：切网络后在画风卡片点「下载参考图」重取，不会重新出图")
     }
+    // 样张存盘即模糊脸：脸归角色设定，样张只示范画法（画风三要素仍保留）
+    if (ImageRepo.blurHeadOf(ref)) onProgress("样张已生成：脸部已模糊（只示范画法，人物长相由角色设定决定）")
     // 生成成功后才替换引用并删除旧图（含 _hd 增强原图）；失败时保留旧图不丢失
     Store.update { d ->
         d.styles.find { it.id == styleId }?.let { s ->
@@ -851,6 +853,7 @@ suspend fun downloadStyleRef(styleId: String, onProgress: (String) -> Unit): Boo
     return@withContext try {
         val bytes = fetchUrlBytes(url)
         val path = ImageRepo.save(bytes, "styles", "url_style_${style.id}_${style.name}")
+        ImageRepo.blurHeadOf(path)
         Store.update { d ->
             d.styles.find { it.id == styleId }?.let { st ->
                 st.refImage = path

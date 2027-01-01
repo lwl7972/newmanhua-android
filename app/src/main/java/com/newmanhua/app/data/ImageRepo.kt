@@ -299,59 +299,37 @@ object ImageRepo {
         }
     }
 
-    /** 角色资产专用的「画法锚」：样张顶部（头部）先做高斯式模糊，再去掉下方场景块。
-     *  起因（实测）：角色资产传整张样张时，样张那个人**长相**会被整张照抄（外貌写「男性皇帝、束发」也出女相），
-     *  文字里的「只借画法」压不住——因为 edits 通道里样张就是底图，脸是全场视觉权重最高的内容。
-     *  做法：只把「脸」这一项切掉（顶部约 23% 模糊），头型、发量、头身比、袖型、四肢、上色与线条照旧保留：
-     *  比裁掉整个头更好（裁头会丢掉头身比锚），也比另画一张背面样张省额度。
-     *  实测效果：脸按角色设定画（粗眉长眼的下颌），眼型/圆脸/火柴肢/靴子仍与画风一致，成品全清晰、不带模糊。 */
-    fun stylePersonAnchorUriOf(ref: String?, headFraction: Float = 0.235f, maxEdge: Int = 1600, quality: Int = 92): String? {
-        val f = abs(ref) ?: return null
+    /** 样张「存盘即模糊脸」：画风样张生成/下载/上传时就把头部条带模糊掉并写回同一个文件。
+     *  起因（实测）：角色资产传整张样张时，样张那个人的**长相**会被整张照抄（外貌写「男性皇帝、束发」也出女相），
+     *  文字里写「只借画法」压不住——edits 通道里样张就是底图，脸是视觉权重最高的内容；
+     *  把样张顶部约 23%（头部）模糊掉后，脸按角色设定画（粗眉长眼、下颌明确），而圆脸、眼型画法、头身比、
+     *  发量、袖型、火柴肢四肢、上色与线条全部保留，成品也是全清晰的（模糊不会被带进成品）。
+     *  之前是在「上传参考图」时临时模糊，现在改成存盘即模糊：样张文件本身就是模糊版，任何调用方都直接用，
+     *  不必每条链路各自处理（用户要求：样张直接生成模糊的，不要上传时才模糊）。 */
+    fun blurHeadOf(ref: String?, headFraction: Float = 0.235f, quality: Int = 92): Boolean {
+        val f = abs(ref) ?: return false
         return try {
-            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
-            val full = android.graphics.BitmapFactory.decodeFile(f.absolutePath, opts) ?: return null
-            // 与 stylePersonBlockUriOf 同一套单区判定：白底单人立绘整张保留，老版「上人物＋下场景」板才裁掉下方
-            val bandTop = (full.height * 0.75f).toInt().coerceIn(0, full.height - 1)
-            var nearWhite = 0; var sampled = 0
-            val stepX = maxOf(1, full.width / 48); val stepY = maxOf(1, (full.height - bandTop) / 24)
-            var yy = bandTop
-            while (yy < full.height) {
-                var xx = 0
-                while (xx < full.width) {
-                    val c = full.getPixel(xx, yy)
-                    val lum = ((c shr 16 and 0xFF) * 299 + (c shr 8 and 0xFF) * 587 + (c and 0xFF) * 114) / 1000
-                    if (lum > 236) nearWhite++
-                    sampled++
-                    xx += stepX
-                }
-                yy += stepY
-            }
-            val singleZone = sampled > 0 && nearWhite * 100 / sampled >= 88
-            val keepH = if (singleZone) full.height else (full.height * 0.70f).toInt().coerceIn(2, full.height)
-            val base = android.graphics.Bitmap.createBitmap(full, 0, 0, full.width, keepH)
-            // 模糊头部：把顶部条带缩小到 1/24 再插值放大回去（等效大半径高斯），得到的是一团不可辨识的色块
-            val headH = (keepH * headFraction.coerceIn(0.12f, 0.34f)).toInt().coerceIn(4, keepH)
-            val merged = base.copy(android.graphics.Bitmap.Config.ARGB_8888, true) ?: base
-            val head = android.graphics.Bitmap.createBitmap(merged, 0, 0, merged.width, headH)
-            val tinyW = maxOf(2, merged.width / 24); val tinyH = maxOf(2, headH / 24)
-            val tiny = android.graphics.Bitmap.createScaledBitmap(head, tinyW, tinyH, true)
-            val soft = android.graphics.Bitmap.createScaledBitmap(tiny, merged.width, headH, true)
-            val canvas = android.graphics.Canvas(merged)
+            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 1 }
+            val full = android.graphics.BitmapFactory.decodeFile(f.absolutePath, opts) ?: return false
+            val h = full.height
+            val headH = (h * headFraction.coerceIn(0.12f, 0.34f)).toInt().coerceIn(4, h)
+            val head = android.graphics.Bitmap.createBitmap(full, 0, 0, full.width, headH)
+            val tiny = android.graphics.Bitmap.createScaledBitmap(head, maxOf(2, full.width / 24), maxOf(2, headH / 24), true)
+            val soft = android.graphics.Bitmap.createScaledBitmap(tiny, full.width, headH, true)
+            val canvas = android.graphics.Canvas(full)
             canvas.drawBitmap(soft, 0f, 0f, null)
             if (soft !== head) soft.recycle()
-            head.recycle(); tiny.recycle(); if (merged !== base) base.recycle()
-            val maxSide = maxOf(merged.width, merged.height)
-            val scale = if (maxSide <= maxEdge) 1f else maxEdge.toFloat() / maxSide
-            val outBmp = if (scale < 1f)
-                android.graphics.Bitmap.createScaledBitmap(merged, maxOf(1, (merged.width * scale).toInt()), maxOf(1, (merged.height * scale).toInt()), true)
-            else merged
+            head.recycle(); tiny.recycle()
             val out = java.io.ByteArrayOutputStream()
-            val ok = outBmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
-            if (outBmp !== merged) outBmp.recycle()
-            merged.recycle(); full.recycle()
-            if (ok) "data:image/jpeg;base64,${Base64.getEncoder().encodeToString(out.toByteArray())}" else null
+            val keepPng = f.extension.equals("png", ignoreCase = true)
+            val ok = full.compress(
+                if (keepPng) android.graphics.Bitmap.CompressFormat.PNG else android.graphics.Bitmap.CompressFormat.JPEG,
+                quality, out,
+            )
+            full.recycle()
+            if (ok) { f.writeBytes(out.toByteArray()); true } else false
         } catch (e: Exception) {
-            null
+            false
         }
     }
 

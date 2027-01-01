@@ -381,9 +381,6 @@ object Store {
     fun stylePersonBlockUriOf(style: Style?): String? =
         style?.refImage?.let { ImageRepo.stylePersonBlockUriOf(it) }
 
-    /** 角色资产专用的画法锚：样张头部模糊掉（脸不被照抄），其余画法照传。分镜仍用未模糊的完整样张 */
-    fun stylePersonAnchorUriOf(style: Style?): String? =
-        style?.refImage?.let { ImageRepo.stylePersonAnchorUriOf(it) }
 
     /** 场景/道具资产专用的场景画法块：取自画风样张的下方场景块（样本板）；旧的白底人物样张取不到时返回 null */
     fun styleSceneBlockUriOf(style: Style?): String? =
