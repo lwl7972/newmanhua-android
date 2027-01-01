@@ -2171,6 +2171,27 @@ object Prompts {
             "【细节密度保真】画风写明的可数细节必须画满：发丝数十缕各带独立高光暗面、装饰三层以上叠加、极细线稿不加粗黑外框；与画风参考图并排比较，件数少一档即视为简化，必须补画到达标。\n" +
             "【画风服装体系不外溢】画风卡上的服装体系标签只用于生成画风样张，绝不用于角色资产图与分镜图：本角色穿什么只看角色设定与该格文字，严禁把宫廷礼裙、长袍、制服、蕾丝长裙套到现代角色身上。\n"
 
+    /** 角色设定里写了两套造型（如「上装病号服…」后面又来一套「上装便服…」）时，上游会直接 400：
+     *  「请确认本次单人白底立绘采用哪一套角色外貌」。这里在提示词层只保留**第一套**造型，
+     *  后面的造型描述整段丢弃（连同它的下装/鞋），再配一条「只画保留的那一套」的硬规则。 */
+    fun dedupeOutfit(text: String): String {
+        if (text.isBlank()) return text
+        // 按分句切开（保留分隔符，方便原样拼回）
+        val parts = text.split(Regex("([，,；;。\n])"))
+        // 「新一套造型」以「上装」分句为界；只出现一次说明就是同一套上下装
+        val starts = parts.indices.filter { parts[it].contains("上装") }
+        if (starts.size < 2) return text
+        val head = parts.subList(0, starts[1]).joinToString("").trimEnd { it in "，,；;。 \n" }
+        val tailLen = parts.subList(starts[1], parts.size).joinToString("").length
+        // 丢弃部分太短（只是重复一个词）就别动，避免误删细节
+        return if (head.length >= 12 && tailLen >= 12) head else text
+    }
+
+    /** 单套造型硬规则：无论文字里出现几套，本张只画第一套 */
+    private const val SINGLE_OUTFIT_RULE =
+        "【单套造型·最高优先级】不管角色设定里写了几套造型或几种服装，本张立绘只画最靠前的那一套（它自带的上装＋下装＋鞋＋袜），" +
+            "其余造型一律不画、不并列、不分栏、不做换装对照；也不要因为文字里出现第二套就停下来问「采用哪一套」——直接用第一套画完。"
+
     fun buildAssetPrompt(asset: Asset, style: String, sheet: Boolean): String =
         (if (!(asset.type == "character" && !sheet)) STYLE_SUPREMACY_RULE else ASSET_STYLE_HEAD_RULE) +
             (if (asset.type == "character") CHARACTER_NO_SCENE_RULE else SCENE_ASSET_SUPREMACY_RULE) +
@@ -2190,8 +2211,9 @@ object Prompts {
     }
 
     private fun buildAssetPromptBody(asset: Asset, style: String, sheet: Boolean): String {
-        val anchor = sanitizeForImage(stripBannedMarks(asset.anchor))
-        val desc = sanitizeForImage(stripBannedMarks(asset.prompt))
+        val rawAnchor = stripBannedMarks(asset.anchor)
+        val anchor = sanitizeForImage(if (asset.type == "character") dedupeOutfit(rawAnchor) else rawAnchor)
+        val desc = sanitizeForImage(stripBannedMarks(if (asset.type == "character") dedupeOutfit(asset.prompt) else asset.prompt))
         if (asset.type == "character") {
             // 不重复：画风卡自己已经写明火柴肢画法与头身比时，不再把同一套规则整段复述一遍
             // （一份画风卡 + 模板 + 复述规则会把提示词撑到两万字，上游直接 400「消息过长」）
@@ -2204,7 +2226,7 @@ object Prompts {
             val proportionRule = bodyProportionRule(style, costume = "", minHeads = characterMinHeads("$anchor $desc ${asset.brief.orEmpty()}"))
             val decorTail = "\n\n【成图自检·服装款式·最后执行】核对剪裁轮廓：领型、袖型、衣长、下装类型、腰线位置是否与角色设定的款式一致；画风的装饰密度只允许把材质画细（织纹、缝线、刺绣针脚、纽扣、蕾丝与缎带层数），不得据此加蕾丝大领、裙撑、束腰、披帛、肩章、长手套或把长裤改成裙。轮廓与设定不一致就重画。"
             if (!sheet) {
-                return "${proportionRule}${sysStyleRules(style, forPage = false)}${limbHardLine(style)}\n${mixedStyleRule(style, "全身")}${portraitPropLine(style)}【单人白底立绘·版式·最高优先级】整张图只画这一个角色的一张全身正面立绘，居中竖构图，头顶留白约 8%、脚底到画布底部留白，人物完整入画不裁切；背景必须是纯白（#FFFFFF）纯色，至多带极淡米白倾向（不深于 #FAF7F2），没有任何渐变、色罩、纹理、投影、地面线、光圈或场景元素，最多允许脚下一小片极淡的接触阴影；背景严禁发灰、发黄成米黄纸色。严禁出现第二个人物、镜像分身、多视图（正面/侧面/背面并列）、分区框、色卡、文字标注、气泡或任何说明文字。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}高清细节。$NO_TEXT$decorTail$QUALITY_SHARP_RULE${FACE_EYE_RULE}${ballExposedRule(style)}${quantRule(style)}$STYLE_VS_CHARACTER_RULE"
+                return "$SINGLE_OUTFIT_RULE${proportionRule}${sysStyleRules(style, forPage = false)}${limbHardLine(style)}\n${mixedStyleRule(style, "全身")}${portraitPropLine(style)}【单人白底立绘·版式·最高优先级】整张图只画这一个角色的一张全身正面立绘，居中竖构图，头顶留白约 8%、脚底到画布底部留白，人物完整入画不裁切；背景必须是纯白（#FFFFFF）纯色，至多带极淡米白倾向（不深于 #FAF7F2），没有任何渐变、色罩、纹理、投影、地面线、光圈或场景元素，最多允许脚下一小片极淡的接触阴影；背景严禁发灰、发黄成米黄纸色。严禁出现第二个人物、镜像分身、多视图（正面/侧面/背面并列）、分区框、色卡、文字标注、气泡或任何说明文字。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}高清细节。$NO_TEXT$decorTail$QUALITY_SHARP_RULE${FACE_EYE_RULE}${ballExposedRule(style)}${quantRule(style)}$STYLE_VS_CHARACTER_RULE"
             }
             val extraRules = listOf(mixedSheetRule(style), faceConsistencyRule(style)).filter { it.isNotBlank() }.joinToString("\n")
             val head = if (stick.isNotBlank() || extraRules.isNotBlank() || proportionRule.isNotBlank())
@@ -2216,7 +2238,7 @@ object Prompts {
                 else
                     "\n\n【成图自检·比例·最后执行】出图前按这四条核对整张设定板：① 裤腰在全身高度约一半处，衬衫下摆只到裤腰、不盖住臀部大半；② 裤裆到鞋底这一段，与「下巴到裤腰」那一段长度接近（下半身不许明显长过上半身）；③ 裤管从腰线一路包到鞋口，裤脚下面直接接鞋；④ 头高不小于全身的 1/6.5、头宽约为肩宽一半。哪一条不达标就重画到达标，宁可腿短一点也不能腿长。"
             else ""
-            return head + buildDesktopCharacterSheetPrompt(sanitizeForImage(asset.name), sanitizeForImage(asset.brief.orEmpty()), anchor, style, "3:2") + tail + decorTail + ballExposedRule(style) + quantRule(style) + STYLE_VS_CHARACTER_RULE
+            return SINGLE_OUTFIT_RULE + head + buildDesktopCharacterSheetPrompt(sanitizeForImage(asset.name), sanitizeForImage(asset.brief.orEmpty()), anchor, style, "3:2") + tail + decorTail + ballExposedRule(style) + quantRule(style) + STYLE_VS_CHARACTER_RULE
         }
         if (asset.type == "scene") {
             val sceneStyleHead = if (style.isNotBlank())
