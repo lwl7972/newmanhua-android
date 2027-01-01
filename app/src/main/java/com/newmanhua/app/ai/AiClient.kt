@@ -85,6 +85,14 @@ private val hostProbeCache = java.util.concurrent.ConcurrentHashMap<String, Pair
  *  避免每次都先白跑一轮生成再取图失败（用户口径：不做任何第三方中转） */
 private val blockedHosts = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
+/** 某个图片链接所在的图床是否已经被证实在当前网络取不回（刚失败过，记 30 分钟）。
+ *  上层据此不再白跑一次「先拿链接再下载」，直接让服务商直出 base64。 */
+fun imageHostBlocked(url: String?): Boolean {
+    val host = url?.substringAfter("://")?.substringBefore('/')?.takeIf { it.isNotBlank() } ?: return false
+    val until = blockedHosts[host] ?: return false
+    return System.currentTimeMillis() < until
+}
+
 /** 本次生图要不要让服务商直出 base64（绕开图床 CDN，免代理）。
  *  auto：先探一下图片 CDN 域名通不通（HEAD，几百毫秒，不扣额度），不通就直出 base64——
  *  起因：r2.fycsai.com 在部分网络必须挂代理才取得回图，URL 模式会「生成成功但下载不回来」，
@@ -551,6 +559,9 @@ suspend fun generateImage(
     category: String,
     prefix: String,
     expectedRatio: String? = null,
+    // 仅当上层已经证实「这个图床在当前网络取不回」（比如上一轮就栽在同一个域名）时置 true：
+    // 这一次直接把 base64 一起要到，不再先白跑一轮生成再取图失败
+    forceBase64: Boolean = false,
     onLog: ((String) -> Unit)? = null,
 ): String {
     val caps = capsOf(provider, model)
@@ -565,7 +576,7 @@ suspend fun generateImage(
     // 图床域名取不回时的免代理方案：本次直接让服务商内联返回 base64（同一请求，不重画、不多扣额度）
     // 默认按「先拿链接（最快）」走；只有链接取不回（CDN 不可达）时，才把同一条请求改成 base64 直出重取一次。
     // 不在开头就强制 base64：base64 慢且体积大，命中率高的网络完全不需要它。
-    var askB64 = shouldAskBase64(provider.id)
+    var askB64 = forceBase64 || shouldAskBase64(provider.id)
     suspend fun callEdits(): ByteArray = extractImage(apiPostEdits(provider, model, prompt, sp, refs, askBase64 = askB64), provider.id)
 
     fun isImageSizeError(msg: String): Boolean = Regex(

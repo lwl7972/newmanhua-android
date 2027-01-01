@@ -1614,7 +1614,10 @@ private fun AssetsTab(
                                 TextButton(onClick = {
                                     runTask("下载 ${a.name}") { p ->
                                         val ok = downloadPendingAsset(tabProjectId, a.id) { onProgress(it) }
-                                        onRefresh(); onNotify(if (ok) "「${a.name}」下载完成" else "仍然取不到，链接已保留")
+                                        onRefresh(); onNotify(
+                                            if (ok) "「${a.name}」下载完成"
+                                            else "链接仍取不回；点「生成图片」会自动改用 base64 重出这一遍（不再走链接）",
+                                        )
                                     }
                                 }) { Text(if (draftOnly) "下载草图" else "下载", fontSize = 12.sp) }
                             }

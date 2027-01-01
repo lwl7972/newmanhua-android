@@ -669,9 +669,15 @@ suspend fun generateAssetImage(
             saveDraftImage(null)
             onProgress("第 1 遍草图已在本机：直接拿它当身份锚贴画风重绘（本次不再出 1K 草图）")
         }
-        // 只有暂存链接（上一轮草图取图失败留下的）：先试着按链接取回来，取回就照样跳过第 1 遍生成
+        // 只有暂存链接（上一轮草图取图失败留下的）：先试着按链接取回来，取回就照样跳过第 1 遍生成。
+        // 但如果这个图床刚刚就被证实取不回，就别再白等一轮（链接重取要 3 轮×25 秒），
+        // 直接重出第 1 遍草图、并让服务商这次直出 base64。
         val cachedDraft = asset.draftUrl?.takeIf { it.isNotBlank() }
-        if (localDraft == null && cachedDraft != null) {
+        val draftHostBlocked = cachedDraft != null && imageHostBlocked(cachedDraft)
+        if (localDraft == null && cachedDraft != null && draftHostBlocked) {
+            onProgress("草图那个图床当前取不回（刚失败过）：不再按链接重试，直接重出第 1 遍草图，本次让服务商直出 base64")
+        }
+        if (localDraft == null && cachedDraft != null && !draftHostBlocked) {
             onProgress("上一轮第 1 遍草图还有暂存链接，先试取回来当身份锚（取回就不必再出 1K 草图）")
             val saved = runCatching {
                 ImageRepo.save(fetchUrlBytes(cachedDraft), "assets", "drafturl_${asset.type}_${asset.name}_${asset.id}")
@@ -698,6 +704,8 @@ suspend fun generateAssetImage(
                 provider, imageModel,
                 SafetySoften.apply(Prompts.buildAssetPrompt(asset, styleText, sheet)),
                 "1K", "3:4", emptyList(), "assets", "idpass_${asset.type}_${asset.name}_${asset.id}",
+                // 图床刚被证实取不回时，这一遍直接要 base64：base64 只能靠重新请求拿到，旧链接补不出来
+                forceBase64 = draftHostBlocked,
                 onLog = { onProgress(it) },
             )
             ImageRepo.dataUriForRef(draft)?.let { refs.add(0, it) }
@@ -720,10 +728,10 @@ suspend fun generateAssetImage(
                         a.error = "第 1 遍（1K 草图）已生成、链接待下载：点「下载」取回它，再点「重生成」就直接出第 2 遍（不再花 1K 额度）"
                     }
             }
-            onProgress("1K 草图没取回：已存链接并标记为「第 1 遍待下载」，本次不进行第二遍，避免白花一次成图额度")
+            onProgress("1K 草图没取回（链接和 base64 都试过了）：已存链接并标记「第 1 遍待下载」，本次不进行第二遍，避免白花一次成图额度")
             throw IllegalStateException(
-                "1K 草图未能取回（${e.url} 所在图床当下不可达，base64 兜底也没拿到），两遍法已中止、未出第二遍；" +
-                    "可稍后点「重生成」，会先试已存的草图链接（取回即直接贴画风重绘，不再花 1K 额度）",
+                "1K 草图未能取回：${e.url} 所在图床取不回，并且改为服务商直出 base64 也没能返回像素；" +
+                    "两遍法已中止、没有出第二遍（没白花成图额度）；链接已存，网络好一点时点「生成图片」会直接改用 base64 重出第 1 遍",
             )
         } catch (e: Exception) {
             // 第一遍本身就失败（模型报错等）：同样不跑第二遍，避免没有身份锚的「单遍传样张」
