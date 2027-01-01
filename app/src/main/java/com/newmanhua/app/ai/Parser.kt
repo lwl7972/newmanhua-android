@@ -683,8 +683,6 @@ suspend fun generateAssetImage(
                 provider, imageModel,
                 SafetySoften.apply(Prompts.buildAssetPrompt(asset, styleText, sheet)),
                 "1K", "3:4", emptyList(), "assets", "idpass_${asset.type}_${asset.name}_${asset.id}",
-                // 草图只用来当身份锚，不需要进图床：强制 base64 直出，免得链接取不回就丢掉这一遍
-                forceBase64 = true,
                 onLog = { onProgress(it) },
             )
             ImageRepo.dataUriForRef(draft)?.let { refs.add(0, it) }
@@ -692,12 +690,21 @@ suspend fun generateAssetImage(
             if (identityPassDone) saveDraftUrl(null)
             onProgress("1K 草图已出，正在贴画风样张重绘")
         } catch (e: DownloadFailedException) {
-            // 草图已经画出来了，只是这张图当下取不回：链接存到资产上，
-            // 下次点「重生成」先试它当身份锚，不用再花一次 1K 额度重新定人
+            // 草图已经画出来了，只是这张图当下取不回（连 base64 兜底也没拿到）：链接存到资产上，
+            // 下次点「重生成」先试它当身份锚。**不进行第二遍**——没有身份锚的第二遍等于「单遍传样张」，
+            // 正是用户否掉的那条路子，白花一次 2K 额度还出个不像的人。
             saveDraftUrl(e.url)
-            onProgress("草图没取回（链接已存，下次先试它当身份锚），本次直接按样张出一遍")
+            onProgress("1K 草图没取回：已存链接（下次重生成先试它当身份锚），本次不进行第二遍，避免白花一次成图额度")
+            throw IllegalStateException(
+                "1K 草图未能取回（${e.url} 所在图床当下不可达，base64 兜底也没拿到），两遍法已中止、未出第二遍；" +
+                    "可稍后点「重生成」，会先试已存的草图链接（取回即直接贴画风重绘，不再花 1K 额度）",
+            )
         } catch (e: Exception) {
-            onProgress("草图这一遍没成功（${e.message?.take(120) ?: "未知原因"}），改为直接用样张出一遍")
+            // 第一遍本身就失败（模型报错等）：同样不跑第二遍，避免没有身份锚的「单遍传样张」
+            onProgress("1K 草图这一遍失败：${e.message?.take(120) ?: "未知原因"}；本次不进行第二遍")
+            throw IllegalStateException(
+                "1K 草图这一遍失败（${e.message?.take(160) ?: "未知原因"}），两遍法已中止、未出第二遍，也没有白花成图额度；请重试",
+            )
         }
     }
     // 可选高还原模式：画风卡片开启「参考图直传」时，把画风样张（或无身份图时的画法切片）追加到 refs 末尾

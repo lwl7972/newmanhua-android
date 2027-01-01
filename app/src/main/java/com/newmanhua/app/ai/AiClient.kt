@@ -551,9 +551,6 @@ suspend fun generateImage(
     category: String,
     prefix: String,
     expectedRatio: String? = null,
-    // 仅供内部临时锚图使用：1K 定人草图这类「只要拿到像素、不要求进图床」的请求强制 base64 直出，
-    // 免得草图链接取不回时就丢掉这一遍（两遍法退化成单遍、还白花一次 1K 额度）
-    forceBase64: Boolean = false,
     onLog: ((String) -> Unit)? = null,
 ): String {
     val caps = capsOf(provider, model)
@@ -566,7 +563,9 @@ suspend fun generateImage(
     // 只走 URL 模式（20~25 秒回图）；链接取不到时把 DownloadFailedException 抛给上层，
     // 由上层把链接存下来，用户网络恢复后点「下载」重取，不重画、不浪费额度
     // 图床域名取不回时的免代理方案：本次直接让服务商内联返回 base64（同一请求，不重画、不多扣额度）
-    val askB64 = forceBase64 || shouldAskBase64(provider.id)
+    // 默认按「先拿链接（最快）」走；只有链接取不回（CDN 不可达）时，才把同一条请求改成 base64 直出重取一次。
+    // 不在开头就强制 base64：base64 慢且体积大，命中率高的网络完全不需要它。
+    var askB64 = shouldAskBase64(provider.id)
     suspend fun callEdits(): ByteArray = extractImage(apiPostEdits(provider, model, prompt, sp, refs, askBase64 = askB64), provider.id)
 
     fun isImageSizeError(msg: String): Boolean = Regex(
@@ -630,7 +629,16 @@ suspend fun generateImage(
 
     val target = ImageRepo.ratioOf(expectedRatio)
     // 只调一次：比例不合时优先「裁切归一」而不是重画重试（重试 4 次等于白花 4 次额度，还让用户等更久）
-    val bytes = generateOnce()
+    val bytes = try {
+        generateOnce()
+    } catch (e: DownloadFailedException) {
+        // 图已经画出来了，只是这个 CDN 链接当下取不回：同一条提示词改让服务商直出 base64 再取一次，
+        // 不让这一张白丢（两遍法的 1K 草图丢了就整轮作废）。已经走 base64 仍失败才继续往上抛。
+        if (askB64) throw e
+        askB64 = true
+        onLog?.invoke("链接取不回（图床 ${e.url.substringAfter("//").substringBefore("/").take(40)}），改为直出 base64 重取同一张")
+        generateOnce()
+    }
     val actual = ImageRepo.ratioOf(bytes)
     if (target == null || actual == null || kotlin.math.abs(actual - target) / target <= 0.015f) {
         return ImageRepo.save(bytes, category, prefix)
