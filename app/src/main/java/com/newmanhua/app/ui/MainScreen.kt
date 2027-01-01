@@ -3091,38 +3091,6 @@ private fun SettingsTab(
     @Suppress("UNUSED_VARIABLE") val sv = Store.version.intValue
     val scope = rememberCoroutineScope()
     val settings = Store.data.settings
-    // 自定义图片中转前缀（图床与公共中转都不通时的私人通道）
-    var showMirror by remember { mutableStateOf(false) }
-    if (showMirror) {
-        var mirrorText by remember { mutableStateOf(Store.data.settings.imageMirrorPrefix) }
-        AlertDialog(
-            onDismissRequest = { showMirror = false },
-            title = { Text("自定义图片中转") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("填一个「取图前缀」，App 会把原图链接编码后拼在后面去取图，例如：", fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("https://你的域名/?url=", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    OutlinedTextField(
-                        value = mirrorText, onValueChange = { mirrorText = it },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true,
-                        placeholder = { Text("留空＝只用内置公共中转", fontSize = 12.sp) },
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val v = mirrorText.trim()
-                    scope.launch {
-                        Store.update { it.settings.imageMirrorPrefix = v }
-                        showMirror = false
-                        onRefresh(); onNotify(if (v.isEmpty()) "已清空自定义中转" else "已保存自定义中转：$v")
-                    }
-                }) { Text("保存") }
-            },
-            dismissButton = { TextButton(onClick = { showMirror = false }) { Text("取消") } },
-        )
-    }
     val pickConfig = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -3228,16 +3196,7 @@ private fun SettingsTab(
                         }
                         scope.launch { Store.update { it.settings.imageTransport = v }; onRefresh() }
                     }
-                    HintText("自动：先试图床直连；直连不通就自动走公共图片中转取图（不用挂代理，速度正常）；连中转也不通才让服务商直出 base64（最慢）。图床链接＝只直连，失败就存链接待「下载」")
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("自定义图片中转", fontSize = 13.sp)
-                            HintText(if (settings.imageMirrorPrefix.isBlank())
-                                "留空＝只用内置公共中转。若你有一条稳定可用的中转（自建或公司代理），填前缀后优先走它"
-                            else "当前：${settings.imageMirrorPrefix}")
-                        }
-                        TextButton(onClick = { showMirror = true }) { Text("设置", fontSize = 12.sp) }
-                    }
+                    HintText("自动：先试图床直连（最快）；直连不通就让服务商把图内联成 base64 返回（慢，但图完全不经过任何第三方中转，也不用挂代理）。图床链接＝只直连，失败就存链接待「下载」")
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("最大输出 tokens", fontSize = 13.sp)
                         Spacer(Modifier.weight(1f))
