@@ -219,6 +219,27 @@ fun StylesTab(
                                 contentAlignment = Alignment.Center,
                             ) { Text("无参考", fontSize = 10.sp) }
                         }
+                        Spacer(Modifier.width(8.dp))
+                        // 场景样张缩略图：场景/道具资产与空镜的画法锚，与人物样张分开存，
+                        // 之前卡片只显示人物样张，场景样张只能靠按钮文字猜有没有，这里直接给一张图
+                        val sceneFile = s.sceneSampleImage?.let { ImageRepo.abs(it) }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            if (sceneFile != null) {
+                                AsyncImage(
+                                    model = sceneFile, contentDescription = "场景样张", contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(64.dp).clip(RoundedCornerShape(6.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .clickable { viewer = "场景样张：${s.name}" to s.sceneSampleImage },
+                                )
+                            } else {
+                                Box(
+                                    Modifier.size(64.dp).clip(RoundedCornerShape(6.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                    contentAlignment = Alignment.Center,
+                                ) { Text("无场景", fontSize = 9.sp) }
+                            }
+                            Text("场景样张", fontSize = 9.sp, color = AppColors.sub)
+                        }
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
