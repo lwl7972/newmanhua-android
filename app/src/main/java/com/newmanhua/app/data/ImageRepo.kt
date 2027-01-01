@@ -254,6 +254,32 @@ object ImageRepo {
         return "data:$mime;base64,${Base64.getEncoder().encodeToString(bytes)}"
     }
 
+    /** 人物画法块：画风样本板里上方那块人物区（裁掉下方场景块）。
+     *  角色资产传整张板时，下方场景块会把模型往「环境插画」带（比例漂成写实成人），
+     *  只取上方人物块既保住了头身比、五官与四肢画法，又去掉了无关的场景信息。
+     *  上方块默认占画面 70%（人物立绘加脚下留白），裁歪了也不致命——身份仍由角色设定文字决定。 */
+    fun stylePersonBlockUriOf(ref: String?, topFraction: Float = 0.70f, maxEdge: Int = 1600, quality: Int = 92): String? {
+        val f = abs(ref) ?: return null
+        return try {
+            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
+            val full = android.graphics.BitmapFactory.decodeFile(f.absolutePath, opts) ?: return null
+            val keepH = (full.height * topFraction.coerceIn(0.5f, 0.9f)).toInt().coerceIn(2, full.height)
+            val cropped = android.graphics.Bitmap.createBitmap(full, 0, 0, full.width, keepH)
+            val maxSide = maxOf(cropped.width, cropped.height)
+            val scale = if (maxSide <= maxEdge) 1f else maxEdge.toFloat() / maxSide
+            val outBmp = if (scale < 1f)
+                android.graphics.Bitmap.createScaledBitmap(cropped, maxOf(1, (cropped.width * scale).toInt()), maxOf(1, (cropped.height * scale).toInt()), true)
+            else cropped
+            val out = java.io.ByteArrayOutputStream()
+            val ok = outBmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
+            if (outBmp !== cropped) outBmp.recycle()
+            cropped.recycle(); full.recycle()
+            if (ok) "data:image/jpeg;base64,${Base64.getEncoder().encodeToString(out.toByteArray())}" else null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     /** 场景画法块：画风样张是「上人物＋下场景」的上下分区样本板，场景/道具资产只该拿下方场景块当画法锚。
      *  整张板传给空镜时，上方人物块会被模型当成环境参考（把人物、室内家具带进空镜），下方的场景画法权重又被稀释；
      *  只裁底部场景块（约 40%）既保住了线条/上色/配色/光影/质感，又不可能带进人物。

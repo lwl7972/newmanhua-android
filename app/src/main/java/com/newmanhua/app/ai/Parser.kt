@@ -629,7 +629,7 @@ suspend fun generateAssetImage(
     val sceneBlockUri = if (asset.type == "scene" || asset.type == "prop") Store.styleSceneBlockUriOf(activeStyle) else null
     if ((asset.type == "scene" || asset.type == "prop") && styleUriNow != null && sceneBlockUri == null)
         onProgress("提示：当前画风样张是纯人物白底，没有场景画法块，场景/道具只能按画风文字上色；到「画风」页点「生成参考图」重出一张含场景块的样本板，画法才会跟画风")
-    val assetStyleRef: String? = if (asset.type == "character") styleUriNow else sceneBlockUri
+    val assetStyleRef: String? = if (asset.type == "character") (Store.stylePersonBlockUriOf(activeStyle) ?: styleUriNow) else sceneBlockUri
     // 可选高还原模式：画风卡片开启「参考图直传」时，把画风样张（或无身份图时的画法切片）追加到 refs 末尾
     // 场景资产只取线条/上色/配色/光影/质感，剔除头身比、五官、四肢等人物专属规则，避免稀释纯空镜与画法提取
     assetStyleRef?.let { uri ->
