@@ -551,6 +551,9 @@ suspend fun generateImage(
     category: String,
     prefix: String,
     expectedRatio: String? = null,
+    // 仅供内部临时锚图使用：1K 定人草图这类「只要拿到像素、不要求进图床」的请求强制 base64 直出，
+    // 免得草图链接取不回时就丢掉这一遍（两遍法退化成单遍、还白花一次 1K 额度）
+    forceBase64: Boolean = false,
     onLog: ((String) -> Unit)? = null,
 ): String {
     val caps = capsOf(provider, model)
@@ -563,7 +566,7 @@ suspend fun generateImage(
     // 只走 URL 模式（20~25 秒回图）；链接取不到时把 DownloadFailedException 抛给上层，
     // 由上层把链接存下来，用户网络恢复后点「下载」重取，不重画、不浪费额度
     // 图床域名取不回时的免代理方案：本次直接让服务商内联返回 base64（同一请求，不重画、不多扣额度）
-    val askB64 = shouldAskBase64(provider.id)
+    val askB64 = forceBase64 || shouldAskBase64(provider.id)
     suspend fun callEdits(): ByteArray = extractImage(apiPostEdits(provider, model, prompt, sp, refs, askBase64 = askB64), provider.id)
 
     fun isImageSizeError(msg: String): Boolean = Regex(

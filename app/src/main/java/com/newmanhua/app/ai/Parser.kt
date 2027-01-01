@@ -683,6 +683,8 @@ suspend fun generateAssetImage(
                 provider, imageModel,
                 SafetySoften.apply(Prompts.buildAssetPrompt(asset, styleText, sheet)),
                 "1K", "3:4", emptyList(), "assets", "idpass_${asset.type}_${asset.name}_${asset.id}",
+                // 草图只用来当身份锚，不需要进图床：强制 base64 直出，免得链接取不回就丢掉这一遍
+                forceBase64 = true,
                 onLog = { onProgress(it) },
             )
             ImageRepo.dataUriForRef(draft)?.let { refs.add(0, it) }
