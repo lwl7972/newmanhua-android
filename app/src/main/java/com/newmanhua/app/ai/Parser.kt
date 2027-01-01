@@ -644,7 +644,31 @@ suspend fun generateAssetImage(
     // 已经有该角色旧图（refs 非空）时不需要第 1 遍，仍然一遍出图，不多花额度。
     val needsIdentityPass = asset.type == "character" && refs.isEmpty() && styleUriNow != null
     var identityPassDone = false
+    suspend fun saveDraftUrl(url: String?) = Store.update { st ->
+        st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
+            ?.let { it.draftUrl = url }
+    }
     if (needsIdentityPass) {
+        // 上一轮草图「画出来了但链接取不回」时留下的那个链接：先拿它当身份锚，
+        // 省掉一次 1K 生成（草图本来就只是临时锚，重跑一次定人纯属多花额度）
+        val cachedDraft = asset.draftUrl?.takeIf { it.isNotBlank() }
+        if (cachedDraft != null) {
+            onProgress("上一轮草图的链接还在，先试着直接取回来当身份锚（省掉 1K 生成）：$cachedDraft")
+            val saved = runCatching {
+                ImageRepo.save(fetchUrlBytes(cachedDraft), "assets", "drafturl_${asset.type}_${asset.name}_${asset.id}")
+            }.getOrNull()
+            val uri = saved?.let { ImageRepo.dataUriForRef(it) }
+            if (uri != null) {
+                refs.add(0, uri)
+                identityPassDone = true
+                saveDraftUrl(null)
+                onProgress("草图链接已取回，直接贴画风样张重绘（本次没有再出 1K 草图）")
+            } else {
+                onProgress("草图链接这次还是取不回，改为重新出一张 1K 草图")
+            }
+        }
+    }
+    if (needsIdentityPass && !identityPassDone) {
         onProgress("「${asset.name}」还没有自己的形象参考图：先用同一模型出一张 1K 草图定人（性别/脸型/发型/服装，只多花约 1/6 张图的额度），再贴画风样张重绘；已有这张资产图时下次只需一遍")
         try {
             val draft = generateImage(
@@ -655,7 +679,14 @@ suspend fun generateAssetImage(
             )
             ImageRepo.dataUriForRef(draft)?.let { refs.add(0, it) }
             identityPassDone = refs.isNotEmpty()
+            if (identityPassDone) saveDraftUrl(null)
             onProgress("草图已出，正在贴画风样张重绘：脸型、发型、服装照草图，头身比、火柴肢、线条与上色照样张")
+        } catch (e: DownloadFailedException) {
+            // 草图已经画出来了，只是这张图当下取不回：链接存到资产上，
+            // 下次点「重生成」先试它当身份锚，不用再花一次 1K 额度重新定人
+            saveDraftUrl(e.url)
+            onProgress("草图已生成，但链接当前取不到：${e.url}")
+            onProgress("已把草图链接记在「${asset.name}」上：下次重生成会先试它当身份锚（成功就省掉一次 1K 草图），取不回才重新出草图；本次仍按样张出一遍")
         } catch (e: Exception) {
             onProgress("草图这一遍没成功（${e.message?.take(120) ?: "未知原因"}），改为直接用样张出一遍")
         }
