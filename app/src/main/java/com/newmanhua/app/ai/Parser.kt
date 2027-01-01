@@ -634,11 +634,32 @@ suspend fun generateAssetImage(
     if ((asset.type == "scene" || asset.type == "prop") && styleUriNow != null && sceneBlockUri == null)
         onProgress("提示：当前画风没有「场景样张」，场景/道具只能按画风文字上色；到「画风」卡片点「生成场景样张」（或上传一张同画风的空镜），空镜就会跟画风")
     val assetStyleRef: String? = if (asset.type == "character") (Store.stylePersonBlockUriOf(activeStyle) ?: styleUriNow) else sceneBlockUri
-    // 【单遍出图·两遍法定人已下线】样张现在是「存盘即模糊脸」（ImageRepo.blurHeadOf），
-    // 样张里那个人的长相已经不参与生成，脸只按外貌设定走——两遍法要解决的「照抄样张那个人」问题不再存在。
-    // 真实链路实测（2048×2730 一遍 edits）：圆脸大眼、黑长袍垂到踝、黑靴、黑圆球手整颗露出，1.0 张/角色；
-    // 首版出的「下摆照抄样张裙摆→黑细线腿→球脚」由 WARDROBE_FOOT_RULE 压住。故不再先出 1K 草图定人，省下约 0.17 张/角色。
-    // 已有旧图（refs 非空）时本来就只有一遍，不受影响。
+    // 【两遍法定人·省额度版·用户实测选定】角色资产且**没有任何身份参考图**（refs 为空）时走两遍。
+    // 样张虽然已经「存盘即模糊脸＋朴素发型」，但样张在 edits 里仍是底图：站姿、袖型、衣摆外扩角度、双臂张开弧度这些大色块改不动，
+    // 单遍出图与样张会像「同一版式下的另一个人」（用户实测对比四条路子后，明确选定两遍法效果最好）。
+    // 改成两遍：第 1 遍纯文生图，**同一主力模型但降到 1K**（864×1152，约 2K 的 1/6 像素成本），只把性别/脸型/发型/服装定下来（画法差没关系）；
+    // 第 2 遍以第 1 遍为身份锚（第 1 张）＋画风样张（第 2 张）重绘，头身比、火柴肢、线条与上色由样张给。
+    // 实测别在这步换「快模型」省钱：快模型连 1K 草图都会把男性皇帝画成女相，第 2 遍会忠实保留那个错误身份；
+    // 同一模型降到 1K 时草图是对的（男相、束发、金冠），第 2 遍只补画法与火柴肢。
+    // 已经有该角色旧图（refs 非空）时不需要第 1 遍，仍然一遍出图，不多花额度。
+    val needsIdentityPass = asset.type == "character" && refs.isEmpty() && styleUriNow != null
+    var identityPassDone = false
+    if (needsIdentityPass) {
+        onProgress("「${asset.name}」还没有自己的形象参考图：先用同一模型出一张 1K 草图定人（性别/脸型/发型/服装，只多花约 1/6 张图的额度），再贴画风样张重绘；已有这张资产图时下次只需一遍")
+        try {
+            val draft = generateImage(
+                provider, imageModel,
+                SafetySoften.apply(Prompts.buildAssetPrompt(asset, styleText, sheet)),
+                "1K", "3:4", emptyList(), "assets", "idpass_${asset.type}_${asset.name}_${asset.id}",
+                onLog = { onProgress(it) },
+            )
+            ImageRepo.dataUriForRef(draft)?.let { refs.add(0, it) }
+            identityPassDone = refs.isNotEmpty()
+            onProgress("草图已出，正在贴画风样张重绘：脸型、发型、服装照草图，头身比、火柴肢、线条与上色照样张")
+        } catch (e: Exception) {
+            onProgress("草图这一遍没成功（${e.message?.take(120) ?: "未知原因"}），改为直接用样张出一遍")
+        }
+    }
     // 可选高还原模式：画风卡片开启「参考图直传」时，把画风样张（或无身份图时的画法切片）追加到 refs 末尾
     // 场景资产只取线条/上色/配色/光影/质感，剔除头身比、五官、四肢等人物专属规则，避免稀释纯空镜与画法提取
     assetStyleRef?.let { uri ->
@@ -651,7 +672,9 @@ suspend fun generateAssetImage(
                 "【场景资产专用·纯空镜】本张为无人环境设定图，不得出现任何人物、人脸、背影、剪影或人影。" +
                 "\n" + Prompts.SCENE_SAMPLE_NOT_BASE_RULE
             "prop" -> "\n" + Prompts.SCENE_SAMPLE_NOT_BASE_RULE + "【附加画风参考图·道具专用·只取画法】本次最后一张（第 $refNo 张）是画风样本板的场景画法块，只用于对齐线条粗细、上色方式、笔触质感、饱和度与光影处理；不得照抄它的景物、陈设与构图，也不得带入任何人物；本图只画上面的道具描述，背景保持纯白。$ignoreMeta $priority"
-            else -> "\n【附加画风参考图·最高优先级·画法以此为准】本次最后一张（第 $refNo 张）为画风参考图，统一头身比、五官画法体系、四肢形态（含火柴肢/手脚画法）、线条粗细、上色技法、配色、阴影与画面质感；$ignoreMeta 严禁复刻其中的人物长相、发型长短、脸型轮廓、服装、动作、场景或构图。前面的参考图只按上述用途提供形象/环境/道具的身份与内容特征，其自带画法（如写实人体、正常五指手、成人头身或不同上色质感）一律不作为画法依据。$priority" +
+            else -> (if (identityPassDone)
+                "\n【两遍法定人·按张序·最高优先级】第 1 张是本角色这一版立绘草图：性别、脸型轮廓、五官走向、发型扎法、服装款式与配色一律照它，**不许换成另一个人、不许换发型**；"
+            else "") + "\n【附加画风参考图·最高优先级·画法以此为准】本次最后一张（第 $refNo 张）为画风参考图，统一头身比、五官画法体系、四肢形态（含火柴肢/手脚画法）、线条粗细、上色技法、配色、阴影与画面质感；$ignoreMeta 严禁复刻其中的人物长相、发型长短、脸型轮廓、服装、动作、场景或构图。前面的参考图只按上述用途提供形象/环境/道具的身份与内容特征，其自带画法（如写实人体、正常五指手、成人头身或不同上色质感）一律不作为画法依据。$priority" +
                 if (asset.type == "character")
                     "\n" + Prompts.HAIR_FACE_OWNERSHIP_RULE +
                     "\n" + Prompts.SAMPLE_PERSON_NOT_BASE_RULE +
