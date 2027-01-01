@@ -207,6 +207,9 @@ data class Settings(
     var wmTo: Int = 7,
     /** 上次导出选择的文件夹（SAF tree uri），下次导出默认使用 */
     var exportDirUri: String = "",
+    /** 图片取回方式：auto=自动（先探图床域名通不通，不通就直出 base64）/ base64=总是直出 base64（免代理）/
+     *  url=只用图床链接（最快，但 r2.fycsai.com 在部分网络需代理才能取图） */
+    var imageTransport: String = "auto",
     /** 一次性画风精简迁移标记：已把画风库清理为仅保留「华丽厚涂火柴肢漫风」，之后不再干预用户新建画风 */
     var stylesPruned: Boolean = false,
     // 一次性补齐 gpt-image-2.6 系列的模型能力标注（refMode=edits 等），避免老安装里 2.6 带参考图时走错通道报「无法访问」

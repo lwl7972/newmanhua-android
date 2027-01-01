@@ -3180,6 +3180,23 @@ private fun SettingsTab(
                     ModelSelect("出图尺寸", settings.imageSize, listOf("1K", "2K", "3K", "4K")) { selected ->
                         scope.launch { Store.update { it.settings.imageSize = selected }; onRefresh() }
                     }
+                    // 图片取回方式：r2.fycsai.com 这类图床在部分网络要挂代理才取得回图，
+                    // 直出 base64 由服务商内联返回图片，完全不走图床 CDN（同一请求，不重画、不多扣额度）
+                    ModelSelect("图片取回方式",
+                        when (settings.imageTransport) {
+                            "base64" -> "直出 base64（免代理）"
+                            "url" -> "图床链接（最快）"
+                            else -> "自动（按网络探测）"
+                        },
+                        listOf("自动（按网络探测）", "直出 base64（免代理）", "图床链接（最快）")) { selected ->
+                        val v = when {
+                            selected.startsWith("直出") -> "base64"
+                            selected.startsWith("图床") -> "url"
+                            else -> "auto"
+                        }
+                        scope.launch { Store.update { it.settings.imageTransport = v }; onRefresh() }
+                    }
+                    HintText("自动：先试图床直连；直连不通就自动走公共图片中转取图（不用挂代理，速度正常）；连中转也不通才让服务商直出 base64（最慢）。图床链接＝只直连，失败就存链接待「下载」")
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("最大输出 tokens", fontSize = 13.sp)
                         Spacer(Modifier.weight(1f))

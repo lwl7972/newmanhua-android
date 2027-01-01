@@ -75,6 +75,62 @@ class DownloadFailedException(val url: String, cause: Throwable) :
 /** 按已保存的链接重新取图（不重新生成）：资产「下载 / 批量下载」用这个入口 */
 suspend fun fetchUrlBytes(url: String): ByteArray = downloadImage(url)
 
+/** 最后一次见到的图片 CDN 域名（从生图返回的 url 学到），自动模式探测就用它 */
+@Volatile private var lastCdnHost: String? = null
+@Volatile private var cdnOkUntil: Long = 0L
+@Volatile private var cdnOkValue: Boolean = true
+
+/** 本次生图要不要让服务商直出 base64（绕开图床 CDN，免代理）。
+ *  auto：先探一下图片 CDN 域名通不通（HEAD，几百毫秒，不扣额度），不通就直出 base64——
+ *  起因：r2.fycsai.com 在部分网络必须挂代理才取得回图，URL 模式会「生成成功但下载不回来」，
+ *  用户既拿不到图又已经扣了额度。探测结果缓存 10 分钟，避免每次出图都探。 */
+suspend fun shouldAskBase64(): Boolean {
+    return when (Store.data.settings.imageTransport) {
+        "base64" -> true
+        "url" -> false
+        else -> {
+            val now = System.currentTimeMillis()
+            if (now < cdnOkUntil) !cdnOkValue else {
+                val host = lastCdnHost ?: "r2.fycsai.com"
+                // 顺序：图床直连 → 公共图片中转 → 都不通才让服务商直出 base64（那份最慢）
+                var needB64 = false
+                if (!cdnReachable("https://$host/")) {
+                    val mirrorOk = cdnReachable(proxyMirrorUrl("https://$host/images/probe"))
+                    needB64 = !mirrorOk
+                    android.util.Log.i("AiClient",
+                        "图片 CDN $host 直连不可达：改用公共中转取图（镜像${if (mirrorOk) "可达" else "也不可达，退回直出 base64"}）")
+                }
+                cdnOkValue = !needB64
+                cdnOkUntil = now + 10 * 60_000L
+                needB64
+            }
+        }
+    }
+}
+
+/** CDN 是否可达：只要能建连拿到 HTTP 响应就算通（403/404 也算，说明域名没被封） */
+private suspend fun cdnReachable(url: String): Boolean = withContext(Dispatchers.IO) {
+    val req = try { Request.Builder().url(url).head().build() } catch (e: Exception) { return@withContext false }
+    for (c in listOf(clientDoh, client)) {
+        try {
+            val call = c.newCall(req)
+            // 探测限时 4 秒：域名被封时不要让每次出图都先卡十几秒
+            runCatching { call.timeout().timeout(4, java.util.concurrent.TimeUnit.SECONDS) }
+            call.execute().use { _ -> return@withContext true }
+        } catch (_: Exception) {
+        }
+    }
+    false
+}
+
+/** 公共图片中转：把「取不回来的图床链接」交给中转服务端去取，再回传字节给手机。
+ *  实测 wsrv.nl 对 r2.fycsai.com 的图返回 PNG 且像素级无损（解码后逐像素 diff 为 0），
+ *  单图 2 秒左右；用它当直连失败的兜底，就不必为了取图挂代理，也不必让服务商直出 base64（那份要等几分钟）。 */
+internal fun proxyMirrorUrl(url: String): String {
+    val bare = url.removePrefix("https://").removePrefix("http://")
+    return "https://wsrv.nl/?url=" + java.net.URLEncoder.encode(bare, "UTF-8") + "&output=png&q=100"
+}
+
 private suspend fun downloadImage(url: String): ByteArray = withContext(Dispatchers.IO) {
     var last: Exception? = null
     // 三轮：常规解析 → DoH 兜底解析 → 再常规（偶发抖动）
@@ -90,6 +146,20 @@ private suspend fun downloadImage(url: String): ByteArray = withContext(Dispatch
             }
         }
         if (round < 2) delay(1200L * (round + 1))
+    }
+    // 直连（常规＋DoH）都失败：再试一次公共图片中转，避开图床域名被封
+    val mirror = proxyMirrorUrl(url)
+    for (c in listOf(clientDoh, client)) {
+        try {
+            c.newCall(Request.Builder().url(mirror).build()).execute().use { r ->
+                if (r.isSuccessful) r.body?.bytes()?.takeIf { it.isNotEmpty() }?.let {
+                    android.util.Log.i("AiClient", "图片经公共中转取回（${it.size} 字节）：$mirror")
+                    return@withContext it
+                }
+            }
+        } catch (e: Exception) {
+            last = e
+        }
     }
     throw IllegalStateException(
         "生成已成功但图片下载不回来（$url，已尝试${
@@ -465,6 +535,7 @@ private suspend fun extractImage(data: JsonObject): ByteArray {
     val url = str(obj?.get("url")) ?: str(obj?.get("image_url"))
         ?: str((obj?.get("image_url") as? JsonObject)?.get("url"))
     if (!url.isNullOrBlank() && url.startsWith("http")) {
+        url.substringAfter("://").substringBefore('/').takeIf { it.isNotBlank() }?.let { lastCdnHost = it }
         return try {
             downloadImage(url)
         } catch (e: Exception) {
@@ -498,7 +569,9 @@ suspend fun generateImage(
     // 链接取不回来时才改走 base64 直出（慢，但不会因为 CDN 域名不可达而白丢一张成图）。
     // 只走 URL 模式（20~25 秒回图）；链接取不到时把 DownloadFailedException 抛给上层，
     // 由上层把链接存下来，用户网络恢复后点「下载」重取，不重画、不浪费额度
-    suspend fun callEdits(): ByteArray = extractImage(apiPostEdits(provider, model, prompt, sp, refs, askBase64 = false))
+    // 图床域名取不回时的免代理方案：本次直接让服务商内联返回 base64（同一请求，不重画、不多扣额度）
+    val askB64 = shouldAskBase64()
+    suspend fun callEdits(): ByteArray = extractImage(apiPostEdits(provider, model, prompt, sp, refs, askBase64 = askB64))
 
     fun isImageSizeError(msg: String): Boolean = Regex(
         "尺寸|size.{0,24}(无效|不支持|错误|invalid|not allowed|exceeds)|invalid.{0,24}size|resolution.{0,24}(invalid|unsupported)|像素|exceeds|maximum.*size",
@@ -527,7 +600,7 @@ suspend fun generateImage(
         }
 
         return try {
-            val data = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps, refs), IMAGE_TIMEOUT_MS)
+            val data = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps, refs, askBase64 = askB64), IMAGE_TIMEOUT_MS)
             extractImage(data)
         } catch (e: Exception) {
             val msg = e.message.orEmpty()
