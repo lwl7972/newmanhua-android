@@ -354,6 +354,10 @@ object Store {
     fun styleSampleUriOf(style: Style?): String? =
         style?.refImage?.let { ImageRepo.dataUriForRef(it, maxEdge = 1600, quality = 90) }
 
+    /** 场景/道具资产专用的场景画法块：取自画风样张的下方场景块（样本板）；旧的白底人物样张取不到时返回 null */
+    fun styleSceneBlockUriOf(style: Style?): String? =
+        style?.refImage?.let { ImageRepo.styleSceneBlockUriOf(it) }
+
     /** 画法切片 URI：从样张裁掉人物区后的底部画法条带，只给「没有身份参考图」的资产图用 */
     fun styleSwatchUriOf(style: Style?): String? =
         style?.takeIf { it.useRefImage }?.refImage?.let { ImageRepo.styleSwatchUriOf(it) }

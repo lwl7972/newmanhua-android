@@ -254,6 +254,49 @@ object ImageRepo {
         return "data:$mime;base64,${Base64.getEncoder().encodeToString(bytes)}"
     }
 
+    /** 场景画法块：画风样张是「上人物＋下场景」的上下分区样本板，场景/道具资产只该拿下方场景块当画法锚。
+     *  整张板传给空镜时，上方人物块会被模型当成环境参考（把人物、室内家具带进空镜），下方的场景画法权重又被稀释；
+     *  只裁底部场景块（约 40%）既保住了线条/上色/配色/光影/质感，又不可能带进人物。
+     *  旧样张若是「人物＋纯白底」，底部几乎全是留白：此时返回 null，由调用方提示用户重出样张板，而不是拿白底当锚。 */
+    fun styleSceneBlockUriOf(ref: String?, bottomFraction: Float = 0.40f, maxEdge: Int = 1280, quality: Int = 92): String? {
+        val f = abs(ref) ?: return null
+        return try {
+            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
+            val full = android.graphics.BitmapFactory.decodeFile(f.absolutePath, opts) ?: return null
+            val bandTop = (full.height * (1f - bottomFraction.coerceIn(0.25f, 0.6f))).toInt().coerceIn(0, full.height - 2)
+            val bandH = full.height - bandTop
+            val band = android.graphics.Bitmap.createBitmap(full, 0, bandTop, full.width, bandH)
+            // 近白占比：整片留白＝没有场景块（纯人物白底样张）
+            var nearWhite = 0; var sampled = 0
+            val stepX = maxOf(1, band.width / 48); val stepY = maxOf(1, band.height / 48)
+            var y = 0
+            while (y < band.height) {
+                var x = 0
+                while (x < band.width) {
+                    val c = band.getPixel(x, y)
+                    val lum = ((c shr 16 and 0xFF) * 299 + (c shr 8 and 0xFF) * 587 + (c and 0xFF) * 114) / 1000
+                    if (lum > 236) nearWhite++
+                    sampled++
+                    x += stepX
+                }
+                y += stepY
+            }
+            if (sampled == 0 || nearWhite.toFloat() / sampled > 0.90f) { band.recycle(); full.recycle(); return null }
+            val maxSide = maxOf(band.width, band.height)
+            val scale = if (maxSide <= maxEdge) 1f else maxEdge.toFloat() / maxSide
+            val outBmp = if (scale < 1f)
+                android.graphics.Bitmap.createScaledBitmap(band, maxOf(1, (band.width * scale).toInt()), maxOf(1, (band.height * scale).toInt()), true)
+            else band
+            val out = java.io.ByteArrayOutputStream()
+            val ok = outBmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
+            if (outBmp !== band) outBmp.recycle()
+            band.recycle(); full.recycle()
+            if (ok) "data:image/jpeg;base64,${Base64.getEncoder().encodeToString(out.toByteArray())}" else null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     /** 画法切片：从画风样张上裁掉「人物区」，只留底部画法条带（场景/地面/材质区），
      *  用作资产图的画法锚。起因：整张样张走 edits 通道时，资产图会把样张里那个示例人物的
      *  长相、发型、服装整块照抄过来；裁掉人物所在的上半区后，模型只能取到线条、上色与质感。
