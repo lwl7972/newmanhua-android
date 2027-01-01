@@ -466,7 +466,7 @@ private fun dataUriToBytes(dataUri: String): ByteArray {
     return Base64.getDecoder().decode(b64)
 }
 
-private suspend fun extractImage(data: JsonObject, providerId: String? = null): ByteArray {
+private suspend fun extractImage(data: JsonObject): ByteArray {
     val item = (data["data"] as? JsonArray)?.firstOrNull()
         ?: (data["images"] as? JsonArray)?.firstOrNull()
         ?: data
@@ -478,9 +478,6 @@ private suspend fun extractImage(data: JsonObject, providerId: String? = null): 
     val url = str(obj?.get("url")) ?: str(obj?.get("image_url"))
         ?: str((obj?.get("image_url") as? JsonObject)?.get("url"))
     if (!url.isNullOrBlank() && url.startsWith("http")) {
-        url.substringAfter("://").substringBefore('/').takeIf { it.isNotBlank() }?.let {
-            if (providerId != null) cdnHostByProvider[providerId] = it
-        }
         return try {
             downloadImage(url)
         } catch (e: Exception) {
@@ -519,7 +516,7 @@ suspend fun generateImage(
     // 不在开头就强制 base64：base64 慢且体积大，命中率高的网络完全不需要它。
     // 取图方式只看该服务商自己的设置（人为切换，不再自动判断/自动兜底）
     val askB64 = transportOf(provider) == "base64"
-    suspend fun callEdits(): ByteArray = extractImage(apiPostEdits(provider, model, prompt, sp, refs, askBase64 = askB64), provider.id)
+    suspend fun callEdits(): ByteArray = extractImage(apiPostEdits(provider, model, prompt, sp, refs, askBase64 = askB64))
 
     fun isImageSizeError(msg: String): Boolean = Regex(
         "尺寸|size.{0,24}(无效|不支持|错误|invalid|not allowed|exceeds)|invalid.{0,24}size|resolution.{0,24}(invalid|unsupported)|像素|exceeds|maximum.*size",
@@ -549,7 +546,7 @@ suspend fun generateImage(
 
         return try {
             val data = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps, refs, askBase64 = askB64), IMAGE_TIMEOUT_MS)
-            extractImage(data, provider.id)
+            extractImage(data)
         } catch (e: Exception) {
             val msg = e.message.orEmpty()
             // 降级顺序逐条对齐 web：参考图不被 generations 接受 → 改走 edits；不认标记 → 去掉；尺寸被拒 → 诊断文案
@@ -573,7 +570,7 @@ suspend fun generateImage(
                     it.modelCaps[model] = (it.modelCaps[model] ?: ModelCaps()).copy(noResponseFormatFlags = true)
                 }
                 val data2 = apiPost(provider, "image", "images/generations", buildImageBody(model, prompt, sp, caps.copy(noResponseFormatFlags = true), refs, askBase64 = true), IMAGE_TIMEOUT_MS)
-                return extractImage(data2, provider.id)
+                return extractImage(data2)
             }
             if (isImageSizeError(msg)) throw sizeReject("images/generations", msg)
             throw e
