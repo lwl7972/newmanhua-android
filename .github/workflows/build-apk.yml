@@ -77,6 +77,20 @@ jobs:
           gradle assembleRelease --no-daemon --stacktrace
           cp app/build/outputs/apk/release/app-release.apk "app/build/outputs/apk/release/newmanhua-v${VERSION_NAME}.apk"
 
+      - name: Dump assembled prompts (diagnostic)
+        continue-on-error: true
+        run: |
+          gradle :app:testReleaseUnitTest --no-daemon --tests 'com.newmanhua.app.ai.PromptDumpTest' || true
+          find . -name 'promptdump*.txt' -print
+
+      - name: Upload prompt dump
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prompt-dump
+          path: app/promptdump*.txt
+          if-no-files-found: ignore
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
