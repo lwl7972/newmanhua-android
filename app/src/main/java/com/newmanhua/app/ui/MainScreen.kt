@@ -1431,6 +1431,8 @@ private fun AssetsTab(
     var editing by remember { mutableStateOf<Asset?>(null) }
     var viewer by remember { mutableStateOf<Pair<String, String?>?>(null) }
     var pendingUpload by remember { mutableStateOf<Pair<String, String>?>(null) }
+    // 一个「传图」入口，两种用途二选一（直接当立绘 / 只定长相），避免卡片上并列两个按钮容易误解
+    var uploadPickFor by remember { mutableStateOf<String?>(null) }
     val batchLog = remember { mutableStateListOf<String>() }
     val clipboard = LocalClipboardManager.current
 
@@ -1654,14 +1656,7 @@ private fun AssetsTab(
                                     onRefresh(); onNotify("已重新提取「${a.name}」")
                                 }
                             }) { Text("重提取") }
-                            TextButton(onClick = {
-                                pendingUpload = a.id to "ref"
-                                pickImage.launch(albumPickIntent(context, multiple = false))
-                            }) { Text("传参考图") }
-                            TextButton(onClick = {
-                                pendingUpload = a.id to "image"
-                                pickImage.launch(albumPickIntent(context, multiple = false))
-                            }) { Text("传设定图") }
+                            TextButton(onClick = { uploadPickFor = a.id }) { Text("传图") }
                         }
                         if (guard != null) Text(
                             "引用 $refs 页，未达出图门槛（${if (a.type == "scene") "场景需 ≥5 页" else "需 ≥2 页"}），跳过生图",
@@ -1671,6 +1666,37 @@ private fun AssetsTab(
                 }
             }
         }
+    }
+    val uploadAsset = uploadPickFor?.let { id -> assets.find { it.id == id } }
+    if (uploadAsset != null) {
+        AlertDialog(
+            onDismissRequest = { uploadPickFor = null },
+            title = { Text("上传图片：${uploadAsset.name}") },
+            text = {
+                Text(
+                    "「直接当立绘」＝这张图就是这个资产的成图：分镜页拿它保证长相一致，也不再花额度生成（等于手填一张资产图）。\n\n" +
+                        "「只定长相」＝只在生成这个资产时当身份锚：锁脸型、发型、五官轮廓，衣服鞋帽一律按文字设定画、绝不照抄；" +
+                        "有它就不用再跑两遍法的第 1 遍定人，省一次 1K 草图。\n\n" +
+                        "什么都没有时两个都可以不传，让两遍法自己定人。"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val id = uploadAsset.id
+                    uploadPickFor = null
+                    pendingUpload = id to "image"
+                    pickImage.launch(albumPickIntent(context, multiple = false))
+                }) { Text("直接当立绘") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    val id = uploadAsset.id
+                    uploadPickFor = null
+                    pendingUpload = id to "ref"
+                    pickImage.launch(albumPickIntent(context, multiple = false))
+                }) { Text("只定长相（参考图）") }
+            },
+        )
     }
     if (confirmBatch) {
         AlertDialog(
