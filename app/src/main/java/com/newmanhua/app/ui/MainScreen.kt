@@ -3115,6 +3115,8 @@ private fun SettingsTab(
     }
     val chatOptions = options("chat", settings.chatModel, settings.analyzeModel, settings.styleModel, settings.reextModel)
     val imageOptions = options("image", settings.pageModel, settings.assetModel, settings.refModel, settings.imageModel)
+    // 设置项收拢：常用项常显，取图方式/tokens/兜底画风/模型/水印/维护收进「高级」，按需展开
+    var advOpen by remember { mutableStateOf(false) }
 
     LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { PageHeading("设置", "按用途配置模型与生成参数，支持导入 web 端的 store.json 配置。") }
@@ -3198,6 +3200,7 @@ private fun SettingsTab(
                     ModelSelect("出图尺寸", settings.imageSize, listOf("1K", "2K", "3K", "4K")) { selected ->
                         scope.launch { Store.update { it.settings.imageSize = selected }; onRefresh() }
                     }
+                    if (advOpen) {
                     // 图片取回方式：r2.fycsai.com 这类图床在部分网络要挂代理才取得回图，
                     // 直出 base64 由服务商内联返回图片，完全不走图床 CDN（同一请求，不重画、不多扣额度）
                     ModelSelect("图片取回方式",
@@ -3237,9 +3240,20 @@ private fun SettingsTab(
                         scope.launch { Store.update { it.settings.style = style }; onRefresh(); onNotify("画风已保存") }
                     }) { Text("保存画风") }
                     HintText("画风库管理在「画风」页；服务商与模型选择（生文/生图可不同平台，每个用途单独持久化）在下方与「模型」页。")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (advOpen) "以下为高级项：取图方式 · 最大 tokens · 兜底画风 · 模型 · 水印 · 维护"
+                            else "取图方式 / 最大 tokens / 兜底画风 / 模型 / 水印 / 维护 已收进「高级」",
+                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { advOpen = !advOpen }) { Text(if (advOpen) "收起" else "展开") }
+                    }
                 }
             }
         }
+        if (advOpen) {
         item {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -3274,6 +3288,8 @@ private fun SettingsTab(
                 }
             }
         }
+        }
+        if (advOpen) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("违禁词（${Store.data.bannedWords.size} 个）", fontSize = 13.sp)
@@ -3315,6 +3331,7 @@ private fun SettingsTab(
                 },
                 Modifier.fillMaxWidth(),
             ) { Text("清理未引用图片") }
+        }
         }
         item {
             Card(Modifier.fillMaxWidth()) {
