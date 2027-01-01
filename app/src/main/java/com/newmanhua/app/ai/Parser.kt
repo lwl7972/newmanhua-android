@@ -677,7 +677,7 @@ suspend fun generateAssetImage(
         }
     }
     if (needsIdentityPass && !identityPassDone) {
-        onProgress("「${asset.name}」还没有自己的形象参考图：先用同一模型出一张 1K 草图定人（性别/脸型/发型/服装，只多花约 1/6 张图的额度），再贴画风样张重绘；已有这张资产图时下次只需一遍")
+        onProgress("「${asset.name}」无形象参考图：先出 1K 草图定人，再贴画风样张重绘")
         try {
             val draft = generateImage(
                 provider, imageModel,
@@ -690,13 +690,12 @@ suspend fun generateAssetImage(
             ImageRepo.dataUriForRef(draft)?.let { refs.add(0, it) }
             identityPassDone = refs.isNotEmpty()
             if (identityPassDone) saveDraftUrl(null)
-            onProgress("草图已出，正在贴画风样张重绘：脸型、发型、服装照草图，头身比、火柴肢、线条与上色照样张")
+            onProgress("1K 草图已出，正在贴画风样张重绘")
         } catch (e: DownloadFailedException) {
             // 草图已经画出来了，只是这张图当下取不回：链接存到资产上，
             // 下次点「重生成」先试它当身份锚，不用再花一次 1K 额度重新定人
             saveDraftUrl(e.url)
-            onProgress("草图已生成，但链接当前取不到：${e.url}")
-            onProgress("已把草图链接记在「${asset.name}」上：下次重生成会先试它当身份锚（成功就省掉一次 1K 草图），取不回才重新出草图；本次仍按样张出一遍")
+            onProgress("草图没取回（链接已存，下次先试它当身份锚），本次直接按样张出一遍")
         } catch (e: Exception) {
             onProgress("草图这一遍没成功（${e.message?.take(120) ?: "未知原因"}），改为直接用样张出一遍")
         }
@@ -752,20 +751,19 @@ suspend fun generateAssetImage(
     }
     val promptLen = prompt.length
     val styleLen = styleText.length
-    val reqLog = "资产图「${asset.name}」请求：尺寸=${assetSize}，参考图=${refs.size} 张，提示词 ${promptLen} 字（画风文字原 ${styleLen} 字，不截断不压缩${if (promptLen > Prompts.PROMPT_SOFT_WARN) "，已超通道约 2 万字安全线，可能被上游判消息过长" else ""}），模型=$imageModel"
-    // 尺寸：4K 一档（3504x2336）实测出图要 7 分钟以上、返回体 8MB+，资产图在手机上看与 2K 无差别，
-    // 这里对角色资产把 4K 自动降到 2K（2496x1664，实测 3~4 分钟），日志写明，想要 4K 可在设置里单独放开
-    onProgress(reqLog)
+    // 日志只留一行关键信息（尺寸 / 参考图 / 提示词 / 模型），心跳原位刷新，不再一行行堆
     onProgress(
-        "资产图「${asset.name}」已提交，等待出图（尺寸 $assetSize；非流式要等整张画完，" +
-            "实测 1K 约 2 分钟、2K 约 4 分钟、4K 约 7~8 分钟，超时上限 15 分钟）",
+        "资产图「${asset.name}」已提交：$assetSize · 参考图 ${refs.size} 张 · 提示词 $promptLen 字" +
+            "（画风 ${styleLen} 字）· $imageModel",
     )
+    if (promptLen > Prompts.PROMPT_SOFT_WARN)
+        onProgress("提示：提示词 $promptLen 字已超通道约 2 万字安全线，可能被上游判消息过长")
     val heartbeat = CoroutineScope(Dispatchers.IO).launch {
         var m = 0
         while (true) {
             delay(60_000)
             m++
-            onProgress("资产图「${asset.name}」仍在生成…已等待 $m 分钟（未失败，请勿关闭任务）")
+            onProgress("资产图「${asset.name}」生成中…已等 $m 分钟")
         }
     }
     val image = try {
@@ -780,8 +778,7 @@ suspend fun generateAssetImage(
         // 图已经画出来了，只是这个 CDN 链接当下取不到：把链接存下来，等网络通了再点「下载」
         heartbeat.cancel()
         val url = e.url
-        onProgress("资产图「${asset.name}」已生成，但图片链接当前取不到：$url")
-        onProgress("已保存该链接：网络恢复后在资产卡片点「下载」重取（不会重新出图、不再扣额度），也可在资产页点「批量下载」一次取回所有待下载链接")
+        onProgress("资产图「${asset.name}」已生成但链接取不回，已存待下载（不重出、不扣额度）：$url")
         Store.update { st ->
             val a = st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
             if (a != null) {

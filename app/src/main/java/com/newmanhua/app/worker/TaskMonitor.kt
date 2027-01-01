@@ -114,13 +114,26 @@ object TaskMonitor {
         if (id != null) progress(id, text)
     }
 
+    /** 上一条日志的「同类」指纹：只把数字抹掉的文本。心跳这类每分钟重复的行据此原位刷新，
+     *  不再一条条往上堆（用户反馈日志太长）。 */
+    private var lastLogKey = ""
+    private var lastLogOwner = ""
+
     fun progress(id: String, text: String) {
         if (text.isBlank()) return
         synchronized(lock) {
             val i = active.indexOfFirst { it.id == id }
             if (i < 0) return
             active[i] = active[i].copy(progress = text)
-            addLog(text)
+            val key = text.replace(Regex("[0-9]+"), "#")
+            if (key == lastLogKey && lastLogOwner == id && recentLogs.isNotEmpty()) {
+                // 同一类进度（如「仍在生成…已等待 4 分钟」）只刷新最上面那条，不新增行
+                recentLogs[0] = "${fmtTime.format(LocalDateTime.now())}  ${text.take(160)}"
+            } else {
+                addLog(text)
+                lastLogKey = key
+                lastLogOwner = id
+            }
         }
         pushNotification(force = false)
     }
@@ -172,6 +185,7 @@ object TaskMonitor {
             .format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalDateTime())
 
     private fun addLog(text: String) {
+        lastLogKey = ""; lastLogOwner = ""
         recentLogs.add(0, "${fmtTime.format(LocalDateTime.now())}  ${text.take(160)}")
         while (recentLogs.size > 40) recentLogs.removeAt(recentLogs.lastIndex)
     }
