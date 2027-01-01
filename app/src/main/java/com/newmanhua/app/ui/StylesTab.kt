@@ -55,6 +55,9 @@ fun StylesTab(
     var viewer by remember { mutableStateOf<Pair<String, String?>?>(null) }
     var uploadRefFor by remember { mutableStateOf<Style?>(null) }
     var uploadSceneFor by remember { mutableStateOf<Style?>(null) }
+    // 「恢复系统画风（文字＋样张图片）」一键还原：解决升级后仍显示旧样张、以及被改坏的画风卡
+    var confirmResetSys by remember { mutableStateOf(false) }
+    var resettingSys by remember { mutableStateOf(false) }
     // 对齐 web StylesPage 的 styleRefTask：参考图生成中/失败状态展示
     var refBusy by remember { mutableStateOf<String?>(null) }
     var refError by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -152,6 +155,9 @@ fun StylesTab(
                         Text("图解析")
                     }
                     Button(onClick = { startNew() }, modifier = Modifier.weight(1f)) { Text("新建") }
+                }
+                OutlinedButton(onClick = { confirmResetSys = true }, enabled = !resettingSys, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (resettingSys) "恢复中…" else "恢复系统画风（文字＋样张）", fontSize = 13.sp)
                 }
                 if (pendingImages.isNotEmpty()) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -440,6 +446,26 @@ fun StylesTab(
                 }
             },
             onClose = { showEdit = false },
+        )
+    }
+    if (confirmResetSys) {
+        AlertDialog(
+            onDismissRequest = { confirmResetSys = false },
+            title = { Text("恢复系统画风") },
+            text = { Text("把两套系统画风恢复为内置定义，并重新落地内置样张（人物样张＋场景样张），用户上传/重新生成的旧样张会被替换掉。自建画风不受影响。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmResetSys = false
+                    resettingSys = true
+                    scope.launch {
+                        val n = runCatching { Store.resetAllSystemStyles() }.getOrDefault(0)
+                        resettingSys = false
+                        onRefresh()
+                        onNotify(if (n > 0) "已恢复 $n 套系统画风（含样张）" else "没有可恢复的系统画风")
+                    }
+                }) { Text("确定恢复") }
+            },
+            dismissButton = { TextButton(onClick = { confirmResetSys = false }) { Text("取消") } },
         )
     }
     confirmClearRef?.let { s ->

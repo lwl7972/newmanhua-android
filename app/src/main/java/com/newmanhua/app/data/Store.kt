@@ -195,18 +195,38 @@ object Store {
         )
     }
 
-    /** 系统画风「恢复内置」：把名字/描述/提示词/负面约束还原成内置定义并清掉 customized 标记 */
+    /** 系统画风「恢复内置」：名字/描述/提示词/负面约束/服装体系还原成内置定义，
+     *  连**样张图片**一起恢复（人物样张 <id>.jpg＋场景样张 <id>-scene.jpg 从安装包重新落地，
+     *  顶掉用户改过的旧图），并清掉 customized 标记。 */
     suspend fun resetSystemStyle(id: String) {
         val b = builtinDefaults().styles.find { it.id == id } ?: return
-        update { cur ->
+        val person = ensureBundledStyleArt("$id.jpg", force = true)
+        val scene = ensureBundledStyleArt("$id-scene.jpg", force = true)
+        val stale = mutableListOf<String>()
+        update(immediate = true) { cur ->
             val cs = cur.styles.find { it.id == id } ?: return@update
             if (cs.category != "系统") return@update
             cs.name = b.name; cs.prompt = b.prompt; cs.description = b.description
-            cs.negative = b.negative; cs.category = b.category
-            if (b.sceneSampleImage != null) cs.sceneSampleImage = b.sceneSampleImage
+            cs.negative = b.negative; cs.category = b.category; cs.costume = b.costume
+            // 本地旧图（用户上传/重新生成的那份）在恢复后要被包内图顶掉，同时删掉不再引用的文件
+            cs.refImage?.let { if (person != null && it != person) stale += it }
+            cs.sceneSampleImage?.let { if (scene != null && it != scene) stale += it }
+            if (person != null) cs.refImage = person
+            if (scene != null) cs.sceneSampleImage = scene
+            cs.pendingRefUrl = null; cs.pendingSceneUrl = null
             cs.customized = false
             if (cur.settings.styleId == cs.id) cur.settings.style = cs.prompt
         }
+        if (stale.isNotEmpty()) ImageRepo.deleteAll(ImageRepo.withOriginals(stale))
+    }
+
+    /** 一键「恢复系统画风（文字＋样张）」：把全部系统画风还原为内置定义并重新落地包内样张，
+     *  返回恢复的套数。用户自建画风不受影响。 */
+    suspend fun resetAllSystemStyles(): Int {
+        val ids = builtinDefaults().styles.filter { it.category == "系统" }.map { it.id }.distinct()
+        for (id in ids) runCatching { resetSystemStyle(id) }
+        markBundledArt()
+        return ids.size
     }
 
     /** 升级兼容：补齐内置服务商/密钥/字段与画风，不覆盖用户已保存的密钥和项目内容 */
