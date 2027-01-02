@@ -864,7 +864,7 @@ suspend fun generateAssetImage(
     Store.update { st ->
         val a = st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
         // rev+1：绑定过这张资产图的分镜页据此判定「参考图已更新」，自动重画
-        if (a != null) { a.image = image; a.status = "done"; a.error = null; a.rev = a.rev + 1 }
+        if (a != null) { a.image = image; a.status = "done"; a.error = null; a.rev = a.rev + 1; a.imageRev = a.rev }
     }
     image
     } catch (e: Exception) {
@@ -1190,7 +1190,7 @@ suspend fun downloadPendingAsset(
         val path = ImageRepo.save(bytes, "assets", "url_${asset.type}_${asset.name}_${asset.id}")
         Store.update { st ->
             val a = st.project(projectId)?.data?.let { dd -> (dd.characters + dd.scenes + dd.props).find { it.id == assetId } }
-            if (a != null) { a.image = path; a.pendingUrl = null; a.status = "done"; a.error = null }
+            if (a != null) { a.image = path; a.pendingUrl = null; a.status = "done"; a.error = null; a.imageRev = a.rev }
         }
         onProgress("「${asset.name}」下载完成")
         true

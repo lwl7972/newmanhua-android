@@ -596,9 +596,14 @@ suspend fun reextractAsset(
         }
     }
     val changed = anchor.isNotEmpty() && anchor != asset.anchor || prompt.isNotEmpty() && prompt != asset.prompt
+    val hasOldImage = !asset.image.isNullOrBlank()
     if (!changed) {
         onProgress("原文里没有「${asset.name}」新的外貌/服装描写：重提取读的还是同一段文字，所以设定与上一版一致")
         "已重新提取「${asset.name}」设定（原文无新增描写，设定未变化；要改请用「编辑设定」或「传图」）"
+    } else if (hasOldImage) {
+        // 描述换了、图还没重出：必须点明，否则分镜里文字是新版、参考图是旧版，脸按旧图画回去
+        onProgress("「${asset.name}」设定已更新，但资产图还是上一版造型，请重新生成资产图后再出分镜")
+        "已重新提取「${asset.name}」设定（性别/年龄/身高/服装/装饰已写全）；资产图仍是上一版造型，建议立即重新生成，否则分镜会按旧图长脸"
     } else "已重新提取「${asset.name}」设定"
     } catch (e: Exception) {
         val msg = "重新提取失败：${e.message?.take(200) ?: "未知错误"}"

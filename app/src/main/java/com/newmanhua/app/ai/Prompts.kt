@@ -401,8 +401,13 @@ object Prompts {
      *  近景/侧脸/低头时脸就漂了——这是「分镜与资产图脸不一样（不是服装）」的直接原因，不许再截。 */
     fun appearanceOf(a: Asset): String {
         val text = (a.anchor.orEmpty() + "。" + a.prompt.orEmpty()).replace("\n", "。")
-        val parts = text.split(Regex("[。；;，,]")).map { it.trim() }.filter { it.isNotEmpty() }
-        val keep = parts.filter { !COSTUME_KW.containsMatchIn(it) }
+        // 先按句号/分号切大句、把服装大句整句剔掉，再切逗号：
+        // 否则「上身穿…，圆领宽松版型」会被逗号切碎，「圆领宽松版型」「肩带扣在胸前」这类碎片不含服装关键词，
+        // 就漏进长相段，让模型去改脸改头（重新提取的长描述最容易踩这个）
+        val sentences = text.split(Regex("[。；;]")).map { it.trim() }.filter { it.isNotEmpty() }
+        val kept = sentences.filter { !COSTUME_KW.containsMatchIn(it) }
+        val parts = kept.flatMap { it.split(Regex("[，,]")).map { x -> x.trim() }.filter { x -> x.isNotEmpty() } }
+        val keep = parts
         val feat = keep.filter { FACE_KW.containsMatchIn(it) }
         val rest = keep.filter { !FACE_KW.containsMatchIn(it) }
         val out = LinkedHashSet<String>()
@@ -1018,6 +1023,14 @@ object Prompts {
                 "【脸部指纹锁定·最高优先级】画风只统一脸型的「画法」（圆脸、大圆眼、省略鼻、小弧线嘴），脸的具体形状与五官尺寸一律照该角色资产图，逐项对齐：①脸宽÷脸高（圆一点还是长一点，照资产图，不许自作主张改圆或改长）；②下巴形态（圆钝/微尖/略带方）与下颌线走向；③脸的长宽比与年龄感（不许画得更幼、更萌、更嫩或更成熟）；④眼型（圆/细长/上挑/下垂）与眼睛在脸上的大小、眼距、眼位高低；⑤眉形与眉峰位置、眉尾走向；⑥瞳色与虹膜浓淡；⑦发型分缝、刘海走向、发长与卷直、鬓角碎发；⑧痣/疤/胡渣/耳饰/眼镜等脸部特征件，有就一件不许少、没有一件不许加。\n" +
                 "【与本页角色资产图逐项一致】每个出场角色的脸（按上面八项）、发长与卷直、刘海走向、瞳色、服装领型袖长衣长下装类型与配色、配饰，必须与它那张资产参考图逐项相同；把本格的脸和资产图并排看，脸型轮廓线（额头—颧骨—下颌—下巴）要能重合，改圆/改长/改成另一张脸都算画错；" +
                 "缺一项或换一套都算画错，按资产图改回再交图（本格写了「换装」的除外）。\n"
+        )
+        // 描述改过（重新提取/编辑）但没重出资产图：文字是新版、参考图是旧版，必须点明以文字为准，
+        // 否则模型两套信号打架，脸就按旧图画回去——这是「重新提取之后分镜不一样了」的成因
+        val stale = chars.filter { !it.image.isNullOrBlank() && it.imageRev > 0 && it.rev > it.imageRev }
+        if (stale.isNotEmpty()) refParts.add(
+            "【参考图过期·以文字为准】" + stale.joinToString("、") { "「${it.name}」" } +
+                "的资产参考图是上一版造型（描述已改但还没重出图）：长相、发型发色、瞳色、年龄感与穿着一律以上面【身份对应】的文字为准，" +
+                "参考图只借画法与体型基准；同一页所有格子都必须是文字所写的那一个人、同一张脸。\n"
         )
         val noImgNotes = mutableListOf<String>()
         for (c in chars.filter { it.image.isNullOrBlank() }) {

@@ -80,6 +80,9 @@ data class Asset(
     var draftPending: Boolean = false,
     /** 参考图版本：重出图或改动提示词/设定时 +1，供分镜页判断「我绑定时用的那张图已经变了」 */
     var rev: Int = 0,
+    /** 这张图是用哪一版描述画出来的（= 出图时的 rev）。rev > imageRev 即「描述改过、图还是旧的」：
+     *  重新提取改了设定但没重出图时，分镜的文字是新版、参考图是旧版，必须在提示词里点明以文字为准 */
+    var imageRev: Int = 0,
 )
 
 @Serializable
