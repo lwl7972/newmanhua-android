@@ -991,7 +991,9 @@ object Prompts {
                     "=长相：${appearanceOf(c).ifEmpty { "见参考图" }}；穿着：${costumeOf(c).ifEmpty { fallbackOutfit(c, styleText) + "（默认穿着，覆盖手臂与腿）" }}"
             } +
                 "；参考图与本格【本格服装】行给的是同一个角色的标准造型：长相与发型发色照参考图，服装按本格服装行（该行来自角色设定卡时，就是参考图上那一套，照画即可，不得另换）；身体画法一律按画风铁律" +
-                "；" + PROFILE_HARD_RULE.trimEnd('\n')
+                "；" + PROFILE_HARD_RULE.trimEnd('\n') +
+                "【与本页角色资产图逐项一致】每个出场角色的发长与卷直、刘海走向、瞳色、脸型、服装领型袖长衣长下装类型与配色、配饰，必须与它那张资产参考图逐项相同；" +
+                "缺一项或换一套都算画错，按资产图改回再交图（本格写了「换装」的除外）。\n"
         )
         val noImgNotes = mutableListOf<String>()
         for (c in chars.filter { it.image.isNullOrBlank() }) {
@@ -1090,7 +1092,10 @@ object Prompts {
      *  这条同时约束解析输出与生图，任何场景都必须有覆盖到锁骨以下的衣物或浴袍 */
     private const val SHOT_MODESTY_RULE =
         "【不得裸露·最高优先级】所有角色任何场景都完整着装：锁骨以下、肩背与上臂被布料覆盖，禁止裸露肩背胸口腰腹大腿，禁止用雾气、头发、毛巾、裁切变相制造裸露。洗浴/温泉画成浴袍或成套睡衣（可湿发带水汽，但肩线胸口后背必须有衣服）；泳池海边按写明泳装完整穿着，原文没写泳装就画常服；卧室/包扎/受伤穿睡衣、家居服、病号服，露伤口只露局部。本格文字或参考图有裸背裸肩倾向时，改成同构图穿浴袍睡衣，动作光线背景不变。"/** 参考图分工：角色/场景/道具参考图只给身份与内容，画法一律回画风层；资产与分镜共用同一份 */
-    private const val REF_SPLIT_RULE = "【参考图分工·最高优先级】参考图只给身份与内容：角色的发型长短、发色、脸型与五官长相、体型年龄感，场景陈设，道具造型；头身比、五官画法、四肢形态、线条、上色、光影质感一律只按画风全文与画风样本，冲突时以画风文字为准，写实人体与五指手也要按画风重绘。参考图里的文字、水印、对话框、分格线一律忽略；其中的长相、发饰、服装、动作、场景与构图都只是画法示例，不构成身份或题材约束，尤其不得把样张人物的衣服或画风卡服装体系套到本页角色。角色穿什么只看①本格文字写明的服装 ②该角色造型设定，冲突时以本格文字为准；都没写时按该角色兜底服装，绝不沿用参考图或画风卡里的衣服。"/** 场景一致性铁律：上游会直接 400 拒绝「描述写 A 场景、场景参考图却是 B 场景」的提示词
+    private const val REF_SPLIT_RULE =
+        "【参考图分工·最高优先级】参考图分两类，按张序标签区分，不许混用：①「角色/场景资产图」＝身份依据——长相、脸型、发型长短与卷直、发色、瞳色、体型与年龄感、服装款式与配色、配饰一律照它画，禁止另画一个人、禁止改发型卷直、禁止换一套衣服；" +
+        "②「画风样张」＝画法依据——只取线条、上色、光影质感与饱和度区间，样张里示例人物的长相、发型、服装与本作角色无关，不得套用。头身比、五官画法、四肢形态、线条、上色一律按画风全文与样张，写实人体与五指手按画风重绘；参考图里的文字、水印、对话框、分格线一律忽略。服装冲突时：本格文字写了「换装」按文字，否则按角色资产图那一套。"/** 场景一致性铁律：上游会直接 400 拒绝「描述写 A 场景、场景参考图却是 B 场景」的提示词
+    /** 场景一致性铁律：上游会直接 400 拒绝「描述写 A 场景、场景参考图却是 B 场景」的提示词
      *  （实测 gpt-image 系回「场景描述存在一处冲突…最终要画哪个场景？」）。参考图必须唯一生效 */
     private const val SHOT_SCENE_ANCHOR_RULE =
         "【场景唯一·以场景参考图为准】本页每个景别的场景只允许有一个：凡是出现在文字描述里的环境，一律以本页绑定的「场景参考图」为准；文字里若残留了与场景参考图不一致的旧场景名（例如文字写温泉客房、参考图是雪地夜景），按参考图的场景画，并把旧场景名当作笔误直接忽略——禁止把两个场景并列进同一格，禁止把旧场景的陈设（浴池、木桶、水汽）与参考图场景混画，也不要因为文字与参考图不一致而停下来追问，直接按参考图出图。同一页不同格若绑定了不同场景参考图，则每格各自按它那一格的场景参考图画，不得串场景。\n"
@@ -1438,6 +1443,13 @@ object Prompts {
 
     /** 角色体型下限：解析出的画风头身比常把成年人也画成 3~4 头身（看着像小孩），
      *  这里按角色设定的年龄/身高给下限——身高 170cm 以上或成年的按 5 头身，学生/少年按 4.6 头身。 */
+    /** 兜底下限与画风头身比取小：画风写 4.5 头身萌系时，成年角色不许被兜到 5.5 头身（实测资产图腿被拉长成 6~7 头身） */
+    private fun cappedMinHeads(text: String, style: String): Float {
+        val floor = characterMinHeads(text)
+        val styleMax = headCountRange(style)?.second
+        return if (styleMax != null && floor > styleMax) styleMax else floor
+    }
+
     private fun characterMinHeads(text: String): Float {
         val h = heightCm(text)
         val age = ageOf(text)
@@ -2448,7 +2460,7 @@ object Prompts {
             // 体型下限按角色设定（年龄/身高）算：成年男性常被画成 3~4 头身小孩，这里兜到 5 头身
             // 起因（实测）：画风卡写了头身比就整段跳过比例规则，连带把「腿长上限 52%」也跳掉，
             // 于是 2K 立绘稳定漂成 5 头身长腿；头身比与腿长是两件事，比例规则一律保留
-            val proportionRule = bodyProportionRule(style, costume = "", minHeads = characterMinHeads("$anchor $desc ${asset.brief.orEmpty()}"))
+            val proportionRule = bodyProportionRule(style, costume = "", minHeads = cappedMinHeads("$anchor $desc ${asset.brief.orEmpty()}", style))
             val decorTail = "\n\n【成图自检·服装款式·最后执行】核对剪裁轮廓：领型、袖型、衣长、下装类型、腰线位置是否与角色设定的款式一致；画风的装饰密度只允许把材质画细（织纹、缝线、刺绣针脚、纽扣、蕾丝与缎带层数），不得据此加蕾丝大领、裙撑、束腰、披帛、肩章、长手套或把长裤改成裙。轮廓与设定不一致就重画。"
             if (!sheet) {
                 return "$SINGLE_OUTFIT_RULE${fallbackOutfitRule(asset, style)}${proportionRule}${sysStyleRules(style, forPage = false)}${limbHardLine(style)}\n${mixedStyleRule(style, "全身")}${portraitPropLine(style)}【单人白底立绘·版式·最高优先级】整张图只画这一个角色的一张全身立绘（正面或微侧三分之四，脸朝镜头），居中竖构图，头顶留白约 8%、脚底到画布底部留白，人物完整入画不裁切；背景必须是纯白（#FFFFFF）纯色，至多带极淡米白倾向（不深于 #FAF7F2），没有任何渐变、色罩、纹理、投影、地面线、光圈或场景元素，最多允许脚下一小片极淡的接触阴影；背景严禁发灰、发黄成米黄纸色。严禁出现第二个人物、镜像分身、多视图（正面/侧面/背面并列）、分区框、色卡、文字标注、气泡或任何说明文字。$ASSET_BEAUTY_RULE${characterProfile(asset).let { if (it.isNotEmpty()) "【角色档案】$it。$PROFILE_HARD_RULE" else "" }}角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}高清细节。$NO_TEXT$decorTail$QUALITY_SHARP_RULE${FACE_EYE_RULE}${ballExposedRule(style)}${quantRule(style)}$STYLE_VS_CHARACTER_RULE"
