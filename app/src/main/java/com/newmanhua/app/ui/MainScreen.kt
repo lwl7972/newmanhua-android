@@ -3215,7 +3215,7 @@ private fun SettingsTab(
         for (cur in currents.reversed()) if (cur.isNotBlank() && cur !in list) list.add(0, cur)
         return list
     }
-    val chatOptions = options("chat", settings.chatModel, settings.analyzeModel, settings.styleModel, settings.reextModel)
+    val chatOptions = options("chat", settings.chatModel, settings.analyzeModel, settings.styleModel, settings.reextModel, settings.castModel)
     val imageOptions = options("image", settings.pageModel, settings.assetModel, settings.refModel, settings.imageModel)
     // 设置项收拢：常用项常显，取图方式/tokens/兜底画风/模型/水印/维护收进「高级」，按需展开
     var advOpen by remember { mutableStateOf(false) }
@@ -3370,6 +3370,10 @@ private fun SettingsTab(
                     ModelSelect("解析模型（S2C/FJC）", settings.analyzeModel, chatOptions) { selected ->
                         scope.launch { Store.update { st -> st.settings.analyzeModel = selected }; onRefresh() }
                     }
+                    ModelSelect("人物清单模型（解析前锁名单）", settings.castModel, chatOptions) { selected ->
+                        scope.launch { Store.update { st -> st.settings.castModel = selected }; onRefresh() }
+                    }
+                    HintText("清单决定整本有几个角色资产，建议用最强的文本模型；逐块解析仍走上面的解析模型。清单模型不可用时会自动退回解析模型。")
                     ModelSelect("画风解析模型", settings.styleModel, chatOptions) { selected ->
                         scope.launch { Store.update { st -> st.settings.styleModel = selected }; onRefresh() }
                     }

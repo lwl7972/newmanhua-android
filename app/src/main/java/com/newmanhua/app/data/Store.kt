@@ -318,6 +318,7 @@ object Store {
         if (s.providerId.isBlank()) s.providerId = b.providerId
         if (s.chatModel.isBlank()) s.chatModel = b.chatModel
         if (s.analyzeModel.isBlank()) s.analyzeModel = b.analyzeModel
+        if (s.castModel.isBlank()) s.castModel = b.castModel
         if (s.styleModel.isBlank()) s.styleModel = b.styleModel
         if (s.refModel.isBlank()) s.refModel = b.refModel
         if (s.reextModel.isBlank()) s.reextModel = b.reextModel

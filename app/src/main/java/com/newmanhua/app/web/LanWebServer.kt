@@ -821,7 +821,7 @@ object LanWebServer {
                 val allowed = setOf("imageRatio", "styleId", "pageModel", "assetModel", "wmName", "wmDisclaimer",
                     "wmNameEnabled", "wmDisclaimerEnabled", "wmPosition", "wmFontSize", "wmOpacity",
                     "wmAll", "wmFrom", "wmTo", "providerId", "chatModel", "analyzeModel", "styleModel",
-                    "refModel", "reextModel", "imageModel", "maxPanels", "style", "imageSize",
+                    "refModel", "reextModel", "castModel", "imageModel", "maxPanels", "style", "imageSize",
                     "maxTokens", "taskConcurrent", "dialogueStyle", "layoutStyle")
                 if (key !in allowed || value == null) return@runBlocking "{\"ok\":false,\"error\":\"不允许的设置项\"}"
                 Store.update(immediate = true) { d ->
@@ -850,6 +850,7 @@ object LanWebServer {
                         "styleModel" -> s.styleModel = value
                         "refModel" -> s.refModel = value
                         "reextModel" -> s.reextModel = value
+                        "castModel" -> s.castModel = value
                         "imageModel" -> s.imageModel = value
                         "maxPanels" -> value.toIntOrNull()?.let { s.maxPanels = it.coerceIn(1, 9) }
                         "style" -> s.style = value

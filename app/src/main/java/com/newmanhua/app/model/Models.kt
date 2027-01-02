@@ -193,6 +193,8 @@ data class Settings(
     var providerId: String = "agnes",
     var chatModel: String = "agnes:agnes-3.0-flash",
     var analyzeModel: String = "agnes:agnes-3.0-flash",
+    // 人物清单模型：解析前先锁全书名单，决定整本有几个角色资产。默认走灵科的 gem-3.1-pro（实测两次逐字一致）
+    var castModel: String = "lingke:gem-3.1-pro",
     var styleModel: String = "lingke:gem-3.8-flash",
     var refModel: String = "lingke:tt-image-2.5",
     var reextModel: String = "agnes:agnes-3.0-flash",

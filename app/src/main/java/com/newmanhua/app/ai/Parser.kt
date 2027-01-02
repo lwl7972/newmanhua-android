@@ -157,22 +157,23 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         // 实测：100 行小批反而漏更多（只报 6 人，且「美人」与「柳燕回」被拆成两条），
         // 整段一次看全书 + 再跑一遍「只报新人」补漏最稳
         // 清单是全局一致性任务：它决定整本书有几个角色资产。
-        // 实测同一本小说 2 次：gem-3.1-pro 输出逐字一致（含别名表），flash 会漏人、少记别名。
-        // 所以清单单独用强模型，逐块解析仍用用户选的模型（快）；强模型不可用就回退。
-        val castModel = when {
-            provider.chatModels.any { it == "gem-3.1-pro" || it.endsWith(":gem-3.1-pro") } -> "gem-3.1-pro"
-            provider.baseUrl.contains("lk888") || provider.baseUrl.contains("lingke") -> "gem-3.1-pro"
-            else -> chatModel
+        // 实测同一本小说连跑：gem-3.1-pro 输出逐字一致（含别名表），flash 会漏人、少记别名。
+        // 所以清单单独用「人物清单模型」（设置里可选，默认 lingke:gem-3.1-pro），逐块解析仍用解析模型。
+        val (castProvider, castModel) = runCatching {
+            resolveModel(settings.castModel.ifBlank { settings.analyzeModel.ifBlank { chatModel } }, "chat")
+        }.getOrElse {
+            onProgress("人物清单模型「${settings.castModel}」不可用，改用解析模型 $chatModel")
+            provider to chatModel
         }
-        if (castModel != chatModel) onProgress("人物清单使用 $castModel（逐块解析仍用 $chatModel）")
+        onProgress("人物清单使用 ${castProvider.name}/${castModel}（逐块解析用 ${provider.name}/$chatModel）")
         suspend fun castChat(msgs: List<JsonObject>): String {
             try {
-                return retryRateLimit(3, onProgress, retryNonRateLimit = true, providerId = provider.id) {
-                    chat(provider, castModel, msgs, 2048, temperature = 0.0)
+                return retryRateLimit(3, onProgress, retryNonRateLimit = true, providerId = castProvider.id) {
+                    chat(castProvider, castModel, msgs, 2048, temperature = 0.0)
                 }
             } catch (e: Exception) {
-                if (castModel == chatModel) throw e
-                onProgress("清单模型 $castModel 不可用（${e.message?.take(60)}），改用 $chatModel")
+                if (castProvider.id == provider.id && castModel == chatModel) throw e
+                onProgress("清单模型 $castModel 调用失败（${e.message?.take(60)}），改用解析模型 $chatModel")
                 return retryRateLimit(3, onProgress, retryNonRateLimit = true, providerId = provider.id) {
                     chat(provider, chatModel, msgs, 2048, temperature = 0.0)
                 }
