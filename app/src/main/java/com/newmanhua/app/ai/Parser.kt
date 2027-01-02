@@ -156,6 +156,28 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         val allLines = novel.split(Regex("\\r?\\n"))
         // 实测：100 行小批反而漏更多（只报 6 人，且「美人」与「柳燕回」被拆成两条），
         // 整段一次看全书 + 再跑一遍「只报新人」补漏最稳
+        // 清单是全局一致性任务：它决定整本书有几个角色资产。
+        // 实测同一本小说 2 次：gem-3.1-pro 输出逐字一致（含别名表），flash 会漏人、少记别名。
+        // 所以清单单独用强模型，逐块解析仍用用户选的模型（快）；强模型不可用就回退。
+        val castModel = when {
+            provider.chatModels.any { it == "gem-3.1-pro" || it.endsWith(":gem-3.1-pro") } -> "gem-3.1-pro"
+            provider.baseUrl.contains("lk888") || provider.baseUrl.contains("lingke") -> "gem-3.1-pro"
+            else -> chatModel
+        }
+        if (castModel != chatModel) onProgress("人物清单使用 $castModel（逐块解析仍用 $chatModel）")
+        suspend fun castChat(msgs: List<JsonObject>): String {
+            try {
+                return retryRateLimit(3, onProgress, retryNonRateLimit = true, providerId = provider.id) {
+                    chat(provider, castModel, msgs, 2048, temperature = 0.0)
+                }
+            } catch (e: Exception) {
+                if (castModel == chatModel) throw e
+                onProgress("清单模型 $castModel 不可用（${e.message?.take(60)}），改用 $chatModel")
+                return retryRateLimit(3, onProgress, retryNonRateLimit = true, providerId = provider.id) {
+                    chat(provider, chatModel, msgs, 2048, temperature = 0.0)
+                }
+            }
+        }
         val batches = allLines.chunked(500).take(20)
         for ((bi, batch) in batches.withIndex()) {
             try {
@@ -164,9 +186,7 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
                 // 第 1 遍全量抽；第 2 遍拿已得名单补漏（实测第一遍常漏后段才出场的人：8 人 vs 11 人）
                 for (pass in 0..1) {
                     val known: List<String> = if (pass == 1) castNames.toList() else emptyList()
-                    val raw = retryRateLimit(3, onProgress, retryNonRateLimit = true, providerId = provider.id) {
-                        chat(provider, chatModel, Prompts.buildCastListMessages(numbered, "", known), 2048, temperature = 0.0)
-                    }
+                    val raw = castChat(Prompts.buildCastListMessages(numbered, "", known))
                     val obj = Prompts.extractJson(raw)
                     var added = 0
                     for (r in (obj["roles"] as? JsonArray ?: JsonArray(emptyList()))) {
