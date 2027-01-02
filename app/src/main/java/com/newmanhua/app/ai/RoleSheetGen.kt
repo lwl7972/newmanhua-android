@@ -8,15 +8,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 
-/** 角色合集图：一次调用把本书全部角色画进一张图（白底并排、头顶标名字），
- *  再按“非白列谷线”切成每人一张单人立绘，写回各角色资产图。
- *  收益：N 个角色只花 1 次出图额度，且角色之间的画风与头身比天然统一（同一次生成）。
- *  代价：单人分辨率随人数下降（6 人时每人只占约 1/6 画面宽），发丝、发型分缝这类细差异会被削平；
- *  所以它适合“一次把全员定下来”，要求极致细节时仍可用单卡「重生成」单独补。 */
+/** 角色合集图：一次调用把一批角色画进一张图（白底并排、头顶标名字），
+ *  再按「非白列谷线」切成每人一张单人立绘，写回各角色资产图。
+ *  收益：N 个角色只花 1 次出图额度，且同一批角色之间的画风与头身比天然统一（同一次生成）。
+ *  代价：单人分辨率随人数下降。实测 6 人时名字、服装、脸全部正确；10 人时人数与名字仍对，
+ *  但服装开始走样（西装被画成衬衫、裙子换了款），所以一张只放 6 人，人多时自动拆批。 */
 object RoleSheet {
 
-    /** 生成并裁切写回；返回成功写回的角色数 */
-    suspend fun generate(projectId: String?, onProgress: (String) -> Unit): Int = withContext(Dispatchers.IO) {
+    /** 一张合集图最多放几个人（实测上限：6 人全对，10 人服装走样） */
+    const val PER_SHEET = 6
+
+    /** 生成并写回；返回成功写回的角色数。
+     *  mode="crop"：按内容谷线切成每人一张单人立绘（≤4 人时细节最好）；
+     *  mode="whole"：不裁切，本批角色共用这一张合集图（人多、或只要“一次把全员定下来”时更稳，
+     *  分镜侧会把同一张图并成一个参考图槽位、按图上头顶名字取用）。 */
+    suspend fun generate(projectId: String?, mode: String = "crop", onProgress: (String) -> Unit): Int = withContext(Dispatchers.IO) {
         val snap = Store.data
         val proj = snap.project(projectId) ?: throw IllegalStateException("项目不存在")
         val chars = proj.data?.characters.orEmpty().filter { it.type == "character" }
@@ -24,8 +30,6 @@ object RoleSheet {
             onProgress("只有 ${chars.size} 个角色，合集图没有省额度收益（≥2 人才值得）")
             return@withContext 0
         }
-        if (chars.size > 6) onProgress("提示：${chars.size} 个角色挤一张图，每人分辨率会明显下降，建议 ≤6 人")
-
         val settings = snap.settings
         val activeStyle = Store.currentStyle(snap)
         val styleText = Store.styleTextOf(activeStyle, snap)
@@ -33,13 +37,39 @@ object RoleSheet {
         val caps = provider.modelCaps[imageModel]
         val maxRefs = maxOf(1, caps?.maxRefs ?: 4)
 
-        val people = chars.mapIndexed { i, a ->
+        val batches = chars.chunked(PER_SHEET)
+        if (batches.size > 1) {
+            onProgress("共 ${chars.size} 个角色，每张最多 $PER_SHEET 人 → 分 ${batches.size} 张合集图，一口气跑完")
+        }
+        var done = 0
+        for ((bi, batch) in batches.withIndex()) {
+            val tag = if (batches.size > 1) "第 ${bi + 1}/${batches.size} 张 · " else ""
+            done += runBatch(projectId, batch, bi, mode, provider, imageModel, styleText, activeStyle, maxRefs, tag, onProgress)
+        }
+        onProgress("全部完成：$done/${chars.size} 个角色已更新为合集这一版立绘")
+        done
+    }
+
+    private suspend fun runBatch(
+        projectId: String?,
+        batch: List<com.newmanhua.app.model.Asset>,
+        batchIdx: Int,
+        mode: String,
+        provider: com.newmanhua.app.model.Provider,
+        imageModel: String,
+        styleText: String,
+        activeStyle: com.newmanhua.app.model.Style?,
+        maxRefs: Int,
+        tag: String,
+        onProgress: (String) -> Unit,
+    ): Int {
+        val people = batch.mapIndexed { i, a ->
             val ap = Prompts.appearanceOf(a).ifBlank { a.anchor.orEmpty().trim() }
             "第${i + 1}位（左起第${i + 1}，头顶标名字「${a.name}」）：$ap"
         }.joinToString("\n")
 
         val prompt = buildString {
-            append("【一张图交全部角色·资产总览】纯白横版画面，从左到右并排 ${chars.size} 个角色的完整全身立绘（头顶到鞋底全入画、互不遮挡、间距均匀、同一水平地面线），每人一个角色，不增人、不重复，不许把两个人画成同一张脸。\n")
+            append("【一张图交全部角色·资产总览】纯白横版画面，从左到右并排 ${batch.size} 个角色的完整全身立绘（头顶到鞋底全入画、互不遮挡、间距均匀、同一水平地面线），每人一个角色，不增人、不重复，不许把两个人画成同一张脸。\n")
             append(people).append('\n')
             append("【服装归属·最高优先级】每个人穿什么只看它自己那一段文字；画风样张里的示例人物及其服装（连帽卫衣、百褶裙之类）不属于本图任何角色，绝不照抄；样张只提供线条、上色、五官画法、四肢形态与头身比。\n")
             append("【比例】按真实身高排高低，身高差用整体缩放表现，所有人的头身比一致。\n")
@@ -54,26 +84,52 @@ object RoleSheet {
         }
 
         val refs = mutableListOf<String>()
-        for (a in chars) {
+        for (a in batch) {
             if (refs.size >= maxRefs - 1) break
             a.image?.let { ImageRepo.dataUriForRef(it) }?.let { refs.add(it) }
         }
         Store.stylePersonBlockUriOf(activeStyle)?.let { if (refs.size < maxRefs) refs.add(it) }
 
-        onProgress("合集出图：${chars.size} 个角色出一张（参考图 ${refs.size} 张，提示词 ${prompt.length} 字）")
+        onProgress("${tag}合集出图：${batch.size} 个角色出一张（参考图 ${refs.size} 张，提示词 ${prompt.length} 字）")
         val sheetRef = generateImage(
             provider, imageModel, SafetySoften.apply(prompt), "2K", "3:2", refs, "assets",
-            "sheet_roles_${chars.size}",
+            "sheet_roles_${batch.size}_$batchIdx",
             onLog = { onProgress(it) },
         )
         val bytes = ImageRepo.readBytes(sheetRef) ?: throw IllegalStateException("合集图读取失败")
         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
             ?: throw IllegalStateException("合集图解码失败")
 
+        if (mode == "whole") {
+            bmp.recycle()
+            var n = 0
+            val ids = batch.map { it.id }.toSet()
+            Store.update { d ->
+                val pd = d.project(projectId)?.data ?: return@update
+                val all = pd.characters + pd.scenes + pd.props
+                pd.characters.filter { it.id in ids }.forEach { t ->
+                    val old = t.image
+                    val stillUsed = old != null && all.any { o -> o.image == old && o.id != t.id && o.id !in ids }
+                    if (!old.isNullOrBlank() && old != sheetRef && !stillUsed) {
+                        ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(old)))
+                    }
+                    t.image = sheetRef
+                    t.status = "done"
+                    t.error = null
+                    t.pendingUrl = null
+                    t.rev = t.rev + 1
+                    t.imageRev = t.rev
+                    n++
+                }
+            }
+            onProgress("${tag}已写回 $n 个角色（共用同一张图，不裁切；分镜会按头顶名字取用）")
+            return n
+        }
+
         var done = 0
         try {
-            val blocks = splitColumns(bmp, chars.size)
-            chars.forEachIndexed { i, a ->
+            val blocks = splitColumns(bmp, batch.size)
+            batch.forEachIndexed { i, a ->
                 val (x, w) = blocks[i]
                 val piece = cropBlock(bmp, x, w)
                 try {
@@ -93,7 +149,7 @@ object RoleSheet {
                         }
                     }
                     done++
-                    onProgress("已切出「${a.name}」→ ${piece.width}×${piece.height}")
+                    onProgress("${tag}已切出「${a.name}」→ ${piece.width}×${piece.height}")
                 } finally {
                     piece.recycle()
                 }
@@ -101,8 +157,8 @@ object RoleSheet {
         } finally {
             bmp.recycle()
         }
-        onProgress("合集裁切完成：$done/${chars.size} 个角色已更新为这一版立绘")
-        done
+        onProgress("${tag}裁切完成：$done/${batch.size} 个角色已更新")
+        return done
     }
 
     /** 按内容谷线把一张并排立绘切成 n 块：先算每列非白密度，理论边界附近（±8% 宽）取密度最低的一列，

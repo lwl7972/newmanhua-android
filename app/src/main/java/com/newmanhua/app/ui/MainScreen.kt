@@ -1501,19 +1501,38 @@ private fun AssetsTab(
                 }
                 val sheetChars = assets.filter { it.type == "character" }
                 if (sheetChars.size >= 2) {
-                    OutlinedButton(
-                        onClick = {
-                            runTask("全部角色一张图") { p ->
-                                val n = RoleSheet.generate(tabProjectId) { msg -> onProgress(msg) }
-                                onRefresh()
-                                onNotify(
-                                    if (n > 0) "合集图已出：$n 个角色一次更新（每人裁成独立立绘）"
-                                    else "合集图没有产出，看日志"
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("全部角色一张图（${sheetChars.size} 人 · 一次出图后等分裁切）") }
+                    // 人多时裁切会串碎片，整张共用更稳；人少时裁切细节更好
+                    val cropBetter = sheetChars.size <= 4
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                runTask("全部角色一张图·裁切") { p ->
+                                    val n = RoleSheet.generate(tabProjectId, "crop") { msg -> onProgress(msg) }
+                                    onRefresh()
+                                    onNotify(
+                                        if (n > 0) "合集图已出：$n 个角色各裁成一张独立立绘"
+                                        else "合集图没有产出，看日志"
+                                    )
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        ) { Text("一张图·裁切（${sheetChars.size} 人${if (cropBetter) "·推荐" else "·人多易串边"}）", fontSize = 12.sp, maxLines = 2) }
+                        OutlinedButton(
+                            onClick = {
+                                runTask("全部角色一张图·整张共用") { p ->
+                                    val n = RoleSheet.generate(tabProjectId, "whole") { msg -> onProgress(msg) }
+                                    onRefresh()
+                                    onNotify(
+                                        if (n > 0) "合集图已出：$n 个角色共用这一张（分镜按头顶名字取用）"
+                                        else "合集图没有产出，看日志"
+                                    )
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        ) { Text("一张图·整张共用（${sheetChars.size} 人${if (!cropBetter) "·推荐" else ""}）", fontSize = 12.sp, maxLines = 2) }
+                    }
                 }
                 // 链接待下载：生成成功但当前网络取不回图的资产，点这里一次按链接重取（不重新出图、不再扣额度）
                 if (pendingAll > 0) {

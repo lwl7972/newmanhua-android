@@ -985,13 +985,21 @@ suspend fun generatePageImage(
     val refIds = mutableListOf<String>()
     // 默认对齐 web：不传画风参考图（画风只通过提示词文字约束）；
     // 参考图顺序 角色→场景→重要道具，序号从第 1 张开始映射，上限 assetMaxRefs
+    // 同一张图被多个资产共用（「全部角色一张图」不裁切模式）时并入同一槽位：不重复占参考图名额，
+    // 提示词里改成「一张合集图按头顶名字取用」
+    val refGroups = mutableListOf<MutableList<Asset>>()
+    val refGroupOfImage = HashMap<String, Int>()
     for (a in boundAssets) {
+        val img = a.image ?: continue
+        val slot = refGroupOfImage[img]
+        if (slot != null) { refGroups[slot].add(a); continue }
         if (refs.size >= assetMaxRefs) break
-        val uri = a.image?.let { ImageRepo.dataUriForRef(it) } ?: continue
-        refs.add(uri); refIds.add(a.id)
+        val uri = ImageRepo.dataUriForRef(img) ?: continue
+        refGroupOfImage[img] = refGroups.size
+        refs.add(uri); refIds.add(a.id); refGroups.add(mutableListOf(a))
     }
     // 空白手动提示词视为未设置（对齐 web `||` 回退语义）
-    val refAssets = refIds.mapNotNull { id -> charMap[id] ?: propMap[id] ?: data.scenes.find { it.id == id } }
+    val refAssets = refGroups.map { it[0] }
     val styleText = Store.styleTextOf(activeStyle, d)
     val override = data.pages[pageIdx].promptOverride?.trim()?.takeIf { it.isNotBlank() }
     // 手改提示词也必须前置画风强制规则，避免手改词绕过画风统一导致分镜与画风脱节
@@ -1001,14 +1009,14 @@ suspend fun generatePageImage(
                 data.pages[pageIdx].panels.joinToString("\n") { p -> p.bubbles.joinToString("\n") { it.text } },
                 d.bannedWords,
             )
-    else Prompts.autoPagePrompt(data.pages[pageIdx], data, styleText, settings, refAssets, d.bannedWords)
+    else Prompts.autoPagePrompt(data.pages[pageIdx], data, styleText, settings, refAssets, d.bannedWords, refGroups)
     // 参考图按张序绑定：模型看不到「哪张是角色、哪张是场景」，不点明顺序就会把样张里的人物当角色画。
     // 必须与 refs 的实际追加顺序一致：资产按角色→场景→道具，画风参考图永远在最后一张
     // 裸露表述在代码层直接改写（不依赖模型遵守提示词）：旧描述词里的「仅露肩膀」「未着衣物」在这里被换成穿浴袍
     val before = prompt
     prompt = Prompts.sanitizeModesty(prompt)
     if (prompt != before) onProgress("本页描述词含裸露表述，已按【不得裸露】规则改写为穿浴袍／睡衣的同一构图")
-    val binding = Prompts.refBindingRule(refAssets, styleUris.isNotEmpty(), styleUris.map { it.second })
+    val binding = Prompts.refBindingRule(refAssets, styleUris.isNotEmpty(), styleUris.map { it.second }, refGroups)
     if (binding.isNotBlank()) prompt = prompt.trimEnd() + "\n" + binding
     for ((u, _) in styleUris) refs.add(u)
 

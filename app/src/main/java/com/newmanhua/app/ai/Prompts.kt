@@ -1010,6 +1010,7 @@ object Prompts {
         page: Page, data: ProjectData, styleText: String, settings: Settings,
         orderedRefAssets: List<Asset> = emptyList(),
         banned: List<String> = emptyList(),
+        refGroups: List<List<Asset>> = emptyList(),
     ): String {
         val charMap = data.characters.associateBy { it.id }
         val chars = page.panels.flatMap { it.characters }.mapNotNull { charMap[it] }.distinctBy { it.id }
@@ -1021,7 +1022,11 @@ object Prompts {
         if (orderedRefAssets.isNotEmpty()) {
             // 严格按实际传参顺序生成序号映射，避免 maxRefs 截断或道具追加导致序号错位；
             // 身份段保持极简（实测冗长「按传参顺序=角色/场景/道具＋长锚点」会诱发模型照抄参考图画法画五指手）
-            val labels = orderedRefAssets.mapIndexed { idx, a -> "第${idx + 1}张=「${a.name}」" }
+            val groups = if (refGroups.isNotEmpty()) refGroups else orderedRefAssets.map { listOf(it) }
+            val labels = groups.mapIndexed { idx, g ->
+                if (g.size == 1) "第${idx + 1}张=「${g[0].name}」"
+                else "第${idx + 1}张=「${g.joinToString("」「") { it.name }}」全员合集（按头顶名字对号取用）"
+            }
             refParts.add("参考图：" + labels.joinToString("、"))
         } else {
             var refNo = 1
@@ -1256,15 +1261,23 @@ object Prompts {
 
     /** 参考图按张序绑定：模型看不到「哪张是谁」，不点明顺序就只能凭画面猜，
      *  实测把画风样张里的人物当成角色、把场景图串到别的格（用户：分镜图要绑定角色和场景图） */
-    fun refBindingRule(orderedRefAssets: List<Asset>, hasStyleRef: Boolean = false, styleRefLabels: List<String> = emptyList()): String {
-        if (orderedRefAssets.isEmpty() && !hasStyleRef && styleRefLabels.isEmpty()) return ""
+    fun refBindingRule(
+        orderedRefAssets: List<Asset>, hasStyleRef: Boolean = false,
+        styleRefLabels: List<String> = emptyList(), refGroups: List<List<Asset>> = emptyList(),
+    ): String {
+        val groups = if (refGroups.isNotEmpty()) refGroups else orderedRefAssets.map { listOf(it) }
+        if (groups.isEmpty() && !hasStyleRef && styleRefLabels.isEmpty()) return ""
         val lines = mutableListOf<String>()
+        var hasSheet = false
         var i = 1
-        for (a in orderedRefAssets) {
-            val label = when (a.type) {
-                "character" -> "角色资产图「${a.name}」"
-                "scene" -> "场景资产图「${a.name}」"
-                else -> "道具资产图「${a.name}」"
+        for (g in groups) {
+            val label = if (g.size == 1) when (g[0].type) {
+                "character" -> "角色资产图「${g[0].name}」"
+                "scene" -> "场景资产图「${g[0].name}」"
+                else -> "道具资产图「${g[0].name}」"
+            } else {
+                hasSheet = true
+                "角色资产图·全员合集（一张图里并排画着 ${g.size} 个人，每人头顶写着名字：「${g.joinToString("」「") { it.name }}」），本页用到哪几个就按头顶名字从这张图里取哪几个"
             }
             lines += "第 $i 张＝$label"
             i++
@@ -1288,6 +1301,8 @@ object Prompts {
             "尤其不得把画风样张/画风参考图里示例人物的脸、发型、发色、衣服搬到本页任何角色或任何多余人物身上；" +
             "若某个角色本页没有绑定资产图，就按画风全文＋该格文字画成与已绑定角色同一套画法（同头身比、同五官体系、同四肢形态），不得拿样张里的示例人物顶替；" +
             "④ 三类图冲突时，身份（长相/服装）以角色资产图为准，空间以场景资产图为准，画法一律以画风全文为准。" +
+            (if (hasSheet) "⑥ 多角色合集图取用：只按图上头顶名字取本页出现的角色，合集里其余角色一个都不许入画（含边角、背景、背影、路人）；合集图的白底、分栏缝、" +
+                "各人头顶的名字文字一律不得出现在画面里；同一个人在本页多格之间必须长得一样，不许因为合集里站得远就画得不一样。" else "") +
             "⑤ 判定：把成图与角色资产图并排比对，脸与发型明显不是同一个人、或角色穿上了另一套服装，或画面里多出一个谁都不是的示例人物，即为不合格。\n"
     }
 
