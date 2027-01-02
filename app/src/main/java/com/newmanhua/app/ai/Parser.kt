@@ -589,30 +589,7 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         ImageRepo.gc(st.collectRefs())
     }
     onProgress("解析完成：$report")
-    // 解析完直接把全员立绘定下来：一张合集图交全部角色（不裁切，整张共用），省掉逐个点资产图
-    if (Store.data.settings.autoRoleSheet && characters.size >= 2) {
-        onProgress("接着出一张角色合集资产图：${characters.size} 个角色 · 每张最多 ${RoleSheet.PER_SHEET} 人 · 不裁切")
-        try {
-            val n = RoleSheet.generate(projectId, "whole", onProgress)
-            onProgress("角色合集资产图完成：$n 个角色已写回立绘（分镜里按合集图头顶名字取用）")
-        } catch (ce: kotlinx.coroutines.CancellationException) {
-            throw ce
-        } catch (e: Exception) {
-            onProgress("角色合集资产图没出成：${e.message ?: e.javaClass.simpleName}（资产页点「一张图·整张共用」可重试）")
-        }
-    }
-    // 场景合集：逐处单独出图（挂场景画法样张才稳）再拼成一张，一次让模型画多格会整片漂成写实
-    if (Store.data.settings.autoSceneSheet && scenes.size >= 2) {
-        onProgress("接着出场景合集图：${scenes.size} 处场景逐张出图后拼接（分镜按格上场景名取用）")
-        try {
-            val k = SceneSheet.generate(projectId, onProgress)
-            onProgress("场景合集图完成：$k 格已拼成一张")
-        } catch (ce: kotlinx.coroutines.CancellationException) {
-            throw ce
-        } catch (e: Exception) {
-            onProgress("场景合集图没出成：${e.message ?: e.javaClass.simpleName}（资产页点「场景合集」可重试）")
-        }
-    }
+    // 解析只产出「合集资产描述」，不在这里自动生图：图由用户在资产页点按钮或批量生成时再出
     report
     } finally { GenQueue.endRunning() }
 }

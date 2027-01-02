@@ -1421,7 +1421,7 @@ private fun AssetsTab(
     // 对齐 web AssetsPage sortedAssets：按引用页数降序排列
     // 已并入「角色合集」的角色不再单列：资产页只呈现合集那一条（全员描述都在它 anchor 里）
     val assets = ((data?.characters.orEmpty().filter { !it.merged })
-        + data?.scenes.orEmpty() + data?.props.orEmpty())
+        + data?.scenes.orEmpty().filter { !it.merged } + data?.props.orEmpty())
         .sortedByDescending { assetRefs(it) }
     // 对齐 web AssetsPage：角色/场景/道具分标签展示，无道具时隐藏「道具」标签
     var assetType by remember { mutableStateOf("character") }
@@ -1501,54 +1501,18 @@ private fun AssetsTab(
                         Text("批量生成资产图")
                     }
                 }
-                val sheetChars = (data?.characters.orEmpty().filter { it.type == "character" && !it.isSheet })
-                    .ifEmpty { assets.filter { it.type == "character" } }
-                if (sheetChars.size >= 2) {
-                    // 人多时裁切会串碎片，整张共用更稳；人少时裁切细节更好
-                    val cropBetter = sheetChars.size <= 4
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                runTask("全部角色一张图·裁切") { p ->
-                                    val n = RoleSheet.generate(tabProjectId, "crop") { msg -> onProgress(msg) }
-                                    onRefresh()
-                                    onNotify(
-                                        if (n > 0) "合集图已出：$n 个角色各裁成一张独立立绘"
-                                        else "合集图没有产出，看日志"
-                                    )
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                        ) { Text("一张图·裁切（${sheetChars.size} 人${if (cropBetter) "·推荐" else "·人多易串边"}）", fontSize = 12.sp, maxLines = 2) }
-                        OutlinedButton(
-                            onClick = {
-                                runTask("全部角色一张图·整张共用") { p ->
-                                    val n = RoleSheet.generate(tabProjectId, "whole") { msg -> onProgress(msg) }
-                                    onRefresh()
-                                    onNotify(
-                                        if (n > 0) "合集图已出：$n 个角色共用这一张（分镜按头顶名字取用）"
-                                        else "合集图没有产出，看日志"
-                                    )
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                        ) { Text("一张图·整张共用（${sheetChars.size} 人${if (!cropBetter) "·推荐" else ""}）", fontSize = 12.sp, maxLines = 2) }
-                    }
-                    val sceneChars = data?.scenes.orEmpty().filter { !it.isSheet }
-                    if (sceneChars.size >= 2) {
-                        OutlinedButton(
-                            onClick = {
-                                runTask("场景合集") { p ->
-                                    val k = com.newmanhua.app.ai.SceneSheet.generate(tabProjectId) { msg -> onProgress(msg) }
-                                    onRefresh()
-                                    onNotify(if (k > 0) "场景合集已出：$k 格拼成一张" else "场景合集没有产出，看日志")
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("场景合集（${sceneChars.size} 处 · 一次出图 2×2）") }
-                    }
+                val sceneChars = data?.scenes.orEmpty().filter { !it.isSheet && !it.merged }
+                if (sceneChars.size >= 2) {
+                    OutlinedButton(
+                        onClick = {
+                            runTask("场景合集") { p ->
+                                val k = com.newmanhua.app.ai.SceneSheet.generate(tabProjectId) { msg -> onProgress(msg) }
+                                onRefresh()
+                                onNotify(if (k > 0) "场景合集已出：$k 处场景收进一张" else "场景合集没有产出，看日志")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("生成场景合集（${sceneChars.size} 处 · 一次出图）") }
                 }
                 // 链接待下载：生成成功但当前网络取不回图的资产，点这里一次按链接重取（不重新出图、不再扣额度）
                 if (pendingAll > 0) {
@@ -2733,7 +2697,7 @@ private fun StoryboardTab(
         val page = pages.find { it.id == pid }
         if (page != null && data != null) PageDetailDialog(
             no = no, page = page,
-            assets = (data.characters.filter { !it.isSheet } + data.scenes + data.props),
+            assets = (data.characters.filter { !it.merged } + data.scenes.filter { !it.merged } + data.props),
             onSaveEdits = { panels, refAssetIds, descSwaps ->
                 scope.launch {
                     Store.update { d ->
