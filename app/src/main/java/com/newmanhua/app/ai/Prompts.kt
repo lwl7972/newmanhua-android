@@ -2678,7 +2678,14 @@ object Prompts {
 
         val gender = field("性别").ifEmpty { guessGender(a.name, a.brief.orEmpty(), text) }
         val age = field("年龄").ifEmpty { guessAgeBand(a.brief.orEmpty(), text) }
-        val height = field("身高").ifEmpty { guessHeight(gender, age) + "（按性别年龄推定）" }
+        var height = field("身高").ifEmpty { guessHeight(gender, age) + "（按性别年龄推定）" }
+        // 中文数字解析偶有串位（「一百八二十」被算成一米二）：成年角色身高落在常识外就退回推定，
+        // 否则合集里会出现一个 120 厘米的十九岁男生，身高差全乱
+        Regex("(\\d{2,3})").find(height)?.groupValues?.get(1)?.toIntOrNull()?.let { cm ->
+            val bad = (!age.contains("儿童") && gender == "男" && (cm < 150 || cm > 215)) ||
+                (!age.contains("儿童") && gender == "女" && (cm < 140 || cm > 200))
+            if (bad) height = guessHeight(gender, age) + "（原档案身高超出常识，按性别年龄推定）"
+        }
         val body = field("体型").ifEmpty { "未写（取该性别与年龄的常规体型，不许画成幼儿胖脸）" }
         val hair = grabBy(
             text,
