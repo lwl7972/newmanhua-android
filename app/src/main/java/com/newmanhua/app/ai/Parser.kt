@@ -500,6 +500,27 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
             brief = v.first, anchor = tiered, prompt = tiered,
         ))
     }.toMutableList()
+    // 档案体检：解析把 information 写成只有「脸型档位」一句时，性别/年龄/身高/服装全缺，
+    // 出图只能靠名字猜（「小八」被画成小孩、「柳燕回」被画成女性就是这么来的）。
+    // 这里明确报出来，让用户知道该去点「重新提取」，而不是等出图后才发现不像。
+    run {
+        val thin = characters.filter {
+            listOf(it.gender, it.age, it.height).count { v -> v.isNullOrBlank() } >= 2
+        }
+        if (thin.isNotEmpty()) {
+            // 缺的性别/年龄用确定性判定落回结构化字段（不补身高：编出来的数字会把身高差压平）
+            thin.forEach { c ->
+                val line = Prompts.characterSheetLine(c)
+                fun pick(k: String) = Regex("$k=([^｜]+)").find(line)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                if (c.gender.isNullOrBlank()) pick("性别").takeIf { it.isNotEmpty() && !it.startsWith("未写") }?.let { c.gender = it }
+                if (c.age.isNullOrBlank()) pick("年龄").takeIf { it.isNotEmpty() && it != "未写（按职业推定）" }?.let { c.age = it }
+            }
+            onProgress(
+                "档案不全：${thin.size} 个角色只解析到脸型档位（缺性别/年龄/身高/服装），已按职业与称谓判定补上性别/年龄；" +
+                    "要精确请在这些角色上点「重新提取」——${thin.joinToString("、") { it.name }}"
+            )
+        }
+    }
     // 资产层直接收成一条「角色合集」：全员描述逐人写在同一条资产的 anchor 里，配一张合集立绘图，
     // 不再拆成 N 个角色资产（分镜仍按名字取用，逐人描述照旧参与身份约束）
     val castSheets = if (characters.size >= 2) {
@@ -513,7 +534,7 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
                 isSheet = true, importance = "major",
                 brief = "全员立绘合集：一次一张图交该批角色，白底并排、头顶标名字；分镜按名字取用",
                 anchor = group.mapIndexed { i, c ->
-                    "第${i + 1}位「${c.name}」：${c.anchor.ifBlank { c.prompt }}"
+                    "第${i + 1}位「${c.name}」：${Prompts.characterSheetLine(c)}"
                 }.joinToString("\n"),
             ).also { it.prompt = it.anchor }
         }

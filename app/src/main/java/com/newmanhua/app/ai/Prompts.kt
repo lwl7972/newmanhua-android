@@ -2633,6 +2633,101 @@ object Prompts {
         ).joinToString("｜")
     }
 
+    /** 合集图与分镜用的「一行档案」：性别/年龄/身高/体型/发型/上装/下装/鞋/脸型档位。
+     *  起因：解析出的 information 有时只剩「脸型档位」一句，characterProfile 抽不到性别年龄身高，
+     *  合集提示词就变成「第N位「小八」：脸宽=脸高×0.72…」——模型只能按名字与画风样张猜，
+     *  把「小八」画成小孩、把名字柔美又留长发的「柳燕回」画成女性。
+     *  这里把档案做成「缺项可判定」的一行：缺的项按职业与称谓判定并标注来源，
+     *  解析质量差时也不会退化成零信息的自由发挥。 */
+    fun characterSheetLine(a: Asset): String {
+        val text = "${a.anchor} ${a.brief.orEmpty()} ${a.prompt}"
+        val prof = characterProfile(a)
+        fun field(k: String) = prof.split("｜").firstOrNull { it.startsWith("$k：") }
+            ?.substringAfter("：")?.trim().orEmpty()
+
+        val gender = field("性别").ifEmpty { guessGender(a.name, a.brief.orEmpty(), text) }
+        val age = field("年龄").ifEmpty { guessAgeBand(a.brief.orEmpty(), text) }
+        val height = field("身高").ifEmpty { guessHeight(gender, age) + "（按性别年龄推定）" }
+        val body = field("体型").ifEmpty { "未写（取该性别与年龄的常规体型，不许画成幼儿胖脸）" }
+        val hair = grabBy(
+            text,
+            "发型(?:为|是)([^。；]{2,40})",
+            "([^。；]{0,10}(?:短发|长发|卷发|背头|狼尾|碎盖|马尾|麻花辫|发髻|寸头|刘海)[^。；]{0,24})",
+        ).ifEmpty { "未写（按性别与年龄给一款与他人不同的发型）" }
+        val top = grabBy(
+            text,
+            "上(?:身)?穿(?:着)?([^。；]{2,60})",
+            "上装(?:为|是|搭配)([^。；]{2,60})",
+        ).ifEmpty { "未写（按性别年龄职业各穿一套不同款上装）" }
+        val bottom = grabBy(
+            text,
+            "下装(?:为|是|搭配)?([^。；]{2,60})",
+            "下身(?:穿|着)?([^。；]{2,60})",
+        ).ifEmpty { "未写（配长裤或及踝长裙，不许短裙短裤）" }
+        val shoes = grabBy(text, "脚穿([^。；]{2,40})", "鞋(?:子)?(?:为|是)([^。；]{2,40})")
+        val tier = faceTierOf(a.anchor.ifBlank { a.prompt })
+        // 原文形貌（去掉脸型档位句后的正文）：瞳色/肤色/骨相/配饰这些区分角色的细节不能丢，
+        // 但解析只写出一句脸型时它就是空的，此时只靠上面的档案行与判定值撑住
+        val body0 = a.anchor.ifBlank { a.prompt }
+            .replace("\n", "。")
+            .split(Regex("[。；]")).map { it.trim() }
+            .filter { it.isNotEmpty() && !it.contains("脸型与眼型在画风基准内") && !it.contains("脸宽=脸高×") }
+            .joinToString("。")
+        return listOf(
+            "性别=$gender",
+            "年龄=$age",
+            "身高=$height",
+            "体型=$body",
+            "发型=$hair",
+            "上装=$top",
+            "下装=$bottom",
+            if (shoes.isNotEmpty()) "鞋=$shoes" else "",
+            "脸型档位=$tier",
+            if (body0.length > 24) "原文形貌=${body0.take(320)}" else "",
+        ).filter { it.isNotEmpty() }.joinToString("｜")
+    }
+
+    private fun grabBy(text: String, vararg patterns: String): String {
+        for (p in patterns) {
+            val m = Regex(p).find(text) ?: continue
+            val v = m.groupValues.getOrNull(1)?.trim()?.trim('，', '。', '；', ' ') ?: continue
+            if (v.length in 2..80) return v
+        }
+        return ""
+    }
+
+    /** 性别兜底判定：只认称谓、职业词与明确的性别词，绝不因为名字柔美或长发造型判成女性。 */
+    private fun guessGender(name: String, occ: String, text: String): String {
+        val src = "$occ $text"
+        return when {
+            Regex("婆婆|奶奶|外婆|妈妈|母亲|姐姐|妹妹|小姑|姑姑|阿姨|嫂子|夫人|太太|小姐|女仆|女警|女官").containsMatchIn(name) -> "女"
+            Regex("哥哥|弟弟|叔叔|伯伯|爷爷|公公|少爷|大哥|先生").containsMatchIn(name) -> "男"
+            Regex("阔太|太太|夫人|小姐|护士|老师|教师|女主播|女模|空姐|婆婆|阿姨|奶奶|母亲|姐姐|妹妹|嫂子").containsMatchIn(src) -> "女"
+            Regex("总裁|男模|赛车手|道士|长官|经理|司机|管家|保镖|医生|律师|警|兵|掌门|掌柜|少爷").containsMatchIn(src) -> "男"
+            Regex("女性|少女|女孩|女人|女子|姑娘").containsMatchIn(text) -> "女"
+            Regex("男性|少年|男孩|男人|男子|小伙").containsMatchIn(text) -> "男"
+            else -> "未写（名字与职业都不足以判定：按这个角色在本场的身份画，不得默认全员女性）"
+        }
+    }
+
+    /** 年龄兜底判定：编号（小八/老八）与名字不带年龄信息，只认职业与明确年龄词。 */
+    private fun guessAgeBand(occ: String, text: String): String {
+        val src = "$occ $text"
+        return when {
+            Regex("儿童|孩童|幼儿|小学生|幼儿园|宝宝|幼童").containsMatchIn(src) -> "儿童（未成年）"
+            Regex("少年|少女|初中|高中生|高中|中学生|学徒").containsMatchIn(src) -> "少年（未成年）"
+            Regex("成年|青年|大学|总裁|男模|赛车|道士|长官|阔太|太太|经理|医生|律师|老板|夫人|上班|职员|白领").containsMatchIn(src) -> "成年"
+            else -> "成年（按职业推定）"
+        }
+    }
+
+    private fun guessHeight(gender: String, age: String): String = when {
+        age.contains("儿童") -> if (gender == "女") "约118厘米" else "约122厘米"
+        age.contains("少年") -> if (gender == "女") "约160厘米" else "约172厘米"
+        gender == "女" -> "约165厘米"
+        else -> "约178厘米"
+    }
+
     /** 首次解析落库时把 information 里的性别/年龄/身高/体型抽成结构化字段（零调用、确定性），
      *  这样档案行与界面编辑都有据可依，不再只靠一段自由文本。 */
     fun fillProfileFromInfo(a: Asset): Asset {
