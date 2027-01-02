@@ -2823,9 +2823,19 @@ private fun PageDetailDialog(
         }
         m
     }
+    // 自动推导的参考图槽位一律以「合集资产」为单位：成员（ch_001 / 某处场景）都映射到所属合集 id，
+    // 否则详情页会列出一串成员 id、张数也不对（一张合集图被当成好几张）
     val autoIds = remember(page.id) {
-        page.panels.flatMap { it.characters }.toMutableList().also { it.addAll(page.panels.mapNotNull { p -> assets.find { a -> a.name == p.scene }?.id }) }
-            .toMutableList().also { it.addAll(page.panels.flatMap { it.props }) }.distinct()
+        val all = (Store.activeProject()?.data?.let { it.characters + it.scenes + it.props }).orEmpty()
+        val sheetOf = all.filter { it.merged && it.sheetId.isNotBlank() }.associate { it.id to it.sheetId }
+        val ids = mutableListOf<String>()
+        ids.addAll(page.panels.flatMap { it.characters }.map { sheetOf[it] ?: it })
+        ids.addAll(page.panels.mapNotNull { p ->
+            val sc = all.find { it.type == "scene" && it.name == p.scene.trim() }
+            sc?.let { sheetOf[it.id] ?: it.id }
+        })
+        ids.addAll(page.panels.flatMap { it.props }.map { sheetOf[it] ?: it })
+        ids.distinct()
     }
     var bindIds by remember(page.id) { mutableStateOf(page.refAssetIds?.toList() ?: emptyList()) }
     var showAssetPicker by remember(page.id) { mutableStateOf(false) }
