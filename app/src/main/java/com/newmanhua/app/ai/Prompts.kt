@@ -2387,7 +2387,7 @@ object Prompts {
                 else -> null
             }
         }
-        val age = ok(a.age) ?: Regex("(\d{1,3}|[一二三四五六七八九十]{1,3})\\s*岁").find(text)?.value
+        val age = ok(a.age) ?: Regex("(\\d{1,3}|[一二三四五六七八九十]{1,3})\\s*岁").find(text)?.value
             ?: Regex("孩童|孩童时期|少年|青年|少女|少年人|中年|老年|成年").find(text)?.value
         val height = ok(a.height) ?: Regex("(?:身高)?\\s*(?:约)?\\s*(1[0-9]{2})\\s*(?:厘米|cm|CM|公分)").find(text)
             ?.groupValues?.getOrNull(1)?.let { "约${it}厘米" }
