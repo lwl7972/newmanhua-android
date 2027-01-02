@@ -106,7 +106,9 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     }
 
     // ---------- S2C 分块 ----------
-    fun s2cChunkLines(lines: List<String>, softChars: Int = 2400, softLines: Int = 48, hardChars: Int = 3600, hardLines: Int = 72): List<String> {
+    // 块大小直接影响截断率：每块都要把原文逐行回显进 storyboard，块越大输出越容易撞上限。
+    // 实测 2400 字/48 行时常「漏原文 1~5 行」并整块重跑（等于白烧一次请求），缩到 1600 字/32 行后基本一次过
+    fun s2cChunkLines(lines: List<String>, softChars: Int = 1600, softLines: Int = 32, hardChars: Int = 2600, hardLines: Int = 54): List<String> {
         val chunks = mutableListOf<String>()
         val buf = mutableListOf<String>()
         var chars = 0
@@ -152,52 +154,85 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     fun normLine(s: String): String = Regex("\\s+").replace(
         Regex("~{1,}([^~]+)~{1,}").replace(s, "$1"), "").trim()
 
+    fun missingIn(lines: List<String>, parsed: JsonObject): List<String> {
+        val arr = parsed["storyboard"] as? JsonArray ?: return lines
+        val covered = HashSet<String>()
+        for (sb in arr) {
+            val o = sb as? JsonObject ?: continue
+            for (l in str(o["text"]).split("\n")) {
+                val n = normLine(l)
+                if (n.isNotEmpty()) covered.add(n)
+            }
+        }
+        return lines.filter { normLine(it) !in covered }
+    }
+
+    /** 把「对半拆开重解」得到的两份结果并在同一份里：storyboard 顺序拼接，roles/environment 按名去重 */
+    fun mergeParsed(a: JsonObject, b: JsonObject): JsonObject {
+        val out = a.toMutableMap()
+        val sb = ((a["storyboard"] as? JsonArray)?.toMutableList() ?: mutableListOf())
+        (b["storyboard"] as? JsonArray)?.let { sb.addAll(it) }
+        out["storyboard"] = JsonArray(sb)
+        val rl = ((a["roles"] as? JsonArray)?.toMutableList() ?: mutableListOf())
+        val seenR = rl.mapNotNull { (it as? JsonObject)?.let { o -> str(o["role"]) } }.toHashSet()
+        (b["roles"] as? JsonArray)?.forEach { r ->
+            val o = r as? JsonObject
+            if (o != null && str(o["role"]).isNotEmpty() && seenR.add(str(o["role"]))) rl.add(o)
+        }
+        out["roles"] = JsonArray(rl)
+        val ev = ((a["environment"] as? JsonArray)?.toMutableList() ?: mutableListOf())
+        val seenE = ev.mapNotNull { (it as? JsonObject)?.let { o -> str(o["cname"]) } }.toHashSet()
+        (b["environment"] as? JsonArray)?.forEach { e ->
+            val o = e as? JsonObject
+            if (o != null && str(o["cname"]).isNotEmpty() && seenE.add(str(o["cname"]))) ev.add(o)
+        }
+        out["environment"] = JsonArray(ev)
+        return JsonObject(out)
+    }
+
+    /** 解析一块（可递归拆半）：整块重试 1 次仍漏行 → 把这块按行对半拆成两块分别重解，再合并。
+     *  子块只有一半长度，输出不再撞上限；比「整块反复重跑」省额度、也不再靠按原文补建丢描述。 */
+    suspend fun parseChunk(idx: Int, text: String, depth: Int): JsonObject {
+        val lines = text.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+        val known = roles.map { (name, v) -> Prompts.S2CKnownRole(name, v.first, v.second) }
+        val knownEnvs = envs.map { it.key to it.value }
+        val msgs = Prompts.buildS2CMessages(idx, text, known, styleText, d.bannedWords, maxShotLines, knownEnvs)
+        var lastParsed: JsonObject? = null
+        var missRetry = 0
+        val parsed = try {
+            retryRateLimit(5, onProgress, retryNonRateLimit = true, providerId = provider.id) {
+                onProgress("S2C 解析第 ${idx + 1}/${chunks.size} 块" + if (depth > 0) "（拆分重解·第${depth}层）" else "")
+                val raw = chat(provider, chatModel, msgs, provider.maxTokens ?: settings.maxTokens, temperature = 0.0)
+                val p = Prompts.extractJson(raw)
+                if (p["roles"] !is JsonArray || p["environment"] !is JsonArray || p["storyboard"] !is JsonArray) {
+                    throw IllegalStateException("S2C 返回缺少 roles/environment/storyboard 字段（疑似截断）")
+                }
+                lastParsed = p
+                val missing = missingIn(lines, p)
+                if (missing.isNotEmpty() && missRetry < 1) {
+                    missRetry++
+                    throw IllegalStateException("S2C 第 ${idx + 1} 块漏原文 ${missing.size} 行（疑似输出截断），重试补齐")
+                }
+                p
+            }
+        } catch (e: Exception) {
+            lastParsed ?: throw e
+        }
+        val missing = missingIn(lines, parsed)
+        if (missing.isEmpty() || depth >= 2 || lines.size < 6) return parsed
+        val mid = lines.size / 2
+        onProgress("S2C 第 ${idx + 1} 块漏 ${missing.size} 行 → 对半拆开分别重解（第${depth + 1}层）")
+        val half1 = parseChunk(idx, lines.subList(0, mid).joinToString("\n"), depth + 1)
+        val half2 = parseChunk(idx, lines.subList(mid, lines.size).joinToString("\n"), depth + 1)
+        return mergeParsed(half1, half2)
+    }
+
     for (ci in chunks.indices) {
         checkCancel()
         val chunkLines = chunks[ci].split("\n").map { it.trim() }.filter { it.isNotEmpty() }
         totalSourceLines += chunkLines.size
-        fun missingLines(parsed: JsonObject): List<String> {
-            val arr = parsed["storyboard"] as? JsonArray ?: return chunkLines
-            val covered = HashSet<String>()
-            for (sb in arr) {
-                val o = sb as? JsonObject ?: continue
-                for (l in str(o["text"]).split("\n")) {
-                    val n = normLine(l)
-                    if (n.isNotEmpty()) covered.add(n)
-                }
-            }
-            return chunkLines.filter { normLine(it) !in covered }
-        }
-        val known = roles.map { (name, v) -> Prompts.S2CKnownRole(name, v.first, v.second) }
-        val knownEnvs = envs.map { it.key to it.value }
-        val msgs = Prompts.buildS2CMessages(
-            ci, chunks[ci], known, styleText, d.bannedWords, maxShotLines, knownEnvs,
-        )
-        var lastParsed: JsonObject? = null
-        var missRetry = 0
-        val obj = try {
-            retryRateLimit(5, onProgress, retryNonRateLimit = true, providerId = provider.id) {
-                onProgress("S2C 解析第 ${ci + 1}/${chunks.size} 块")
-                val raw = chat(provider, chatModel, msgs, provider.maxTokens ?: settings.maxTokens, temperature = 0.0)
-                val parsed = Prompts.extractJson(raw)
-                if (parsed["roles"] !is JsonArray || parsed["environment"] !is JsonArray || parsed["storyboard"] !is JsonArray) {
-                    throw IllegalStateException("S2C 返回缺少 roles/environment/storyboard 字段（疑似截断）")
-                }
-                lastParsed = parsed
-                val missing = missingLines(parsed)
-                if (missing.isNotEmpty() && missRetry < 2) {
-                    missRetry++
-                    throw IllegalStateException("S2C 第 ${ci + 1} 块漏原文 ${missing.size} 行（疑似输出截断），重试补齐")
-                }
-                parsed
-            }
-        } catch (e: Exception) {
-            val partial = lastParsed
-            if (partial == null || !e.message.orEmpty().contains("漏原文")) throw e
-            // 多次重试仍缺行时不再中断整本解析，保留模型已返回部分并在下方按原文补建缺行
-            partial
-        }
-        val missing = missingLines(obj)
+        val obj = parseChunk(ci, chunks[ci], 0)
+        val missing = missingIn(chunkLines, obj)
         totalCoveredLines += chunkLines.size - missing.size
         totalPatchedLines += missing.size
         if (missing.isNotEmpty()) onProgress("S2C 第 ${ci + 1}/${chunks.size} 块按原文补建 ${missing.size} 行")
