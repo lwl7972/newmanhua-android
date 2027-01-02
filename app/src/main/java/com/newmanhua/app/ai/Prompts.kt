@@ -320,7 +320,8 @@ object Prompts {
             "【脸型与眼睛：画风定基准，角色只写档位偏移，且必须互不相同】这套画风对脸型、眼睛、手与四肢有固定特征（圆脸、大圆眼、火柴肢黑细线＋黑圆球），它们由画风统一绘制：" +
             "禁止写背离基准的脸型（偏长/鹅蛋脸/方脸/尖下巴）、眼型（细长/上挑/下垂/杏眼）、写实双眼皮、鼻梁高低与鼻头形状、手指手掌与四肢形态——写进去会与画风打架。" +
             "但不同角色的脸必须能认出是两个人，只允许在基准内做小幅档位偏移，并固定用这四档数值写清：脸宽=脸高×0.92/0.82/0.72（越大越宽圆）、下巴短圆钝/圆润/窄尖收、眼距≈1.15/1.00/0.85 眼宽、眼宽≈脸宽 0.34/0.29/0.24（越大眼睛越大）；只写数值档，不许写「略宽／略窄／基准」这类模糊词；" +
-            "**每个角色的四档组合必须与同书其他角色至少三项不同**，不许所有人都写「基准」。区分角色还靠：年龄感（婴儿肥/清瘦/胡渣/细纹）、瞳色、眼神、发色发型、肤色妆容、体型、服装与配饰。"
+            "**每个角色的四档组合必须与同书其他角色至少三项不同**，不许所有人都写「基准」。区分角色还靠：年龄感（婴儿肥/清瘦/胡渣/细纹）、瞳色、眼神、发色发型、肤色妆容、体型、服装与配饰。" +
+            "【性别与外貌必须自洽·写男就写男装】性别是硬事实，容貌与服装都要落在这个性别上：写男性时，不许出现吊带、睡裙、露肩、开衩裙、细高跟、胸线、蕾丝内衣这类女装与女性身体特征，也不许用「女人味」这类把男性写成女性的评价词；原文写了一个美得雌雄莫辨的男性，就写「男性，长相极为秀美、五官精致，身体为男性骨架，穿男式丝质衬衫与长裤」——美貌可以写，性别与身体不能写反。女性角色同理，不得写男性骨相与男装。判断不了性别时先定性别再写穿戴，宁可在文字里少写衣服，也不许把性别写反。"
 
     fun buildS2CMessages(
         chunkIndex: Int,
@@ -2600,7 +2601,36 @@ object Prompts {
             val v = meters * 100 + tenths * 10 + units
             if (v in 120..230) return v
         }
-        return null
+        // 「身高约一百八十八厘米」：解析常把身高写成纯中文数字，只认「一米八八」会全部漏抓，
+        // 六个人身高就一起退化成推定值、在合集里被拉成一模一样高
+        val cn = Regex("(?:身高)?\\s*(?:约|大约|有)?\\s*([一二两三四五六七八九十百]{2,6})\\s*(?:厘米|cm|CM|公分)")
+            .find(text) ?: return null
+        val v = cnToInt(cn.groupValues[1]) ?: return null
+        return v.takeIf { it in 120..230 }
+    }
+
+    /** 中文数字转整数：「一百八十八」→188、「一百六十五」→165、「一百八十二」→182（顺带容错「一百八二十」） */
+    private fun cnToInt(s: String): Int? {
+        var section = 0
+        var num = 0
+        for (c in s) {
+            when (c) {
+                '一' -> num = 1
+                '二', '两' -> num = 2
+                '三' -> num = 3
+                '四' -> num = 4
+                '五' -> num = 5
+                '六' -> num = 6
+                '七' -> num = 7
+                '八' -> num = 8
+                '九' -> num = 9
+                '十' -> { section += (if (num == 0) 1 else num) * 10; num = 0 }
+                '百' -> { section += (if (num == 0) 1 else num) * 100; num = 0 }
+                else -> return null
+            }
+        }
+        val v = section + num
+        return if (v > 0) v else null
     }
 
     /** 角色档案：性别/年龄/身高/体型。结构化字段优先，缺项从外貌锚点里抓（S2C 的 information 本就按此顺序写）。
@@ -2624,7 +2654,8 @@ object Prompts {
             ?: Regex("(?:身高)?\\s*(?:约)?\\s*(1[0-9]{2})\\s*(?:厘米|cm|CM|公分)").find(text)
                 ?.groupValues?.getOrNull(1)?.let { "约${it}厘米" }
             ?: chineseHeightCm(text)?.let { "约${it}厘米" }
-        val bodyType = ok(a.bodyType) ?: Regex("娇小|纤细|瘦弱|匀称|高挑|魁梧|壮实|丰腴|微胖|偏瘦|健壮").find(text)?.value
+        val bodyType = ok(a.bodyType)
+            ?: Regex("娇小|纤细|瘦弱|匀称|高挑|魁梧|壮实|丰腴|微胖|偏瘦|健壮|瘦高|精瘦|单薄|清瘦|肌肉|健硕|玲珑|挺拔|修长").find(text)?.value
         return listOfNotNull(
             gender?.let { "性别：$it" },
             age?.let { "年龄：$it" },
@@ -2664,24 +2695,48 @@ object Prompts {
             "下装(?:为|是|搭配)?([^。；]{2,60})",
             "下身(?:穿|着)?([^。；]{2,60})",
         ).ifEmpty { "未写（配长裤或及踝长裙，不许短裙短裤）" }
-        val shoes = grabBy(text, "脚穿([^。；]{2,40})", "鞋(?:子)?(?:为|是)([^。；]{2,40})")
+        val shoes = grabBy(text, "脚穿([^。；]{2,40})", "脚踩([^。；]{2,40})", "鞋(?:子)?(?:为|是)([^。；]{2,40})")
+        // 男性角色档案里写了女装（吊带/睡裙/开衩裙/细高跟）时，代码直接改写成男式同款：
+        // 光靠提示词说「性别优先于服装」压不住——模型会照抄档案里的吊带裙，把男性画成女性；
+        // 原文压根没写服装时更该拦（「美人」的酒红吊带睡裙就是解析自己编的）。
+        val wearWord = Regex("吊带|睡裙|连衣裙|半身裙|百褶裙|短裙|长裙|开衩|高跟|细跟|凉鞋|蕾丝|抹胸|露肩|胸衣|丝袜")
+        val colorOf = Regex("[\\u4e00-\\u9fa5]{1,2}色").find(top + bottom + shoes)
+            ?.value?.takeIf { it !in setOf("肤色", "眼色", "瞳色", "发色", "唇色", "气色", "颜色", "黑色系") }
+            .orEmpty()
+        val topV = if (gender == "男" && wearWord.containsMatchIn(top))
+            "${colorOf}男式长袖衬衫，有袖、不露肩" else top
+        val bottomV = if (gender == "男" && wearWord.containsMatchIn(bottom))
+            "${colorOf}男式直筒长裤" else bottom
+        val shoesV = if (gender == "男" && (shoes.isEmpty() || wearWord.containsMatchIn(shoes)))
+            "${colorOf}男式平底皮鞋" else shoes
         val tier = faceTierOf(a.anchor.ifBlank { a.prompt })
         // 原文形貌（去掉脸型档位句后的正文）：瞳色/肤色/骨相/配饰这些区分角色的细节不能丢，
         // 但解析只写出一句脸型时它就是空的，此时只靠上面的档案行与判定值撑住
-        val body0 = a.anchor.ifBlank { a.prompt }
+        var body0 = a.anchor.ifBlank { a.prompt }
             .replace("\n", "。")
             .split(Regex("[。；]")).map { it.trim() }
-            .filter { it.isNotEmpty() && !it.contains("脸型与眼型在画风基准内") && !it.contains("脸宽=脸高×") }
+            .filter {
+                it.isNotEmpty() && !it.contains("脸型与眼型在画风基准内") && !it.contains("脸宽=脸高×") &&
+                    // 解析常用「脸宽等于脸高乘以0.92」这种变体写脸型：留着会和上面的档位行打架，
+                    // 模型可能取到被弃用的那一组，把「窄尖收」画成「短圆钝」
+                    !it.contains("脸宽等于") && !it.contains("眼宽约脸宽") && !it.contains("脸宽乘以")
+            }
             .joinToString("。")
+        if (gender == "男") {
+            // 男性形貌里不许留女装句与女性化评价：模型读到「吊带睡裙」「极具女人味」就会把人画成女性
+            body0 = body0.split("。").filter { !wearWord.containsMatchIn(it) }.joinToString("。")
+                .replace("女人味", "秀美").replace("妖娆", "俊美")
+                .replace("妩媚", "俊美").replace("娇媚", "秀美").replace("柔美", "清隽")
+        }
         return listOf(
             "性别=$gender",
             "年龄=$age",
             "身高=$height",
             "体型=$body",
             "发型=$hair",
-            "上装=$top",
-            "下装=$bottom",
-            if (shoes.isNotEmpty()) "鞋=$shoes" else "",
+            "上装=$topV",
+            "下装=$bottomV",
+            if (shoesV.isNotEmpty()) "鞋=$shoesV" else "",
             "脸型档位=$tier",
             if (body0.length > 24) "原文形貌=${body0.take(320)}" else "",
         ).filter { it.isNotEmpty() }.joinToString("｜")
