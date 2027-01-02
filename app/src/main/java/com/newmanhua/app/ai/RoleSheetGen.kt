@@ -33,11 +33,12 @@ object RoleSheet {
         val caps = provider.modelCaps[imageModel]
         val maxRefs = maxOf(1, caps?.maxRefs ?: 4)
 
-        val sheets = pd.characters.filter { it.isSheet }
+        val pdd = pd ?: return@withContext 0
+        val sheets = pdd.characters.filter { it.isSheet }
         var done = 0
         if (sheets.isNotEmpty()) {
             for ((i, sheet) in sheets.withIndex()) {
-                val members = pd.characters.filter { !it.isSheet && it.sheetId == sheet.id }
+                val members = pdd.characters.filter { !it.isSheet && it.sheetId == sheet.id }
                 if (members.isEmpty()) continue
                 val tag = if (sheets.size > 1) "第 ${i + 1}/${sheets.size} 张 · " else ""
                 done += oneSheet(projectId, sheet, members, i, provider, imageModel, styleText, activeStyle, maxRefs, tag, onProgress, "whole")

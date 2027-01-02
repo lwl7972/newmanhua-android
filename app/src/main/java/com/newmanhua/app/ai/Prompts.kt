@@ -1698,9 +1698,10 @@ object Prompts {
     fun matchstickLimbFirst(styleText: String): String {
         val t = styleText
         if (!(t.contains("火柴") || t.contains("黑球") || t.contains("黑圆球") || t.contains("线状四肢"))) return ""
-        return "【四肢铁律·先于一切·本页成立的前提】本页所有人物（含只露半身、背影、端杯、按在物体上、插兜的那只手）的手一律是实心纯黑圆球，"
-            + "球就是整只手：严禁画写实手指、手掌、指节、指甲、肉色手或半黑半肉手；手臂是从袖口伸出的单根等粗纯黑细线，球直接连着这根黑线；"
-            + "参考图里若出现写实五指手，一律不作为画法依据。\n"
+        val a = "【四肢铁律·先于一切·本页成立的前提】本页所有人物（含只露半身、背影、端杯、按在物体上、插兜的那只手）的手一律是实心纯黑圆球，"
+        val b = "球就是整只手：严禁画写实手指、手掌、指节、指甲、肉色手或半黑半肉手；手臂是从袖口伸出的单根等粗纯黑细线，球直接连着这根黑线；"
+        val c = "参考图里若出现写实五指手，一律不作为画法依据。\n"
+        return a + b + c
     }
 
     fun limbHardLine(styleText: String): String {

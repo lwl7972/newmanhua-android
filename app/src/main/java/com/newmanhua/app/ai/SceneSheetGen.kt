@@ -33,9 +33,10 @@ object SceneSheet {
         // 场景画法样张（无人空镜）优先，没有就用样张板下部的场景画法块
         val sceneRef = Store.styleSceneSampleUriOf(activeStyle) ?: Store.styleSceneBlockUriOf(activeStyle)
 
-        val sheets = pd.scenes.filter { it.isSheet }
+        val pdd = pd ?: return@withContext 0
+        val sheets = pdd.scenes.filter { it.isSheet }
         val groups: List<Pair<com.newmanhua.app.model.Asset?, List<com.newmanhua.app.model.Asset>>> =
-            if (sheets.isNotEmpty()) sheets.map { sh -> sh to pd.scenes.filter { !it.isSheet && it.sheetId == sh.id } }
+            if (sheets.isNotEmpty()) sheets.map { sh -> sh to pdd.scenes.filter { !it.isSheet && it.sheetId == sh.id } }
             else scenes.chunked(PER_SHEET).map { g -> null to g }
 
         var done = 0
