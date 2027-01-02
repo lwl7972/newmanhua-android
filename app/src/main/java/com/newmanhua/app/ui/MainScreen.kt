@@ -2830,9 +2830,13 @@ private fun PageDetailDialog(
         val sheetOf = all.filter { it.merged && it.sheetId.isNotBlank() }.associate { it.id to it.sheetId }
         val ids = mutableListOf<String>()
         ids.addAll(page.panels.flatMap { it.characters }.map { sheetOf[it] ?: it })
+        fun norm(x: String) = Regex("\\s+").replace(x, "").trim()
         ids.addAll(page.panels.mapNotNull { p ->
-            val sc = all.find { it.type == "scene" && it.name == p.scene.trim() }
-            sc?.let { sheetOf[it.id] ?: it.id }
+            val want = norm(p.scene)
+            if (want.isEmpty()) null else {
+                val sc = all.find { it.type == "scene" && norm(it.name) == want }
+                sc?.let { sheetOf[it.id] ?: it.id }
+            }
         })
         ids.addAll(page.panels.flatMap { it.props }.map { sheetOf[it] ?: it })
         ids.distinct()
