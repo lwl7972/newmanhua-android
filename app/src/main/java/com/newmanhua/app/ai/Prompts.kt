@@ -985,8 +985,13 @@ object Prompts {
             )
         }
         if (chars.isNotEmpty()) refParts.add(
-            "【身份对应】" + chars.joinToString("；") { "「${it.name}」=长相：${appearanceOf(it).ifEmpty { "见参考图" }}；穿着：${costumeOf(it).ifEmpty { fallbackOutfit(it, styleText) + "（默认穿着，覆盖手臂与腿）" }}" } +
-                "；参考图与本格【本格服装】行给的是同一个角色的标准造型：长相与发型发色照参考图，服装按本格服装行（该行来自角色设定卡时，就是参考图上那一套，照画即可，不得另换）；身体画法一律按画风铁律"
+            "【身份对应】" + chars.joinToString("；") { c ->
+                val pf = characterProfile(c)
+                "「${c.name}」" + (if (pf.isNotEmpty()) "（$pf）" else "") +
+                    "=长相：${appearanceOf(c).ifEmpty { "见参考图" }}；穿着：${costumeOf(c).ifEmpty { fallbackOutfit(c, styleText) + "（默认穿着，覆盖手臂与腿）" }}"
+            } +
+                "；参考图与本格【本格服装】行给的是同一个角色的标准造型：长相与发型发色照参考图，服装按本格服装行（该行来自角色设定卡时，就是参考图上那一套，照画即可，不得另换）；身体画法一律按画风铁律" +
+                "；" + PROFILE_HARD_RULE.trimEnd('\n')
         )
         val noImgNotes = mutableListOf<String>()
         for (c in chars.filter { it.image.isNullOrBlank() }) {
@@ -2367,6 +2372,57 @@ object Prompts {
         "④只许脚下一小片淡接触阴影，其余背景仍纯白、无渐变无色罩；" +
         "⑤不许为好看添加剧情外的道具、武器、宠物、花瓣、光斑、边框，不许把服装升格成礼服，火柴肢体系四肢仍是黑细线接实心黑球。判定：脸与衣服要一眼看出这个角色的身份与气质，僵直站立或空白脸即重画。\n"
 
+    /** 角色档案：性别/年龄/身高/体型。结构化字段优先，缺项从外貌锚点里抓（S2C 的 information 本就按此顺序写）。
+     *  起因：解析出的 information 里写着性别年龄身高，但出图与分镜都没单独引用，
+     *  模型就把成年女性画成中性、把不同身高的角色画成一样高、把配饰当装饰随手加。 */
+    fun characterProfile(a: Asset): String {
+        fun ok(v: String?): String? = v?.trim()?.takeIf { it.isNotEmpty() && it !in setOf("不明", "未知", "待定", "不详", "未详") }
+        val text = "${a.anchor} ${a.brief.orEmpty()} ${a.prompt}"
+        val gender = ok(a.gender) ?: run {
+            val f = Regex("女性|少女|女孩|女人|女子|姑娘|妈妈|母亲|婆婆|阿姨|奶奶|姐姐|妹妹|女生|女").find(text)
+            val m = Regex("男性|少年|男孩|男人|男子|小伙|父亲|爸爸|爷爷|叔叔|哥哥|弟弟|男生|男").find(text)
+            when {
+                f != null && (m == null || f.range.first <= m.range.first) -> "女"
+                m != null -> "男"
+                else -> null
+            }
+        }
+        val age = ok(a.age) ?: Regex("(\d{1,3}|[一二三四五六七八九十]{1,3})\\s*岁").find(text)?.value
+            ?: Regex("孩童|孩童时期|少年|青年|少女|少年人|中年|老年|成年").find(text)?.value
+        val height = ok(a.height) ?: Regex("(?:身高)?\\s*(?:约)?\\s*(1[0-9]{2})\\s*(?:厘米|cm|CM|公分)").find(text)
+            ?.groupValues?.getOrNull(1)?.let { "约${it}厘米" }
+        val bodyType = ok(a.bodyType) ?: Regex("娇小|纤细|瘦弱|匀称|高挑|魁梧|壮实|丰腴|微胖|偏瘦|健壮").find(text)?.value
+        return listOfNotNull(
+            gender?.let { "性别：$it" },
+            age?.let { "年龄：$it" },
+            height?.let { "身高：$it" },
+            bodyType?.let { "体型：$it" },
+        ).joinToString("｜")
+    }
+
+    /** 首次解析落库时把 information 里的性别/年龄/身高/体型抽成结构化字段（零调用、确定性），
+     *  这样档案行与界面编辑都有据可依，不再只靠一段自由文本。 */
+    fun fillProfileFromInfo(a: Asset): Asset {
+        val p = characterProfile(a)
+        if (p.isEmpty()) return a
+        for (seg in p.split("｜")) {
+            val k = seg.substringBefore("：").trim()
+            val v = seg.substringAfter("：").trim()
+            if (v.isEmpty()) continue
+            when (k) {
+                "性别" -> a.gender = a.gender?.takeIf { it.isNotBlank() } ?: v
+                "年龄" -> a.age = a.age?.takeIf { it.isNotBlank() } ?: v
+                "身高" -> a.height = a.height?.takeIf { it.isNotBlank() } ?: v
+                "体型" -> a.bodyType = a.bodyType?.takeIf { it.isNotBlank() } ?: v
+            }
+        }
+        return a
+    }
+
+    /** 档案与装饰硬约束：只用于角色立绘与分镜身份段，确保性别骨相、年龄感、相对身高、配饰逐件落地 */
+    private const val PROFILE_HARD_RULE = "【角色档案·逐项画对·最高优先级】①性别与年龄按档案画骨相与年龄感：成年男性肩宽骨架粗、成年女性肩窄腰细，严禁把成年人画成中性或低龄；②身高按档案与同框比例：不同身高的角色同框时身高差必须与档案一致，不许把所有人画成一样高；" +
+        "③配饰装饰逐件照外貌设定画出（发饰发簪、耳饰、项链、手环、戒指、眼镜、帽、纹身、职业标志、随身物），设定写了却漏画即不合格；④设定没写的配饰、饰品、妆容不许自行添加。\n"
+
     fun portraitPropLine(style: String): String {
         val r = headCountRange(style) ?: return ""
         val n = r.second
@@ -2395,7 +2451,7 @@ object Prompts {
             val proportionRule = bodyProportionRule(style, costume = "", minHeads = characterMinHeads("$anchor $desc ${asset.brief.orEmpty()}"))
             val decorTail = "\n\n【成图自检·服装款式·最后执行】核对剪裁轮廓：领型、袖型、衣长、下装类型、腰线位置是否与角色设定的款式一致；画风的装饰密度只允许把材质画细（织纹、缝线、刺绣针脚、纽扣、蕾丝与缎带层数），不得据此加蕾丝大领、裙撑、束腰、披帛、肩章、长手套或把长裤改成裙。轮廓与设定不一致就重画。"
             if (!sheet) {
-                return "$SINGLE_OUTFIT_RULE${fallbackOutfitRule(asset, style)}${proportionRule}${sysStyleRules(style, forPage = false)}${limbHardLine(style)}\n${mixedStyleRule(style, "全身")}${portraitPropLine(style)}【单人白底立绘·版式·最高优先级】整张图只画这一个角色的一张全身立绘（正面或微侧三分之四，脸朝镜头），居中竖构图，头顶留白约 8%、脚底到画布底部留白，人物完整入画不裁切；背景必须是纯白（#FFFFFF）纯色，至多带极淡米白倾向（不深于 #FAF7F2），没有任何渐变、色罩、纹理、投影、地面线、光圈或场景元素，最多允许脚下一小片极淡的接触阴影；背景严禁发灰、发黄成米黄纸色。严禁出现第二个人物、镜像分身、多视图（正面/侧面/背面并列）、分区框、色卡、文字标注、气泡或任何说明文字。$ASSET_BEAUTY_RULE角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}高清细节。$NO_TEXT$decorTail$QUALITY_SHARP_RULE${FACE_EYE_RULE}${ballExposedRule(style)}${quantRule(style)}$STYLE_VS_CHARACTER_RULE"
+                return "$SINGLE_OUTFIT_RULE${fallbackOutfitRule(asset, style)}${proportionRule}${sysStyleRules(style, forPage = false)}${limbHardLine(style)}\n${mixedStyleRule(style, "全身")}${portraitPropLine(style)}【单人白底立绘·版式·最高优先级】整张图只画这一个角色的一张全身立绘（正面或微侧三分之四，脸朝镜头），居中竖构图，头顶留白约 8%、脚底到画布底部留白，人物完整入画不裁切；背景必须是纯白（#FFFFFF）纯色，至多带极淡米白倾向（不深于 #FAF7F2），没有任何渐变、色罩、纹理、投影、地面线、光圈或场景元素，最多允许脚下一小片极淡的接触阴影；背景严禁发灰、发黄成米黄纸色。严禁出现第二个人物、镜像分身、多视图（正面/侧面/背面并列）、分区框、色卡、文字标注、气泡或任何说明文字。$ASSET_BEAUTY_RULE${characterProfile(asset).let { if (it.isNotEmpty()) "【角色档案】$it。$PROFILE_HARD_RULE" else "" }}角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}高清细节。$NO_TEXT$decorTail$QUALITY_SHARP_RULE${FACE_EYE_RULE}${ballExposedRule(style)}${quantRule(style)}$STYLE_VS_CHARACTER_RULE"
             }
             val extraRules = listOf(mixedSheetRule(style), faceConsistencyRule(style)).filter { it.isNotBlank() }.joinToString("\n")
             val head = if (stick.isNotBlank() || extraRules.isNotBlank() || proportionRule.isNotBlank())

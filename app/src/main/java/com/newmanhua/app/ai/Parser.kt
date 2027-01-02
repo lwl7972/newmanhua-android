@@ -447,10 +447,12 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     // ---------- 构建资产与页面 ----------
     onProgress("整理分镜与资产")
     val characters = roles.entries.mapIndexed { i, (name, v) ->
-        Asset(
+        // 首次解析就把性别/年龄/身高/体型从 information 抽成结构化字段（零调用），
+        // 供资产立绘与分镜身份段逐项引用；不抽的话这些信息只躺在自由文本里，出图时被稀释掉
+        Prompts.fillProfileFromInfo(Asset(
             id = "ch_${String.format("%03d", i + 1)}", type = "character", name = name,
             brief = v.first, anchor = v.second, prompt = v.second,
-        )
+        ))
     }.toMutableList()
     val normEnv = { s: String -> Regex("\\s+").replace(s, "").trim() }
     val usedNorm = shots.map { normEnv(it.third) }.filter { it.isNotEmpty() }.toSet()
