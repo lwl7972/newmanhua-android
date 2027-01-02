@@ -288,7 +288,7 @@ object RoleSheet {
 
 /** 合集图「生成成功但下载不回来」：把链接落在合集资产与全部成员上，status=pending，
  *  用户在资产页点「下载 / 批量下载」即可用同一链接重取，不重新出图、不重复扣额度 */
-internal fun saveSheetPending(
+internal suspend fun saveSheetPending(
     projectId: String?,
     sheet: com.newmanhua.app.model.Asset?,
     members: List<com.newmanhua.app.model.Asset>,
