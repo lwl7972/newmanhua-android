@@ -367,7 +367,7 @@ object Prompts {
 
     // ---------- FJC（分镜描述词） ----------
     /** 角色服装关键词：从形象提示词里挑出写着装与配饰的短句，供分镜提示词显式声明「本格谁穿什么」 */
-    private val COSTUME_KW = Regex("穿|着|T恤|衬衫|毛衣|卫衣|外套|大衣|西装|夹克|校服|制服|裙|裤|袜|鞋|靴|围巾|领结|领带|发卡|发带|耳环|项链|手链|戒指|帽")
+    private val COSTUME_KW = Regex("穿|身着|披着|围着|系着|套着|T恤|衬衫|毛衣|卫衣|外套|大衣|西装|夹克|校服|制服|裙|裤|袜|鞋|靴|围巾|领结|领带|发卡|发带|耳环|项链|手链|戒指|帽")
     private val COSTUME_NEG = Regex("不穿|没穿|脱|赤脚|光脚|裸")
 
     /** 提取角色「穿着」句（上装/下装/鞋/配饰），分镜提示词必须显式带上，模型才不会退回参考图服装 */
@@ -376,15 +376,38 @@ object Prompts {
         val parts = text.split(Regex("[。；;]")).map { it.trim() }.filter { it.isNotEmpty() }
         val hits = parts.filter { COSTUME_KW.containsMatchIn(it) && !COSTUME_NEG.containsMatchIn(it) }
             .map { it.removePrefix("穿着").removePrefix("服装").trim('，', ' ', '的') }
-        return hits.joinToString("，").take(90)
+        val out = LinkedHashSet<String>()
+        for (h in hits) if (out.none { sameSentence(it, h) }) out.add(h)
+        return out.joinToString("，")
     }
 
-    /** 提取角色「长相」句（年龄身高体型肤色发型五官），去掉服装句，供分镜提示词对齐身份 */
+    /** 两句是不是同一句（含改写）：短句被长句包含，或 4 字窗口命中率 > 0.6 */
+    private fun sameSentence(x: String, y: String): Boolean {
+        val short = if (x.length <= y.length) x else y
+        val long = if (x.length <= y.length) y else x
+        if (short.isEmpty()) return true
+        if (long.contains(short)) return true
+        if (short.length < 6) return false
+        var hit = 0
+        for (i in 0..short.length - 4) if (long.contains(short.substring(i, i + 4))) hit++
+        return hit.toDouble() / (short.length - 3) > 0.6
+    }
+
+    /** 脸与特征关键词：这些句子决定「是不是同一张脸」，分镜里必须逐项给全 */
+    private val FACE_KW = Regex("脸|眼|瞳|眉|鼻|唇|嘴|下巴|下颌|颧|额|肤色|皮肤|发|刘海|鬓|痣|疤|胡渣|皱纹|岁|神情|气质|瘦|胖|身形|体型|身高")
+
+    /** 提取角色「长相」句（年龄身高体型肤色发型五官特征），去掉服装句，供分镜提示词对齐身份。
+     *  **不截断**：早先 take(40) 只留一句，资产图那边用的是 anchor 全文，分镜只能靠参考图推断，
+     *  近景/侧脸/低头时脸就漂了——这是「分镜与资产图脸不一样（不是服装）」的直接原因，不许再截。 */
     fun appearanceOf(a: Asset): String {
         val text = (a.anchor.orEmpty() + "。" + a.prompt.orEmpty()).replace("\n", "。")
         val parts = text.split(Regex("[。；;，,]")).map { it.trim() }.filter { it.isNotEmpty() }
         val keep = parts.filter { !COSTUME_KW.containsMatchIn(it) }
-        return keep.joinToString("，").take(40)
+        val feat = keep.filter { FACE_KW.containsMatchIn(it) }
+        val rest = keep.filter { !FACE_KW.containsMatchIn(it) }
+        val out = LinkedHashSet<String>()
+        for (t in feat + rest) if (out.none { sameSentence(it, t) }) out.add(t)
+        return out.joinToString("，")
     }
 
     /** 角色穿着表：分镜描述词生成与生图提示词共用，保证「同一角色全篇同一套穿着」有唯一文字来源 */
@@ -1001,7 +1024,7 @@ object Prompts {
             noImgNotes.add("「${c.name}」无参考图，长相与穿着按：${appearanceOf(c).ifEmpty { "按剧情合理绘制" }}${if (costumeOf(c).isNotEmpty()) "；穿着：" + costumeOf(c) else "；穿着：" + fallbackOutfit(c, styleText)}")
         }
         for (s in scenes.filter { it.image.isNullOrBlank() }) {
-            noImgNotes.add("场景「${s.name}」无参考图，环境按：${s.prompt.ifBlank { s.anchor }.trim().take(40).ifEmpty { "按场景名与剧情合理绘制" }}")
+            noImgNotes.add("场景「${s.name}」无参考图，环境按：${s.prompt.ifBlank { s.anchor }.trim().ifEmpty { "按场景名与剧情合理绘制" }}")
         }
         if (noImgNotes.isNotEmpty()) refParts.add("【无图资产】${noImgNotes.joinToString("；")}")
 
