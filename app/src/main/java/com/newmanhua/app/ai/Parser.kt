@@ -1039,14 +1039,27 @@ suspend fun generatePageImage(
         if (img.isNullOrBlank()) continue
         val key = if (a.sheetId.isNotBlank()) "sheet:" + a.sheetId else img
         val slot = refGroupOfImage[key]
-        if (slot != null) { refGroups[slot].add(a); continue }
+        if (slot != null) continue
         if (refs.size >= assetMaxRefs) break
         val uri = ImageRepo.dataUriForRef(img) ?: continue
+        // 槽位登记的必须是**合集资产本身**（界面绑定/替换都以合集为单位），
+        // 组内放该合集的全部成员，提示词才能写出「一张图并排画着 N 个人、名字是…、本页用哪几个取哪几个」
+        val sheetAsset = when {
+            a.sheetId.isNotBlank() -> (data.characters + data.scenes).find { it.id == a.sheetId }
+            a.isSheet -> a
+            else -> null
+        }
+        val groupMembers = if (sheetAsset != null)
+            (data.characters + data.scenes).filter { it.merged && it.sheetId == sheetAsset.id }.ifEmpty { listOf(a) }
+        else listOf(a)
         refGroupOfImage[key] = refGroups.size
-        refs.add(uri); refIds.add(a.id); refGroups.add(mutableListOf(a))
+        refs.add(uri); refIds.add(sheetAsset?.id ?: a.id); refGroups.add(groupMembers.toMutableList())
     }
     // 空白手动提示词视为未设置（对齐 web `||` 回退语义）
-    val refAssets = refGroups.map { it[0] }
+    val refAssets = refGroups.map { g ->
+        val sid = g.firstOrNull()?.sheetId.orEmpty()
+        if (sid.isNotBlank()) (data.characters + data.scenes).find { it.id == sid } ?: g[0] else g[0]
+    }
     val styleText = Store.styleTextOf(activeStyle, d)
     val override = data.pages[pageIdx].promptOverride?.trim()?.takeIf { it.isNotBlank() }
     // 手改提示词也必须前置画风强制规则，避免手改词绕过画风统一导致分镜与画风脱节

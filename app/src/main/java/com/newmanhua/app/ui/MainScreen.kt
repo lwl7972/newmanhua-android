@@ -1414,10 +1414,21 @@ private fun AssetsTab(
     val data = Store.activeProject()?.data
     val pages = data?.pages.orEmpty()
     // 角色/场景/道具的引用页数（同页多格只算 1 页；场景按面板 scene 名、角色/道具按 id）
-    fun assetRefs(a: Asset): Int = pages.count { pg -> pg.panels.any { pn ->
+    fun oneRefsOf(a: Asset, pn: Panel): Boolean =
+        if (a.type == "scene") pn.scene.trim() == a.name
+        else pn.characters.contains(a.id) || pn.props.contains(a.id)
+    fun oneRefs(a: Asset): Int = pages.count { pg -> pg.panels.any { pn ->
         if (a.type == "scene") pn.scene.trim() == a.name
         else pn.characters.contains(a.id) || pn.props.contains(a.id)
     } }
+    // 合集资产的名字（「角色合集（6 人）」）不会出现在分镜文字里，引用页数按它的成员合并算：
+    // 成员在分镜里被本页用到，这张合集图这一页就当被引用（否则合集永远 0 页、被门槛挡住出不了图）
+    fun assetRefs(a: Asset): Int {
+        if (!a.isSheet) return oneRefs(a)
+        val mem = (data?.characters.orEmpty() + data?.scenes.orEmpty()).filter { it.merged && it.sheetId == a.id }
+        if (mem.isEmpty()) return 0
+        return pages.count { pg -> pg.panels.any { pn -> mem.any { mm -> oneRefsOf(mm, pn) } } }
+    }
     // 对齐 web AssetsPage sortedAssets：按引用页数降序排列
     // 已并入「角色合集」的角色不再单列：资产页只呈现合集那一条（全员描述都在它 anchor 里）
     val assets = ((data?.characters.orEmpty().filter { !it.merged })
@@ -1442,12 +1453,14 @@ private fun AssetsTab(
     // 出图门槛（web 与 apk 统一口径：不拦截 minor，只按引用页数）：场景 ≥5 页、其他资产 ≥2 页；
     // 未达门槛不出资产图，分镜图由文字描述兜底。返回 null 表示可生成，否则为拒绝原因。
     fun assetGuard(a: Asset): String? {
+        // 合集资产是分镜唯一参考图来源，不能被引用页数门槛挡掉：有成员就允许出图
+        if (a.isSheet) return null
         val refs = assetRefs(a)
         val minRefs = if (a.type == "scene") 5 else 2
         return if (refs < minRefs) "仅被 $refs 页引用（低于场景≥5页/其他≥2页的出图门槛），分镜图会用文字描述兜底" else null
     }
     // 批量生成资产图：已有设定图与生成中的资产自动跳过，只补生成未出图的资产（单卡片「重生成」仍可覆盖重做）
-    val eligible = assets.filter { !it.isSheet && it.status != "generating" && it.image.isNullOrBlank() && assetGuard(it) == null }
+    val eligible = assets.filter { it.status != "generating" && it.image.isNullOrBlank() && assetGuard(it) == null }
     val pendingAll = assets.count { !it.pendingUrl.isNullOrBlank() || (!it.draftUrl.isNullOrBlank() && it.image.isNullOrBlank()) }
     val doneAll = assets.count { !it.image.isNullOrBlank() }
     val generatingAll = assets.count { it.status == "generating" }
