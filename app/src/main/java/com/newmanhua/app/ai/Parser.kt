@@ -138,6 +138,9 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     // 按别名归到同一个名字，资产数量才稳定。
     val castNames = mutableListOf<String>()
     val castCanon = LinkedHashMap<String, String>()
+    // 行号锚定：原文行号 → 这一行里被写到的角色标准名。同一行可能写到多个人（「婆婆带着小姑子来了」），
+    // 所以一个行号可以挂多个名字；锚定只在「该行只有一个角色、且行内没出现新名字」时判为同一个人。
+    val castFirstLine = LinkedHashMap<String, Int>()
     // 别名 → 认领它的名字集合：只有一个名字认领才归并；被两人认领（实测「第三个」同时被驻唱和柳燕回认领）
     // 说明该叫法指向不唯一，不归并，避免把 A 的段落错配成 B
     val aliasOwners = HashMap<String, MutableSet<String>>()
@@ -197,6 +200,10 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
                         if (castNames.none { it == nm }) { castNames.add(nm); added++ }
                         val k = castKey(nm)
                         if (k.isNotEmpty()) castCanon.putIfAbsent(k, nm)
+                        // 清单给的是「行号|原文」，记下这个角色的锚点行
+                        val f = str(o["first"]).trim()
+                        val ln0 = Regex("^(\\d+)\\|").find(f)?.groupValues?.get(1)?.toIntOrNull()
+                        if (ln0 != null && ln0 >= 1) castFirstLine.putIfAbsent(nm, ln0 - 1)
                         for (al in strList(o["aliases"])) {
                             val ka = castKey(al)
                             if (ka.isNotEmpty()) aliasOwners.getOrPut(ka) { LinkedHashSet() }.add(nm)
@@ -339,6 +346,19 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         return mergeParsed(half1, half2)
     }
 
+    val novelLines = novel.split(Regex("\r?\n"))
+    val normM = { x: String -> Prompts.envMatchNorm(x) }
+    val novelLinesNorm = novelLines.map { normM(it) }
+    fun locateLine(txt: String): Int? = Prompts.locateLineIn(novelLinesNorm, txt)
+    val lineAnchor = LinkedHashMap<Int, MutableList<String>>()
+    for ((nm, ln) in castFirstLine) {
+        if (ln >= novelLines.size) continue
+        val c = canonName(nm)
+        if (c.isEmpty()) continue
+        val l = lineAnchor.getOrPut(ln) { mutableListOf() }
+        if (l.none { it == c }) l.add(c)
+    }
+    if (lineAnchor.isNotEmpty()) onProgress("行号锚点已建立 ${lineAnchor.size} 行 / ${castFirstLine.size} 人")
     for (ci in chunks.indices) {
         checkCancel()
         val chunkLines = chunks[ci].split("\n").map { it.trim() }.filter { it.isNotEmpty() }
@@ -350,8 +370,23 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         if (missing.isNotEmpty()) onProgress("S2C 第 ${ci + 1}/${chunks.size} 块按原文补建 ${missing.size} 行")
         for (r in (obj["roles"] as JsonArray)) {
             val item = r as? JsonObject ?: continue
-            val nm = canonName(str(item["role"]))
+            var nm = canonName(str(item["role"]))
             if (nm.isEmpty()) continue
+            // 行号锚定：本块给了 first 原文 → 在全文里定位行号；同一行已登记的角色就并过去
+            val firstTxt = str(item["first"]).trim()
+            if (firstTxt.isNotEmpty()) {
+                val ln = locateLine(firstTxt)
+                if (ln != null) {
+                    val picked = Prompts.anchorPick(ln, nm, novelLines[ln], lineAnchor) { normM(it) }
+                    if (picked != null) {
+                        if (picked != nm) onProgress("「$nm」与「$picked」同指原文第 ${ln + 1} 行「${novelLines[ln].take(18)}」，并成一个人")
+                        nm = picked
+                    } else {
+                        val l = lineAnchor.getOrPut(ln) { mutableListOf() }
+                        if (l.none { it == nm }) l.add(nm)
+                    }
+                }
+            }
             val occ = str(item["occupation"])
             val info = str(item["information"])
             val prev = roles[nm]
