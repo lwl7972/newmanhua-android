@@ -699,7 +699,7 @@ object Prompts {
 
         return (if (refNote.isNotBlank()) "$refNote\n" else "") +
             shotStyleHead(styleText) +
-            limbHardLine(styleText) + proportionHardLine(styleText) + bodyProportionRule(styleText, costume = "") +
+            matchstickLimbFirst(styleText) + limbHardLine(styleText) + proportionHardLine(styleText) + bodyProportionRule(styleText, costume = "") +
             sysStyleRules(styleText, forPage = true) + SHOT_SCENE_ANCHOR_RULE +
             "\n【画面】\n$cleanedDesc" + layoutRule + textRule + qualityRule + strikeRule + hueSelfCheck
     }
@@ -1694,6 +1694,15 @@ object Prompts {
      *  手臂、手、腿、脚一律严格锁定火柴肢，手脚同为实心黑圆球；露出的脚实心纯黑圆球，写明穿鞋时为简化整块鞋形、颜色按设定（黑鞋纯黑、白球鞋纯白） */
     /** 紧贴【画面】的一行四肢硬约束：火柴肢规则埋在长前缀里时，模型常只把主角画成火柴肢、
      *  配角或穿长裤长袖的角色退回写实手脚（实测用户第 1 页三人同框出现写实手） */
+    /** 四肢铁律前置段：火柴肢画风下整页最前面再强调一次，避免"端杯/按玻璃/插兜"被画成写实手。 */
+    fun matchstickLimbFirst(styleText: String): String {
+        val t = styleText
+        if (!(t.contains("火柴") || t.contains("黑球") || t.contains("黑圆球") || t.contains("线状四肢"))) return ""
+        return "【四肢铁律·先于一切·本页成立的前提】本页所有人物（含只露半身、背影、端杯、按在物体上、插兜的那只手）的手一律是实心纯黑圆球，"
+            + "球就是整只手：严禁画写实手指、手掌、指节、指甲、肉色手或半黑半肉手；手臂是从袖口伸出的单根等粗纯黑细线，球直接连着这根黑线；"
+            + "参考图里若出现写实五指手，一律不作为画法依据。\n"
+    }
+
     fun limbHardLine(styleText: String): String {
         if (!isStickFigureStyle(styleText)) return ""
         return "【本页四肢·硬约束·逐格逐角色核对】火柴肢＝正常人身体，只有四肢被画成黑细线＋黑圆球；严禁把整个人画成细棍火柴人（无躯干体积、头直接连手臂）。所有角色一律：①手＝肢端一颗实心纯黑圆球，无手指、手掌、指甲、指节、指缝与任何肉色；②手臂＝单根等粗纯黑细线；③露出的腿＝单根等粗纯黑细线，脚＝实心纯黑圆球；④鞋按设定颜色画成简化整块鞋形（不画鞋带、鞋底纹、鞋垫、袜子，不露肉色脚背脚趾）；⑤黑圆球就是裸手本身，不是黑手套/拳套/护腕/袖套，不得出现手套口、分指或手腕处的手套边缘线；⑥袖口以下必须是黑细线接黑球，裤脚裙摆以下必须是黑细线接黑球脚或纯黑鞋形，严禁把黑线埋进衣服里看不见，严禁画成袖子里的写实手臂或裹肉色腿的裤管；⑦黑球手不得停在眼睛、眉毛、脸颊正中：捂脸、擦泪、托脸、害羞挡脸时球停在脸部外侧或下巴下方、与眼睛留出空隙，严禁画在眼窝冒充眼睛/眼罩/墨镜，也不许两球并排压住上半张脸。下装长度按款式画全，唯一铁律是**布料以下不许夹肉色**：长裤（西裤/运动长裤/打底裤）可以一路包到鞋面（裤脚直接接黑球脚或纯黑鞋形），也可以收在踝上方露出黑细线腿，两种都合格，但裤脚与鞋、裤脚与黑线之间不得夹肉色脚踝或肉色小腿；绝不把裤脚截在大腿或膝上做出「裤管截断」的假腿；短裤到大腿中段；及膝裤/七分裤/灯笼裤/百慕大短裤到膝下或小腿中段，不许停在膝盖上、不许用「裤脚＋细长黑线小腿」冒充腿；短裙在膝上；到踝长裙与连衣裙到小腿下端或踝部，裙摆以下露黑细线腿接黑球脚。只有短装或剧情明确光腿时膝下才露黑线腿，且不得单独拉长。动作写「比划手语/伸手指/指向/摊手/握住」时，只用黑线手臂的角度与一颗黑球表达，不画任何手指或手掌细节。上下身纵向分配按【上下身比例·按画风头身比折算】：上衣下摆收在腰线附近、下装长度服从腰线，严禁靠压缩腿长或放大头部来容纳长衣服，全身入画时等比缩放整个人物。\n"

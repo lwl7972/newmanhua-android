@@ -1547,7 +1547,7 @@ private fun AssetsTab(
                                 }
                             },
                             modifier = Modifier.fillMaxWidth(),
-                        ) { Text("场景合集（${sceneChars.size} 处 · 逐张出图后拼接）") }
+                        ) { Text("场景合集（${sceneChars.size} 处 · 一次出图 2×2）") }
                     }
                 }
                 // 链接待下载：生成成功但当前网络取不回图的资产，点这里一次按链接重取（不重新出图、不再扣额度）
