@@ -39,20 +39,31 @@ object SceneSheet {
             if (sheets.isNotEmpty()) sheets.map { sh -> sh to pdd.scenes.filter { !it.isSheet && it.sheetId == sh.id } }
             else scenes.chunked(PER_SHEET).map { g -> null to g }
 
+        val alive = groups.filter { it.second.isNotEmpty() }
+        if (alive.size != groups.size) {
+            onProgress("跳过 ${groups.size - alive.size} 条没有成员的场景空合集资产（重解析后可清掉）")
+        }
         var done = 0
-        for ((i, gp) in groups.withIndex()) {
+        for ((i, gp) in alive.withIndex()) {
             val (sheet, members) = gp
-            if (members.isEmpty()) continue
-            val tag = if (groups.size > 1) "第 ${i + 1}/${groups.size} 张 · " else ""
+            val tag = if (alive.size > 1) "第 ${i + 1}/${alive.size} 张 · " else ""
             val prompt = buildPrompt(members, styleText)
             val refs = mutableListOf<String>()
             sceneRef?.let { if (refs.size < maxRefs) refs.add(it) }
             onProgress("${tag}场景合集出图：${members.size} 格一张（参考图 ${refs.size} 张，提示词 ${prompt.length} 字）")
-            val ref = generateImage(
-                provider, imageModel, SafetySoften.apply(prompt), "2K", "1:1", refs, "assets",
-                "sheet_scenes_${members.size}_$i",
-                onLog = { onProgress(it) },
-            )
+            val ref = try {
+                generateImage(
+                    provider, imageModel, SafetySoften.apply(prompt), "2K", "1:1", refs, "assets",
+                    "sheet_scenes_${members.size}_$i",
+                    onLog = { onProgress(it) },
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: DownloadFailedException) {
+                saveSheetPending(projectId, sheet, members, e.url, "scene")
+                onProgress("${tag}场景合集已生成、图片没取回来：链接已存（${e.url} 待下载），网络恢复后在资产页点「下载」补取，不重画、不扣额度")
+                continue
+            }
             val ids = members.map { it.id }.toSet()
             Store.update { d ->
                 val pdd = d.project(projectId)?.data ?: return@update

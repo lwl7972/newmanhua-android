@@ -35,20 +35,21 @@ object RoleSheet {
 
         val pdd = pd ?: return@withContext 0
         val sheets = pdd.characters.filter { it.isSheet }
+        // 只保留真有人可画的批次：空壳合集（成员已删/被并入别组）不算一张，
+        // 否则会出现「第 1/2 张」但第二张没有内容、跑空一次额度
+        val groups: List<Pair<com.newmanhua.app.model.Asset?, List<com.newmanhua.app.model.Asset>>> =
+            if (sheets.isNotEmpty()) sheets.map { sh ->
+                sh to pdd.characters.filter { !it.isSheet && it.sheetId == sh.id }
+            } else chars.chunked(PER_SHEET).map { null to it }
+        val alive = groups.filter { it.second.isNotEmpty() }
+        if (alive.size != groups.size) {
+            onProgress("跳过 ${groups.size - alive.size} 条没有成员的空合集资产（重解析后可清掉）")
+        }
         var done = 0
-        if (sheets.isNotEmpty()) {
-            for ((i, sheet) in sheets.withIndex()) {
-                val members = pdd.characters.filter { !it.isSheet && it.sheetId == sheet.id }
-                if (members.isEmpty()) continue
-                val tag = if (sheets.size > 1) "第 ${i + 1}/${sheets.size} 张 · " else ""
-                done += oneSheet(projectId, sheet, members, i, provider, imageModel, styleText, activeStyle, maxRefs, tag, onProgress, "whole")
-            }
-        } else {
-            val batches = chars.chunked(PER_SHEET)
-            for ((i, batch) in batches.withIndex()) {
-                val tag = if (batches.size > 1) "第 ${i + 1}/${batches.size} 张 · " else ""
-                done += oneSheet(projectId, null, batch, i, provider, imageModel, styleText, activeStyle, maxRefs, tag, onProgress, mode)
-            }
+        for ((i, gp) in alive.withIndex()) {
+            val (sheet, batch) = gp
+            val tag = if (alive.size > 1) "第 ${i + 1}/${alive.size} 张 · " else ""
+            done += oneSheet(projectId, sheet, batch, i, provider, imageModel, styleText, activeStyle, maxRefs, tag, onProgress, if (sheet != null) "whole" else mode)
         }
         onProgress("全部完成：$done/${chars.size} 个角色已更新")
         done
@@ -79,7 +80,8 @@ object RoleSheet {
         if (refs.isEmpty()) Store.stylePersonBlockUriOf(activeStyle)?.let { /* 只作为风格文字已够，勿传图 */ }
         onProgress("${tag}合集出图：${members.size} 个角色一张（参考图 ${refs.size} 张，提示词 ${prompt.length} 字）")
         // 用户口径：合集图失败不自动重试（重试会重复扣额度、也掩盖真实错误）；
-        // 一次失败就把上游返回的完整原文写进日志，由用户自己决定是否再点一次
+        // 一次失败就把上游返回的完整原文写进日志，由用户自己决定是否再点一次。
+        // 「图已生成、只是链接下不回来」不算失败：把链接存到资产上，用户点「下载」重取同一张，不重画不扣额度
         val sheetRef = try {
             generateImage(
                 provider, imageModel, SafetySoften.apply(prompt), "2K", "3:2", refs, "assets",
@@ -88,6 +90,10 @@ object RoleSheet {
             )
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
+        } catch (e: DownloadFailedException) {
+            saveSheetPending(projectId, sheet, members, e.url, "character")
+            onProgress("${tag}合集图已生成、图片没取回来：链接已存（待下载 ${e.url}），网络恢复后在资产页点「下载」补取，不重画、不扣额度")
+            return 0
         } catch (e: Exception) {
             onProgress("${tag}合集出图失败原文：${e.message ?: e.javaClass.simpleName}")
             throw e
@@ -277,5 +283,28 @@ object RoleSheet {
         val cropped = Bitmap.createBitmap(body, 0, y0, w, maxOf(2, y1 - y0))
         if (cropped !== body) body.recycle()
         return cropped
+    }
+}
+
+/** 合集图「生成成功但下载不回来」：把链接落在合集资产与全部成员上，status=pending，
+ *  用户在资产页点「下载 / 批量下载」即可用同一链接重取，不重新出图、不重复扣额度 */
+internal fun saveSheetPending(
+    projectId: String?,
+    sheet: com.newmanhua.app.model.Asset?,
+    members: List<com.newmanhua.app.model.Asset>,
+    url: String,
+    type: String,
+) {
+    val ids = members.map { it.id }.toSet()
+    Store.update { d ->
+        val pdd = d.project(projectId)?.data ?: return@update
+        val pool = if (type == "scene") pdd.scenes else pdd.characters
+        val target = sheet?.let { sh -> pool.firstOrNull { it.id == sh.id } }
+        val holders = if (target != null) listOf(target) + pool.filter { it.id in ids } else pool.filter { it.id in ids }
+        holders.forEach { t ->
+            t.pendingUrl = url
+            t.status = "pending"
+            t.error = "已生成，链接待下载"
+        }
     }
 }
