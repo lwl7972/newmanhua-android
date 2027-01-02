@@ -462,12 +462,8 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     // 资产层直接收成一条「角色合集」：全员描述逐人写在同一条资产的 anchor 里，配一张合集立绘图，
     // 不再拆成 N 个角色资产（分镜仍按名字取用，逐人描述照旧参与身份约束）
     val castSheets = if (characters.size >= 2) {
-        // 尾批只剩 1 人时不单独成一张合集（单人合集没有并排收益，还会多跑一次额度）：
-        // 并回上一批保持 6+1 以内的人数上限
-        (characters.chunked(RoleSheet.PER_SHEET).toMutableList().let { gs ->
-            if (gs.size > 1 && gs.last().size == 1) { gs[gs.size - 2] = gs[gs.size - 2] + gs.removeAt(gs.size - 1) }
-            gs
-        }).mapIndexed { b, group ->
+        // 尾批只剩 1 人时也照样单独成一条「角色合集（第N组 1 人）」——用户口径：单人合集保留
+        characters.chunked(RoleSheet.PER_SHEET).mapIndexed { b, group ->
             val sheetId = if (b == 0) "ch_sheet" else "ch_sheet_${b + 1}"
             group.forEach { it.merged = true; it.sheetId = sheetId }
             Asset(
@@ -504,11 +500,8 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     }
     // 场景同理收成一条「场景合集」：每处场景的描述逐条写在同一段里，配一张拼接合集图（逐张出图后 2 列拼接）
     val sceneSheets = if (scenes.size >= 2) {
-        // 尾批只剩 1 处时不单独成一张合集，并回上一批
-        (scenes.chunked(SceneSheet.PER_SHEET).toMutableList().let { gs ->
-            if (gs.size > 1 && gs.last().size == 1) { gs[gs.size - 2] = gs[gs.size - 2] + gs.removeAt(gs.size - 1) }
-            gs
-        }).mapIndexed { b, group ->
+        // 尾批只剩 1 处时也照样单独成一条「场景合集（第N组 1 处）」——与角色侧同一口径
+        scenes.chunked(SceneSheet.PER_SHEET).mapIndexed { b, group ->
             val sid = if (b == 0) "sc_sheet" else "sc_sheet_${b + 1}"
             group.forEach { it.merged = true; it.sheetId = sid }
             Asset(
