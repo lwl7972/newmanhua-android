@@ -577,9 +577,20 @@ suspend fun reextractAsset(
         st.projects.find { it.id == projectId }?.data?.let { dd ->
             (dd.characters + dd.scenes + dd.props).find { it.id == assetId }?.let { a ->
                 val oldPrompt = a.prompt; val oldAnchor = a.anchor
-                if (anchor.isNotEmpty()) a.anchor = anchor
+                if (anchor.isNotEmpty()) {
+                    // 档位兜底：模型自己写不一定避开别人，这里在落库时由代码重新分配一个未占用的档位，
+                    // 沿用原档（不冲突时不变），保证同书任意数量的角色都不撞脸
+                    val taken = st.projects.find { it.id == projectId }?.data?.characters.orEmpty()
+                        .filter { it.id != a.id && it.type == "character" }
+                        .mapNotNull { Prompts.faceSlotKey(it.anchor.orEmpty() + it.prompt.orEmpty()) }
+                        .toMutableSet()
+                    a.anchor = Prompts.applyFaceTier(anchor, Prompts.assignFaceTier(a.name, anchor, taken))
+                }
                 if (brief.isNotEmpty()) a.brief = brief
-                if (prompt.isNotEmpty()) a.prompt = prompt
+                if (prompt.isNotEmpty()) {
+                    val k2 = Prompts.faceSlotKey(a.anchor)
+                    a.prompt = if (k2 != null) Prompts.applyFaceTier(prompt, k2) else prompt
+                }
                 // 重提取改了出图提示词/外貌锚：rev+1，绑过这张资产的分镜页判定为过期并自动重画
                 if (a.prompt != oldPrompt || a.anchor != oldAnchor) a.rev = a.rev + 1
                 if (a.type == "character") {

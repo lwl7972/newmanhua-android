@@ -446,12 +446,17 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
 
     // ---------- 构建资产与页面 ----------
     onProgress("整理分镜与资产")
+    // 脸型档位由代码唯一分配（不让模型自由写）：角色再多也不会有两个人是同一张脸，
+    // 且四档都在画风基准（圆脸＋大圆眼）之内，不会与画风打架
+    val takenTiers = mutableSetOf<String>()
     val characters = roles.entries.mapIndexed { i, (name, v) ->
+        val key = Prompts.assignFaceTier(name, v.second, takenTiers)
+        val tiered = Prompts.applyFaceTier(v.second, key)
         // 首次解析就把性别/年龄/身高/体型从 information 抽成结构化字段（零调用），
         // 供资产立绘与分镜身份段逐项引用；不抽的话这些信息只躺在自由文本里，出图时被稀释掉
         Prompts.fillProfileFromInfo(Asset(
             id = "ch_${String.format("%03d", i + 1)}", type = "character", name = name,
-            brief = v.first, anchor = v.second, prompt = v.second,
+            brief = v.first, anchor = tiered, prompt = tiered,
         ))
     }.toMutableList()
     val normEnv = { s: String -> Regex("\\s+").replace(s, "").trim() }

@@ -2009,6 +2009,56 @@ object Prompts {
     }
 
     /** 资产重新提取提示词（逐字对齐 web buildAssetReextractMessages） */
+    // ---------- 脸型档位：由代码分配，保证同书角色不撞脸 ----------
+    /** 四档取值池：3×3×3×3 = 81 种组合。角色再多也不至于没位子可分，
+     *  而且全部是「画风基准（圆脸＋大圆眼）之内的小幅偏移」，不会与画风打架。 */
+    private val TIER_W = listOf("较基准略宽", "基准", "较基准略窄")
+    private val TIER_C = listOf("更圆更短", "基准", "略收")
+    private val TIER_D = listOf("略宽", "基准", "略窄")
+    private val TIER_E = listOf("略大", "基准", "略小")
+
+    fun faceTierSlots(): List<String> = TIER_W.flatMap { w ->
+        TIER_C.flatMap { c -> TIER_D.flatMap { d -> TIER_E.map { e -> "$w|$c|$d|$e" } } }
+    }
+
+    /** 从 anchor/prompt 里抽当前的档位键；抽不到返回 null */
+    fun faceSlotKey(text: String): String? {
+        fun pick(kw: String, vals: List<String>): String? {
+            for (v in vals) if (text.contains(kw + v)) return v
+            return null
+        }
+        val w = pick("脸宽", TIER_W) ?: return null
+        val c = pick("下巴", TIER_C) ?: return null
+        val d = pick("眼距", TIER_D) ?: return null
+        val e = pick("眼睛", TIER_E) ?: return null
+        return "$w|$c|$d|$e"
+    }
+
+    /** 给这个角色分配一个**未被占用**的档位：已写过且不与他人冲突就沿用，冲突则线性探测下一个空位。
+     *  角色多于 81 个时才会开始复用。 */
+    fun assignFaceTier(name: String, text: String, taken: MutableSet<String>, keepMine: Boolean = true): String {
+        val slots = faceTierSlots()
+        val cur = faceSlotKey(text)
+        if (keepMine && cur != null && cur !in taken) { taken.add(cur); return cur }
+        val start = (kotlin.math.abs(name.hashCode()) % slots.size + slots.size) % slots.size
+        for (k in slots.indices) {
+            val key = slots[(start + k) % slots.size]
+            if (key !in taken) { taken.add(key); return key }
+        }
+        return slots[start]
+    }
+
+    /** 把档位句写进 anchor：先剥掉原来那句（模型可能写了别的说法），再前置标准句，保证唯一且可抽 */
+    fun applyFaceTier(anchor: String, key: String): String {
+        val (w, c, d, e) = key.split("|").let { if (it.size == 4) it else listOf("基准", "基准", "基准", "基准") }
+        val parts = anchor.replace("\n", "。").split(Regex("[。；]")).map { it.trim() }.filter { it.isNotEmpty() }
+        val kept = parts.filter {
+            !(it.contains("基准") && (it.contains("脸宽") || it.contains("眼距") || it.contains("下巴") || it.contains("眼型")))
+        }
+        val line = "脸型与眼型在画风基准内（圆脸、大圆眼）：脸宽$w、下巴$c、眼距$d、眼睛$e"
+        return (listOf(line) + kept).joinToString("。") + "。"
+    }
+
     /** 从角色描述里抽出「脸宽/下巴/眼距/眼睛」四档，供重提取做撞档比对：
      *  只把别的角色那四个档位摆出来，模型才比对得上（塞整段 anchor 它看不出来撞没撞）。 */
     fun faceTierOf(text: String): String {
