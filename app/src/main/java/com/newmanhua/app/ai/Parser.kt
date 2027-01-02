@@ -132,6 +132,46 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     if (GenQueue.cancelRequested) throw IllegalStateException("已取消解析")
     onProgress("正在清除旧分镜与旧图片…")
     Store.clearProjectData(projectId)
+    // ---------- 全书人物清单：先锁名单，再分块解析 ----------
+    // 角色表原本以模型自由写的名字为主键：同一人被这块叫「美人」、那块叫「柳燕回」，就成了两条资产，
+    // 所以同一本书每次解析人数都不同。这里先全书抽一份「名字＋别名」表，后续块只许填细节、
+    // 按别名归到同一个名字，资产数量才稳定。
+    val castNames = mutableListOf<String>()
+    val castCanon = LinkedHashMap<String, String>()
+    fun castKey(s: String): String = Regex("[\\s（）()【】\\[\\]「」『』·.,，、;；:：]+").replace(s, "")
+    fun canonName(nm: String): String = castCanon[castKey(nm)] ?: nm
+    run {
+        val allLines = novel.split(Regex("\\r?\\n"))
+        val batches = allLines.chunked(500).take(6)
+        for ((bi, batch) in batches.withIndex()) {
+            try {
+                onProgress("抽取全书人物清单（第 ${bi + 1}/${batches.size} 批）")
+                val numbered = batch.mapIndexed { i, ln -> "${bi * 500 + i + 1}|$ln" }.joinToString("\n")
+                val raw = retryRateLimit(3, onProgress, retryNonRateLimit = true, providerId = provider.id) {
+                    chat(provider, chatModel, Prompts.buildCastListMessages(numbered, ""), 2048, temperature = 0.0)
+                }
+                val obj = Prompts.extractJson(raw)
+                for (r in (obj["roles"] as? JsonArray ?: JsonArray(emptyList()))) {
+                    val o = r as? JsonObject ?: continue
+                    val nm = str(o["name"]).trim()
+                    if (nm.isEmpty()) continue
+                    if (castNames.none { it == nm }) castNames.add(nm)
+                    val k = castKey(nm)
+                    if (k.isNotEmpty()) castCanon.putIfAbsent(k, nm)
+                    for (al in strList(o["aliases"])) {
+                        val ka = castKey(al)
+                        if (ka.isNotEmpty()) castCanon.putIfAbsent(ka, nm)
+                    }
+                }
+            } catch (e: Exception) {
+                onProgress("人物清单第 ${bi + 1} 批抽取失败（不影响解析）：${e.message?.take(100)}")
+            }
+        }
+        if (castNames.isNotEmpty())
+            onProgress("全书人物清单已锁定 ${castNames.size} 人：${castNames.joinToString("、")}")
+        else onProgress("人物清单为空，按逐块识别（同人异名可能仍会拆条）")
+    }
+
     // 分块参数与 web 一致：固定 2400 字 / 48 行软切、3600 字 / 72 行硬切（不用 provider 自定义值）
     val chunks = s2cChunkLines(novel.split(Regex("\r?\n")))
     onProgress("S2C 分块解析（共 ${chunks.size} 块）")
@@ -146,6 +186,10 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     val roles = LinkedHashMap<String, Pair<String, String>>() // name -> occupation to information
     val envs = LinkedHashMap<String, String>()
     val shots = mutableListOf<Triple<String, List<String>, String>>() // text, role, cname
+    /** 与 shots 一一对应的「块索引:块内编号」：场景资产按编号建立，不再靠名字字面匹配，
+     *  否则「咖啡馆 日 内」与「咖啡馆 白天 内」写法差一点，整条场景就会被丢掉 */
+    val shotCnums = mutableListOf<String>()
+    val envCnums = LinkedHashMap<String, MutableSet<String>>()
     // 原文唯一权威：逐块核对原文行是否全部进入 storyboard，避免输出截断被 repairTruncatedJson 静默补全后丢内容
     var totalSourceLines = 0
     var totalCoveredLines = 0
@@ -196,7 +240,7 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         val lines = text.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
         val known = roles.map { (name, v) -> Prompts.S2CKnownRole(name, v.first, v.second) }
         val knownEnvs = envs.map { it.key to it.value }
-        val msgs = Prompts.buildS2CMessages(idx, text, known, styleText, d.bannedWords, maxShotLines, knownEnvs, splitNote)
+        val msgs = Prompts.buildS2CMessages(idx, text, known, styleText, d.bannedWords, maxShotLines, knownEnvs, splitNote, castNames = castNames)
         var lastParsed: JsonObject? = null
         var missRetry = 0
         val parsed = try {
@@ -244,7 +288,7 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         if (missing.isNotEmpty()) onProgress("S2C 第 ${ci + 1}/${chunks.size} 块按原文补建 ${missing.size} 行")
         for (r in (obj["roles"] as JsonArray)) {
             val item = r as? JsonObject ?: continue
-            val nm = str(item["role"])
+            val nm = canonName(str(item["role"]))
             if (nm.isEmpty()) continue
             val occ = str(item["occupation"])
             val info = str(item["information"])
@@ -262,7 +306,9 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
             val item = e as? JsonObject ?: continue
             val nm = str(item["cname"])
             if (nm.isEmpty()) continue
-            cnameByNum[str(item["cnum"])] = nm
+            val cno = str(item["cnum"])
+            cnameByNum[cno] = nm
+            envCnums.getOrPut(nm) { mutableSetOf() }.add("$ci:$cno")
             val text = str(item["text"])
             val prev = envs[nm]
             if (prev == null || prev.length < text.length) envs[nm] = text
@@ -291,9 +337,10 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         }
         for ((_, item) in orderedItems.sortedWith(compareBy<Pair<Int, JsonObject>> { it.first })) {
             val text = str(item["text"])
-            val roleList = strList(item["role"])
+            val roleList = strList(item["role"]).map { canonName(it) }
             val key = str(item["cnum"])
             shots.add(Triple(text, roleList, cnameByNum[key] ?: key))
+            shotCnums.add("$ci:$key")
         }
     }
 
@@ -542,8 +589,12 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     val allChars = (castSheets + characters).toMutableList()
     val normEnv = { s: String -> Regex("\\s+").replace(s, "").trim() }
     val usedNorm = shots.map { normEnv(it.third) }.filter { it.isNotEmpty() }.toSet()
+    // 场景保底：只要这一处场景在分镜里被某个编号引用过，就建资产——名字写法不一致也不再整条丢掉
+    val usedCnums = shotCnums.toSet()
     val envNames = envs.keys.toList()
-    val scenes = envNames.filter { normEnv(it) in usedNorm }.mapIndexed { _, name ->
+    val scenes = envNames.filter { nm ->
+        normEnv(nm) in usedNorm || envCnums[nm].orEmpty().any { it in usedCnums }
+    }.mapIndexed { _, name ->
         val idx = envNames.indexOf(name)
         Asset(
             id = "sc_${String.format("%03d", idx + 1)}", type = "scene", name = name,

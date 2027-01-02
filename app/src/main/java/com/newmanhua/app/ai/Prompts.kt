@@ -332,8 +332,14 @@ object Prompts {
         maxLines: Int,
         knownEnvs: List<Pair<String, String>>,
         splitNote: String = "",
+        castNames: List<String> = emptyList(),
     ): List<JsonObject> {
         val ml = maxOf(1, minOf(9, maxLines))
+        // 全书人物总表：块内出现的人只能从这份名单里取名，同人异名一律归并
+        val castBlock = if (castNames.isNotEmpty())
+            "\n【本书人物总表·名字只能从这里取】" + castNames.joinToString("、") +
+                "。本块出现的人物必须逐字沿用上表里的名字；同一个人的别称、绰号、亲属称谓（如「美人」「小四」「那个黄毛」）一律归到表里对应的那个人，**绝对不许为同一个人另建一条**；上表里确实没有、且本块首次出场的新人物，才允许新增一条，新增也按表里同样的写法起名，并尽量用原文里已有的称呼。"
+        else ""
         val knownBlock = if (knownRoles.isNotEmpty())
             "\n\n【已确立角色表·形象沿用】前文块已确立以下角色，本块再次出现时严禁改写其外貌形象（information 与表中一致，可补充本块新出现的细节）：\n" +
                 knownRoles.joinToString("\n") { "· ${it.name}（${it.occupation.ifEmpty { "职业未知" }}）：${it.information}" } +
@@ -347,7 +353,7 @@ object Prompts {
         val system = "你是漫画分镜解析引擎。把小说文本块转换为漫画分镜 JSON，只输出一个 JSON 对象——禁止解释、禁止 markdown 代码块、禁止多余文字。\n" +
             "输出结构：\n" +
             "{\"roles\":[{\"num\":1,\"role\":\"角色名\",\"occupation\":\"职业\",\"information\":\"外貌详细描述\"}],\"environment\":[{\"cnum\":\"1\",\"cname\":\"场景名 时间 内/外\",\"text\":\"场景环境描述\"}],\"storyboard\":[{\"num\":1,\"text\":\"原文行\",\"role\":[\"角色名\"],\"cnum\":1}]}\n\n" +
-            "【roles 规则】本块出现（有台词或动作）的所有角色，第一人称叙述者记为「我」。num 从 1 连续编号。occupation 一两个词（如 大学生/医生）。information 一整段，是角色设定图的唯一依据：$CHAR_PROFILE_RULE 禁止只写性格或一句话带过。" + knownBlock + "\n" +
+            "【roles 规则】本块出现（有台词或动作）的所有角色，第一人称叙述者记为「我」。num 从 1 连续编号。occupation 一两个词（如 大学生/医生）。information 一整段，是角色设定图的唯一依据：$CHAR_PROFILE_RULE 禁止只写性格或一句话带过。" + castBlock + knownBlock + "\n" +
             "【environment 规则】本块实际画到的场景才各建一条——只在叙述/台词里提到、没有画面呈现的地点不建。cname =「地点 日/夜 内/外」（如「食堂 日 内」）；text 一整段环境描述（建筑陈设、物件、光线、氛围），供场景图绘制。【场景归并（严格控制场景总数）】① 同一地点的叫法必须前后统一，一个地点只允许一个 cname；② 同一地点的不同时段默认合并为一个场景，把时段光线差异写进 text（如「白天明亮喧闹，夜晚路灯昏暗」），仅当不同时段的画面氛围对剧情是关键差异（如同一条街的白天与夜晚完全两种基调）才拆成两条；③ 近似地点能并则并（球场与球场边是同一处、街道与小区道路若为同一沿线也并），拿不准时沿用更具体的名字。\n" +
             "【storyboard 规则】把本块原文行按画面时刻分组，每条最多 $ml 行：仅当相邻行属于同一视觉瞬间/同一动作节拍才并成一条，否则一行一条。【硬性铁律】严禁把同一行原文从中间拆成两半——台词「…」、心声【…】与普通叙述行都必须整行保留，一行只能出现在一条分镜里。text 逐字保留原文（含【心声】「对话」与标点，行之间用换行符连接），严禁改写、概括、增删，严禁把不同时刻的行并进一条；role 列出该画面出现的角色名（必须是 roles 里已有的名字）；cnum 为该画面所在场景的编号。场景切换、时间跳跃必须另起新条目；同一场景内的重要动作节拍也要拆条，宁细勿粗。" + knownEnvsBlock +
             "\n【role 与心声归属（最高优先级）】role 按「画面主体优先」排序：谁的动作/表情主导这一格，谁排第一；角色只填本格画面里真正出现的人（可 1~3 人），不出现的角色不要填。【心声格】含【】心声的行，role 第一位必须是**这段心声的发出者**——若原文设定「我」能听到某人的心声，【】里用「她/这小模样」第三人称指代「我」或以「我」自称说要帮「她」的内容，都属于被听到心声的那个人（如男主），role 第一位就填他，而不是叙述者「我」；只有叙述者本人亲历的心理才填「我」。心声发出者不确定时，优先按该行前后紧接着的动作主语判定。\n" +
@@ -368,6 +374,30 @@ object Prompts {
     data class S2CKnownRole(val name: String, val occupation: String, val information: String)
 
     /** 全局资产名称归一：把 S2C 逐块自由命名的角色/场景收束到稳定清单，消除同一小说多次解析资产数波动 */
+    /** 全书人物清单（解析前跑一次）：只出「名字 + 别名 + 首次出现的原文行」，不写任何外貌。
+     *  起因：逐块解析时角色表以模型自由写的名字为主键，同一人被这块叫「美人」、那块叫「柳燕回」、
+     *  再一块叫「小四」，就成了三条资产，所以同一本书每次解析出来的人数都不一样。
+     *  先锁一份名单，后续块只许填细节、按别名归到同一个名字，资产数才稳定。 */
+    fun buildCastListMessages(numberedText: String, rangeNote: String): List<JsonObject> {
+        val system = buildString {
+            append("你是小说人物清单校对引擎。只输出一个 JSON 对象，禁止解释、禁止 markdown 代码块。\n")
+            append("输出结构：{\"roles\":[{\"name\":\"标准名字\",\"aliases\":[\"别名1\",\"别名2\"],\"first\":\"首次出现的原文行\"}],\"envs\":[{\"name\":\"地点 日/夜 内/外\",\"first\":\"首次出现的原文行\"}]}\n")
+            append("【roles 规则】只列真正有台词、有动作、或被人反复提到的角色，一笔带过的路人不要列。第一人称叙述者记为「我」。**同一个人只准出一条**：选最常用的称呼作 name，其余叫法（绰号、亲属称谓、真名、代词性的叫法如「美人」「小四」「那个黄毛」）全放进 aliases；拿不准是不是同一个人时，合并成一条并在 aliases 里放两种叫法，宁可合并也不要拆成两条。\n")
+            append("【first 规则】first 必须是原文里逐字存在的一行（不改写、不概括、不加书名号），用来给名字定位；同一角色多行取最早出现的那一行。\n")
+            append("【envs 规则】只列有实际画面呈现的地点，一个地点一条；同一地点的不同时段合并成一条，把时段写进 name（如「咖啡馆 日 内」）。\n")
+            append("不要写任何外貌、性格、服装、年龄——这份表只定名字。")
+        }
+        val user = buildString {
+            append(rangeNote)
+            append("\n【原文（每行开头的数字是行号）】\n")
+            append(numberedText)
+        }
+        return listOf(
+            JsonObject(mapOf("role" to JsonPrimitive("system"), "content" to JsonPrimitive(system))),
+            JsonObject(mapOf("role" to JsonPrimitive("user"), "content" to JsonPrimitive(user))),
+        )
+    }
+
     fun buildAssetNormalizeMessages(
         roleLines: List<String>,
         envLines: List<String>,
