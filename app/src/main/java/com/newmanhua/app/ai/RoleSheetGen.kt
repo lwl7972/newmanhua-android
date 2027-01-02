@@ -79,13 +79,13 @@ object RoleSheet {
         onProgress: (String) -> Unit,
         mode: String,
     ): Int {
-        val prompt = buildPrompt(members, styleText, personSample != null)
         val refs = mutableListOf<String>()
         // 挂「人物画法样张」：实测不挂时纯靠画风文字，整张会漂成 7~8 头身写实美型厚涂（与画风完全不同源）；
         // 挂上后画法能锁住。为避免再出现「全员变同款裙装女生」，提示词里同时写死
         // 「样张只取画法、示例人物不是本作任何角色、性别服装一律按各段文字」
         val personSample = Store.stylePersonBlockUriOf(activeStyle)
         personSample?.let { if (refs.size < maxRefs) refs.add(it) }
+        val prompt = buildPrompt(members, styleText, personSample != null)
         for (a in members) {
             if (refs.size >= maxRefs) break
             a.image?.let { ImageRepo.dataUriForRef(it) }?.let { refs.add(it) }
