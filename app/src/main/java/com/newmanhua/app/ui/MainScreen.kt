@@ -56,6 +56,7 @@ import com.newmanhua.app.ai.downloadAllPendingPages
 import com.newmanhua.app.ai.downloadPendingPage
 import com.newmanhua.app.ai.downloadPendingAsset
 import com.newmanhua.app.ai.generateAssetImage
+import com.newmanhua.app.ai.RoleSheet
 import com.newmanhua.app.ai.generatePagesBatch
 import com.newmanhua.app.ai.GenQueue
 import com.newmanhua.app.ai.Prompts
@@ -1497,6 +1498,22 @@ private fun AssetsTab(
                     Button(onClick = { confirmBatch = true }, enabled = assets.isNotEmpty(), modifier = Modifier.weight(1f)) {
                         Text("批量生成资产图")
                     }
+                }
+                val sheetChars = assets.filter { it.type == "character" }
+                if (sheetChars.size >= 2) {
+                    OutlinedButton(
+                        onClick = {
+                            runTask("全部角色一张图") { p ->
+                                val n = RoleSheet.generate(tabProjectId) { msg -> onProgress(msg) }
+                                onRefresh()
+                                onNotify(
+                                    if (n > 0) "合集图已出：$n 个角色一次更新（每人裁成独立立绘）"
+                                    else "合集图没有产出，看日志"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("全部角色一张图（${sheetChars.size} 人 · 一次出图后等分裁切）") }
                 }
                 // 链接待下载：生成成功但当前网络取不回图的资产，点这里一次按链接重取（不重新出图、不再扣额度）
                 if (pendingAll > 0) {
