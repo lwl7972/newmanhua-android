@@ -553,7 +553,10 @@ suspend fun reextractAsset(
             "\n\n【资产提取范围·最高优先级】输入文本每行开头的数字是句子编号。分页规则：每格对应 1 句、每页 1~$mp 格，前 100 页最远覆盖到前 $upper 句。只提取在这前 $upper 句范围内出现过的角色/场景/道具：范围内出现的（哪怕只出现一两次）都要列出，宁多勿漏；第 $upper 句之后才出现的资产一律不要提取——那之后的剧情不会生成分镜，其中的人和物不会被绘制。人物表 people、造型时间线与例外句也只描述范围内的出场与换装。主次（major/minor）由系统按原文出现次数统一判定，你无需判断。"
         numberedText to note
     }
-    val msgs = Prompts.buildAssetReextractMessages(numbered, asset, styleText, d.bannedWords, rangeNote)
+    val msgs = Prompts.buildAssetReextractMessages(
+        numbered, asset, styleText, d.bannedWords, rangeNote,
+        peers = d.characters.filter { it.id != asset.id && it.type == "character" },
+    )
     val obj = retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
         onProgress("重新提取「${asset.name}」设定")
         val raw = chat(provider, chatModel, msgs, provider.maxTokens ?: settings.maxTokens, temperature = 0.6)
