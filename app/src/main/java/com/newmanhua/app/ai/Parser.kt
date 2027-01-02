@@ -192,11 +192,11 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
 
     /** 解析一块（可递归拆半）：整块重试 1 次仍漏行 → 把这块按行对半拆成两块分别重解，再合并。
      *  子块只有一半长度，输出不再撞上限；比「整块反复重跑」省额度、也不再靠按原文补建丢描述。 */
-    suspend fun parseChunk(idx: Int, text: String, depth: Int): JsonObject {
+    suspend fun parseChunk(idx: Int, text: String, depth: Int, splitNote: String = ""): JsonObject {
         val lines = text.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
         val known = roles.map { (name, v) -> Prompts.S2CKnownRole(name, v.first, v.second) }
         val knownEnvs = envs.map { it.key to it.value }
-        val msgs = Prompts.buildS2CMessages(idx, text, known, styleText, d.bannedWords, maxShotLines, knownEnvs)
+        val msgs = Prompts.buildS2CMessages(idx, text, known, styleText, d.bannedWords, maxShotLines, knownEnvs, splitNote)
         var lastParsed: JsonObject? = null
         var missRetry = 0
         val parsed = try {
@@ -222,8 +222,14 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         if (missing.isEmpty() || depth >= 2 || lines.size < 6) return parsed
         val mid = lines.size / 2
         onProgress("S2C 第 ${idx + 1} 块漏 ${missing.size} 行 → 对半拆开分别重解（第${depth + 1}层）")
-        val half1 = parseChunk(idx, lines.subList(0, mid).joinToString("\n"), depth + 1)
-        val half2 = parseChunk(idx, lines.subList(mid, lines.size).joinToString("\n"), depth + 1)
+        val half1 = parseChunk(
+            idx, lines.subList(0, mid).joinToString("\n"), depth + 1,
+            "这是原第 ${idx + 1} 块的前半段（原文第 1~$mid 行）。",
+        )
+        val half2 = parseChunk(
+            idx, lines.subList(mid, lines.size).joinToString("\n"), depth + 1,
+            "这是原第 ${idx + 1} 块的后半段（原文第 ${mid + 1}~${lines.size} 行），前半段已单独解析完成。",
+        )
         return mergeParsed(half1, half2)
     }
 
