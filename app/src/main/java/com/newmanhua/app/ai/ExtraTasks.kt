@@ -918,7 +918,7 @@ suspend fun generateSampleReplicate(styleId: String, mode: String, onProgress: (
     val path = try {
         retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
             generateImage(provider, model, prompt, settings.imageSize, if (mode == "scene") "3:2" else "3:4",
-                listOf(ref), "styles", "rep_${mode}_${style.id}_${style.name}")
+                listOfNotNull(ref), "styles", "rep_${mode}_${style.id}_${style.name}")
         }
     } catch (e: DownloadFailedException) {
         onProgress("样张已生成，但图片链接当前取不到：${e.url}")
