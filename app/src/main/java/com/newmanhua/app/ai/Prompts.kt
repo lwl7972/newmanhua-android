@@ -2357,6 +2357,16 @@ object Prompts {
 
     /** 单人立绘的比例与五官硬约束：画风卡里「头身比 4 头身、鼻子省略、嘴为短弧」这些句子在长卡里权重太低，
      *  实测直接被画成 5~6 头身写实成人＋写实小眼，必须紧贴版式段用可量的数值重述一遍 */
+    /** 立绘表现力：白底单人是「画法锚」但更是角色卡，用户口径「每个角色资产要好看、符合小说画风与内容」。
+     *  此前只写「居中站直、纯白底、不许投影」，模型一律给证件照式僵立＋同一张空白脸，角色看不出身份气质。
+     *  这里只加姿态/神情/完成度/可辨识特征，不改设定、不加剧情外道具，火柴肢仍是黑细线＋实心黑球。 */
+    private const val ASSET_BEAUTY_RULE =
+        "【立绘表现力·好看但不改设定·最高优先级】①姿态—自然的三分之四侧身站姿：肩线略转、重心压在一条腿上、两脚前后错开半步、手臂自然下垂或一手轻扶衣摆/插兜，禁止笔直僵立的证件照姿势，也禁止大幅剧情动作；" +
+        "②神情—按设定年龄与性格给一个明确表情（视线方向、嘴角、眉眼），不许所有角色同一张空白呆滞脸；" +
+        "③完成度—亮面、暗面、高光齐全，服装按材质分开画（布褶、皮革高光、金属反光、针织纹理），设定里写明的发型发饰、眼镜、疤痕、制服与随身物逐件画出，缺一件即不合格，发梢与衣摆带轻微动势；" +
+        "④只许脚下一小片淡接触阴影，其余背景仍纯白、无渐变无色罩；" +
+        "⑤不许为好看添加剧情外的道具、武器、宠物、花瓣、光斑、边框，不许把服装升格成礼服，火柴肢体系四肢仍是黑细线接实心黑球。判定：脸与衣服要一眼看出这个角色的身份与气质，僵直站立或空白脸即重画。\n"
+
     fun portraitPropLine(style: String): String {
         val r = headCountRange(style) ?: return ""
         val n = r.second
@@ -2385,7 +2395,7 @@ object Prompts {
             val proportionRule = bodyProportionRule(style, costume = "", minHeads = characterMinHeads("$anchor $desc ${asset.brief.orEmpty()}"))
             val decorTail = "\n\n【成图自检·服装款式·最后执行】核对剪裁轮廓：领型、袖型、衣长、下装类型、腰线位置是否与角色设定的款式一致；画风的装饰密度只允许把材质画细（织纹、缝线、刺绣针脚、纽扣、蕾丝与缎带层数），不得据此加蕾丝大领、裙撑、束腰、披帛、肩章、长手套或把长裤改成裙。轮廓与设定不一致就重画。"
             if (!sheet) {
-                return "$SINGLE_OUTFIT_RULE${fallbackOutfitRule(asset, style)}${proportionRule}${sysStyleRules(style, forPage = false)}${limbHardLine(style)}\n${mixedStyleRule(style, "全身")}${portraitPropLine(style)}【单人白底立绘·版式·最高优先级】整张图只画这一个角色的一张全身正面立绘，居中竖构图，头顶留白约 8%、脚底到画布底部留白，人物完整入画不裁切；背景必须是纯白（#FFFFFF）纯色，至多带极淡米白倾向（不深于 #FAF7F2），没有任何渐变、色罩、纹理、投影、地面线、光圈或场景元素，最多允许脚下一小片极淡的接触阴影；背景严禁发灰、发黄成米黄纸色。严禁出现第二个人物、镜像分身、多视图（正面/侧面/背面并列）、分区框、色卡、文字标注、气泡或任何说明文字。角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}高清细节。$NO_TEXT$decorTail$QUALITY_SHARP_RULE${FACE_EYE_RULE}${ballExposedRule(style)}${quantRule(style)}$STYLE_VS_CHARACTER_RULE"
+                return "$SINGLE_OUTFIT_RULE${fallbackOutfitRule(asset, style)}${proportionRule}${sysStyleRules(style, forPage = false)}${limbHardLine(style)}\n${mixedStyleRule(style, "全身")}${portraitPropLine(style)}【单人白底立绘·版式·最高优先级】整张图只画这一个角色的一张全身立绘（正面或微侧三分之四，脸朝镜头），居中竖构图，头顶留白约 8%、脚底到画布底部留白，人物完整入画不裁切；背景必须是纯白（#FFFFFF）纯色，至多带极淡米白倾向（不深于 #FAF7F2），没有任何渐变、色罩、纹理、投影、地面线、光圈或场景元素，最多允许脚下一小片极淡的接触阴影；背景严禁发灰、发黄成米黄纸色。严禁出现第二个人物、镜像分身、多视图（正面/侧面/背面并列）、分区框、色卡、文字标注、气泡或任何说明文字。$ASSET_BEAUTY_RULE角色外貌设定：$anchor。统一画风：$style。${faceConsistencyRule(style)}高清细节。$NO_TEXT$decorTail$QUALITY_SHARP_RULE${FACE_EYE_RULE}${ballExposedRule(style)}${quantRule(style)}$STYLE_VS_CHARACTER_RULE"
             }
             val extraRules = listOf(mixedSheetRule(style), faceConsistencyRule(style)).filter { it.isNotBlank() }.joinToString("\n")
             val head = if (stick.isNotBlank() || extraRules.isNotBlank() || proportionRule.isNotBlank())
