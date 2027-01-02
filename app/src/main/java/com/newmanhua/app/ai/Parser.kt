@@ -107,8 +107,10 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
 
     // ---------- S2C 分块 ----------
     // 块大小直接影响截断率：每块都要把原文逐行回显进 storyboard，块越大输出越容易撞上限。
-    // 实测 2400 字/48 行时常「漏原文 1~5 行」并整块重跑（等于白烧一次请求），缩到 1600 字/32 行后基本一次过
-    fun s2cChunkLines(lines: List<String>, softChars: Int = 1600, softLines: Int = 32, hardChars: Int = 2600, hardLines: Int = 54): List<String> {
+    // 实测（2027-01-03，新契约「块内只认人、不写形貌」）：1600 / 1885 / 2357 字块各跑 2 次，漏行全为 0，
+    // 2357 字块输出 4936~5998 字才到一半额度。旧契约同块要 2918 字输出（其中大半是重复写形貌），
+    // 所以软切放到 2000 字 / 40 行、硬切 2800 字 / 56 行：块数约减 1/4，撞上限的重跑跟着少。
+    fun s2cChunkLines(lines: List<String>, softChars: Int = 2000, softLines: Int = 40, hardChars: Int = 2800, hardLines: Int = 56): List<String> {
         val chunks = mutableListOf<String>()
         val buf = mutableListOf<String>()
         var chars = 0
@@ -141,6 +143,9 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     // 行号锚定：原文行号 → 这一行里被写到的角色标准名。同一行可能写到多个人（「婆婆带着小姑子来了」），
     // 所以一个行号可以挂多个名字；锚定只在「该行只有一个角色、且行内没出现新名字」时判为同一个人。
     val castFirstLine = LinkedHashMap<String, Int>()
+    // 角色形貌档案：清单锁定名单后全书定稿一次（名字 → 职业 to 形貌），逐块 S2C 不再写档案，
+    // 只从这里取——同一个人的服装只剩一套，也不会再把 350 字塞进每块的输出里撞上限
+    val roleProfiles = LinkedHashMap<String, Pair<String, String>>()
     // 别名 → 认领它的名字集合：只有一个名字认领才归并；被两人认领（实测「第三个」同时被驻唱和柳燕回认领）
     // 说明该叫法指向不唯一，不归并，避免把 A 的段落错配成 B
     val aliasOwners = HashMap<String, MutableSet<String>>()
@@ -236,13 +241,91 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
             }
             for ((k, v) in extra) castCanon.putIfAbsent(k, v)
         }
+        // ---------- 角色形貌档案：名单锁定后全书定稿一次 ----------
+        // 档案从「每块 S2C 各写一遍」改成「全书一次」，好处有三：
+        // ① 同一个人只会有一套服装，不会这块写长发男、那块写红衣女；
+        // ② 每块输出省掉 N×350 字，1600 字原文的块不再因此撞上限被截断；
+        // ③ 出图用的档案与解析分块彻底解耦，改档案不用重跑解析。
+        if (castNames.isNotEmpty()) {
+            val numberedAll = allLines.mapIndexed { i, ln -> "${i + 1}|$ln" }.joinToString("\n")
+            fun rowsFor(names: List<String>) = names.map { nm ->
+                val ln = castFirstLine[nm]
+                Triple(nm, "", if (ln != null && ln in allLines.indices) allLines[ln].trim() else "")
+            }
+            suspend fun profileChat(msgs: List<JsonObject>): String? {
+                for (mt in intArrayOf(8192, 4096)) {
+                    val r = runCatching {
+                        retryRateLimit(3, onProgress, retryNonRateLimit = true, providerId = castProvider.id) {
+                            onProgress("生成角色形貌档案（maxTokens=$mt）")
+                            chat(castProvider, castModel, msgs, mt, temperature = 0.0)
+                        }
+                    }
+                    if (r.isSuccess) return r.getOrNull()
+                    onProgress("角色档案调用失败（$mt）：${r.exceptionOrNull()?.message?.take(70)}")
+                }
+                return null
+            }
+            fun harvest(o: JsonObject?) {
+                val arr = o?.get("profiles") as? JsonArray ?: return
+                for (p in arr) {
+                    val po = p as? JsonObject ?: continue
+                    val nm = str(po["name"]).trim()
+                    if (nm.isEmpty()) continue
+                    val canon = canonName(nm)
+                    if (canon.isEmpty() || castNames.none { it == canon }) continue
+                    val info = str(po["information"]).trim()
+                    if (info.isEmpty()) continue
+                    val occ = str(po["occupation"]).trim()
+                    val prev = roleProfiles[canon]
+                    // 只留最长的一份：补跑遍可能只写摘要，别用短的盖掉长的
+                    if (prev == null || info.length > prev.second.length) roleProfiles[canon] = occ to info
+                }
+            }
+            try {
+                harvest(Prompts.extractJson(profileChat(Prompts.buildProfileMessages(rowsFor(castNames), numberedAll)).orEmpty()))
+                val miss0 = castNames.filter { roleProfiles[it] == null }
+                if (miss0.isNotEmpty()) {
+                    onProgress("档案缺 ${miss0.size} 人（${miss0.joinToString("、")}），补跑一遍")
+                    harvest(Prompts.extractJson(profileChat(Prompts.buildProfileMessages(rowsFor(miss0), numberedAll)).orEmpty()))
+                }
+                var still = castNames.filter { roleProfiles[it] == null }
+                // 批量仍缺 → 逐人单独跑（输出短、成功率高）：只在这条异常路径上多花几次额度，
+                // 不然缺一个人就得整块回退成「靠名字猜服装」
+                if (still.isNotEmpty()) {
+                    onProgress("档案仍缺 ${still.size} 人，改为逐人单独生成")
+                    for (nm in still.take(20)) {
+                        try {
+                            harvest(Prompts.extractJson(
+                                profileChat(Prompts.buildProfileMessages(rowsFor(listOf(nm)), numberedAll)).orEmpty()
+                            ))
+                        } catch (_: Exception) { }
+                    }
+                    still = castNames.filter { roleProfiles[it] == null }
+                }
+                if (roleProfiles.isEmpty()) onProgress("角色档案未生成，逐块解析时按原文兜底")
+                else onProgress("角色档案已定稿 ${roleProfiles.size}/${castNames.size} 人" +
+                    (if (still.isNotEmpty()) "，缺 ${still.joinToString("、")}" else ""))
+            } catch (e: Exception) {
+                onProgress("角色档案解析失败（不影响解析）：${e.message?.take(80)}")
+            }
+        }
         if (castNames.isNotEmpty())
             onProgress("全书人物清单已锁定 ${castNames.size} 人：${castNames.joinToString("、")}")
         else onProgress("人物清单为空，按逐块识别（同人异名可能仍会拆条）")
     }
 
-    // 分块参数与 web 一致：固定 2400 字 / 48 行软切、3600 字 / 72 行硬切（不用 provider 自定义值）
-    val chunks = s2cChunkLines(novel.split(Regex("\r?\n")))
+    // 分块大小按服务商能力自适应：Agnes／商汤自带 parseChunkChars（800 字），它们的上下文按 token 算极膨胀
+    // （实测 novel3 1885 字原文要 6783 prompt token），按 1600 字切必然漏行；灵科没配走 2000 字
+    // （实测新契约下 2357 字块连跑 2 次漏行 0）。用户没配就取 2000，配了就以配置为准。
+    val softChars = provider.parseChunkChars?.takeIf { it in 200..2800 } ?: 2000
+    val chunks = s2cChunkLines(
+        novel.split(Regex("\r?\n")),
+        softChars = softChars,
+        softLines = (softChars / 50).coerceAtLeast(12),
+        hardChars = (softChars * 1.4).toInt(),
+        hardLines = ((softChars * 1.4) / 50).toInt().coerceAtLeast(16),
+    )
+    if (provider.parseChunkChars != null) onProgress("按服务商配置分块：每块约 ${softChars} 字")
     onProgress("S2C 分块解析（共 ${chunks.size} 块）")
     fun checkCancel() {
         if (GenQueue.cancelRequested) throw IllegalStateException("已取消解析（未开始的分块/批次跳过）")
@@ -387,8 +470,10 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
                     }
                 }
             }
-            val occ = str(item["occupation"])
-            val info = str(item["information"])
+            // 形象档案取全书定稿的那一份；本块若仍写了 information（模型习惯或档案缺失），只当补漏，
+            // 绝不让后写的块把已定稿的服装覆盖掉
+            val occ = str(item["occupation"]).ifEmpty { roleProfiles[nm]?.first.orEmpty() }
+            val info = roleProfiles[nm]?.second?.takeIf { it.isNotEmpty() } ?: str(item["information"])
             val prev = roles[nm]
             if (prev == null) roles[nm] = occ to info
             else {
