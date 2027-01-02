@@ -378,11 +378,107 @@ object Prompts {
      *  起因：逐块解析时角色表以模型自由写的名字为主键，同一人被这块叫「美人」、那块叫「柳燕回」、
      *  再一块叫「小四」，就成了三条资产，所以同一本书每次解析出来的人数都不一样。
      *  先锁一份名单，后续块只许填细节、按别名归到同一个名字，资产数才稳定。 */
+    // ---------- 场景名归一 ----------
+    // 同一处地点在不同块里常被写成不同样子：「车库」「家里的车库」「地库」，
+    // 「白天/清晨/日」「晚上/深夜/夜」，「室内/屋里/内」「室外/外景/外」。
+    // 不归一，场景资产数就会随写法飘（实测三次 3 / 2 / 2 处）。
+    // 归一口径：去掉「家里的/那个」这类修饰前缀 → 时段统一成 日/夜（缺省日）→ 内外统一成 内/外（缺省内）。
+    // 资产按「地点 + 内外」合并（envKeyOf），时段只作为显示名保留首次出现的那个：
+    // 同一间屋子不该因为「模型这次想到夜景」就多出一条场景资产。
+    private val ENV_PREFIX = listOf(
+        "家里的", "我家的", "她们家的", "他们家的", "自己的", "公司的", "附近的",
+        "楼下的", "院里的", "那个", "这间", "这处", "这个", "那间", "那处", "家的",
+    )
+    private val ENV_TIME = linkedMapOf(
+        "天刚亮" to "日", "天亮了" to "日", "清晨" to "日", "早晨" to "日", "早上" to "日",
+        "上午" to "日", "中午" to "日", "午后" to "日", "下午" to "日", "黄昏" to "日",
+        "傍晚" to "日", "日落" to "日", "白天" to "日", "日间" to "日",
+        "深夜" to "夜", "凌晨" to "夜", "午夜" to "夜", "入夜" to "夜", "天黑了" to "夜",
+        "夜晚" to "夜", "夜里" to "夜", "夜间" to "夜", "晚上" to "夜", "傍晚后" to "夜",
+        "黑天" to "夜", "日" to "日", "夜" to "夜",
+    )
+    private val ENV_INOUT = linkedMapOf(
+        "室内" to "内", "屋里" to "内", "屋内" to "内", "屋里头" to "内", "里面" to "内", "内景" to "内",
+        "室外" to "外", "外景" to "外", "外面" to "外", "户外" to "外", "露天" to "外",
+    )
+
+    /** 拆出「地名 / 时段 / 内外」三段，缺省时段记 日、缺省内外记 内。
+     *  实测模型会把场景名写成「悦来客栈/夜晚 内」「破庙夜里内/ 外」这类黏连串，
+     *  所以先清标点，再把时段、内外词整串剔掉，最后循环剥掉残留的「内/外/里」尾巴。 */
+    fun envParts(raw: String): Triple<String, String, String> {
+        var s = Regex("[/｜|、,，。·~～\\-—_()（）\\[\\]【】\\s\u3000]+").replace(raw, " ").trim()
+        if (s.isEmpty()) return Triple("", "日", "内")
+        for (p in ENV_PREFIX) if (s.startsWith(p)) { s = s.removePrefix(p); break }
+        var time = "日"
+        var hitTime = false
+        for ((k, v) in ENV_TIME) if (s.contains(k)) {
+            if (!hitTime) { time = v; hitTime = true }
+            s = s.replace(k, " ")
+        }
+        var io = ""
+        for ((k, v) in ENV_INOUT) if (s.contains(k)) {
+            if (io.isEmpty()) io = v
+            s = s.replace(k, " ")
+        }
+        var guard = 0
+        while (guard++ < 8) {
+            val t = s.trim()
+            if (t.isEmpty()) break
+            when (t.last()) {
+                '内', '里' -> { if (io.isEmpty()) io = "内"; s = t.dropLast(1) }
+                '外' -> { if (io.isEmpty()) io = "外"; s = t.dropLast(1) }
+                // 「城门口晨 外」这类黏连：单字时间词也要剥掉，否则同一门口成了两处地点
+                '晨', '早', '午' -> { if (!hitTime) { time = "日"; hitTime = true }; s = t.dropLast(1) }
+                '晚', '夜' -> { if (!hitTime) { time = "夜"; hitTime = true }; s = t.dropLast(1) }
+                else -> break
+            }
+        }
+        val base = Regex("\\s+").replace(s, "").trim()
+        if (base.isEmpty()) return Triple("", time, io.ifEmpty { "内" })
+        return Triple(base, time, io.ifEmpty { "内" })
+    }
+
+    /** 显示名：「车库 日 内」这种固定格式 */
+    fun normalizeEnvName(raw: String): String {
+        val (base, time, io) = envParts(raw)
+        if (base.isEmpty()) return raw.trim()
+        return "$base $time $io"
+    }
+
+    /** 合并键：不含时段，只按地点 + 内外，同地点日夜并入一条资产 */
+    fun envKeyOf(raw: String): String {
+        val (base, _, io) = envParts(raw)
+        if (base.isEmpty()) return ""
+        return "$base $io"
+    }
+
+    /**
+     * 同一地点的长短写法（「客栈后巷」是「悦来客栈后巷」的后缀，「客栈」是「镇上那家悦来客栈」的后缀）
+     * 给出「短 → 长」的归并表；要求内外一致（键末尾的 内/外）、长度差不超过 6 字，避免把不同地点并掉。
+     */
+    fun mergeEnvKeys(keys: List<String>): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        val sorted = keys.distinct().sortedByDescending { it.length }
+        for (short in sorted) {
+            if (out.containsKey(short)) continue
+            val sb = short.substringBeforeLast(' ')
+            val sio = short.substringAfterLast(' ')
+            if (sb.length < 2) continue
+            for (long in sorted) {
+                if (long.length <= short.length) continue
+                if (long.substringAfterLast(' ') != sio) continue
+                val lb = long.substringBeforeLast(' ')
+                if (lb.length - sb.length <= 6 && lb.endsWith(sb)) { out[short] = long; break }
+            }
+        }
+        return out
+    }
+
     fun buildCastListMessages(numberedText: String, rangeNote: String, knownNames: List<String> = emptyList()): List<JsonObject> {
         val system = buildString {
             append("你是小说人物清单校对引擎。只输出一个 JSON 对象，禁止解释、禁止 markdown 代码块。\n")
             append("输出结构：{\"roles\":[{\"name\":\"标准名字\",\"aliases\":[\"别名1\",\"别名2\"],\"first\":\"首次出现的原文行\"}],\"envs\":[{\"name\":\"地点 日/夜 内/外\",\"first\":\"首次出现的原文行\"}]}\n")
-            append("【roles 规则】必须把原文每一句对白都扫一遍：凡是开口说话、有明显动作、或被人反复称呼讨论的个体都要列，宁可多列一两个也不要漏。只用代号或称呼出场的人同样是角色，必须单独列出（如「男大」「驻唱」「美人」「道士」「长官」「小八」这类称呼，不是真名也要列，不能跳过）；一笔带过、既无台词也无动作的路人才不列；只在传闻/回忆里被提到、全书从未出场的对象也不要列（例「听说他有一个白月光」里的那个人）。第一人称叙述者记为「我」。**同一个人只准出一条**：选最常用的称呼作 name，其余叫法（绰号、亲属称谓、真名、编号如「第四个」「老四」、代词性的叫法如「美人」「小四」「那个黄毛」）全放进 aliases；拿不准是不是同一个人时，合并成一条并在 aliases 里放两种叫法，宁可合并也不要拆成两条。\n")
+            append("【roles 规则】\n① 主要判据是「有没有明确称呼」：凡在文中获得真名、代号或固定称谓的人（「小赛」「道士」「长官」「美人」「驻唱」「小八」这类都算），一律列为角色——即使他只是被讨论、只作为某个编号或约会对象出现，也要列，因为后面要给他画资产图。\n② 完全没有称呼的模糊指代不列（「一个熟悉的声音」「神秘人」「有人」「那个人」）。\n③ 群体称呼不单独列（兵卒、伙计、路人、众宾客），除非其中某人有名或有独立台词。\n④ 死者或被害人，只要原文写过他的举动、或出现在他人的回忆对话里，要列（分镜需要现场与回忆）。\n⑤ 只存在于传闻或往事里、当下从不出场的人不列（例「听说他有一个白月光」里的那个人），即便被起了名字也不要列。\n⑥ 第一人称叙述者记为「我」。\n⑦ 同一个人只准出一条：name 用全书最常用的那个称呼，其余所有叫法（绰号、亲属称谓、真名、编号如「第四个」「老四」、像「美人」「小四」「那个黄毛」这样的代称）全放进 aliases；拿不准是不是同一个人，就合并成一条并在 aliases 里放两种叫法，宁可合并也不要拆成两条。\n")
             append("【first 规则】first 必须是原文里逐字存在的一行（不改写、不概括、不加书名号），用来给名字定位；同一角色多行取最早出现的那一行。\n")
             append("【envs 规则】只列有实际画面呈现的地点，一个地点一条；同一地点的不同时段合并成一条，把时段写进 name（如「咖啡馆 日 内」）。\n")
             append("不要写任何外貌、性格、服装、年龄——这份表只定名字。")

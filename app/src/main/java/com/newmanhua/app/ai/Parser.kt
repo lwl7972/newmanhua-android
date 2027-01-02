@@ -142,7 +142,16 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     // 说明该叫法指向不唯一，不归并，避免把 A 的段落错配成 B
     val aliasOwners = HashMap<String, MutableSet<String>>()
     fun castKey(s: String): String = Regex("[\\s（）()【】\\[\\]「」『』·.,，、;；:：]+").replace(s, "")
-    fun canonName(nm: String): String = castCanon[castKey(nm)] ?: nm
+    fun canonName(nm: String): String {
+        var cur = nm
+        var guard = 0
+        while (guard++ < 5) {
+            val nx = castCanon[castKey(cur)] ?: return cur
+            if (nx.isEmpty() || nx == cur) return cur
+            cur = nx
+        }
+        return cur
+    }
     run {
         val allLines = novel.split(Regex("\\r?\\n"))
         // 实测：100 行小批反而漏更多（只报 6 人，且「美人」与「柳燕回」被拆成两条），
@@ -182,7 +191,8 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
             }
         }
         for ((ka, owners) in aliasOwners) {
-            if (owners.size == 1) castCanon.putIfAbsent(ka, owners.first())
+            // 别名优先：若「沈砚秋」只是「我」的别名，就把这个键指向「我」，而不是让它自成一系
+            if (owners.size == 1) castCanon[ka] = owners.first()
             else {
                 castCanon.remove(ka)
                 onProgress("别名「$ka」被 ${owners.size} 个名字认领，不归并：${owners.joinToString("、")}")
@@ -339,7 +349,7 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
             if (nm.isEmpty()) continue
             val cno = str(item["cnum"])
             cnameByNum[cno] = nm
-            envCnums.getOrPut(nm) { mutableSetOf() }.add("$ci:$cno")
+            envCnums.getOrPut(Prompts.envKeyOf(nm)) { mutableSetOf() }.add("$ci:$cno")
             val text = str(item["text"])
             val prev = envs[nm]
             if (prev == null || prev.length < text.length) envs[nm] = text
@@ -618,27 +628,42 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         }
     } else emptyList()
     val allChars = (castSheets + characters).toMutableList()
-    val normEnv = { s: String -> Regex("\\s+").replace(s, "").trim() }
+    val normEnv = { s: String -> Prompts.normalizeEnvName(s) }
+    val envKey = { s: String -> Prompts.envKeyOf(s) }
     val usedNorm = shots.map { normEnv(it.third) }.filter { it.isNotEmpty() }.toSet()
+    val usedKeys = shots.map { envKey(it.third) }.filter { it.isNotEmpty() }.toSet()
     // 场景保底：只要这一处场景在分镜里被某个编号引用过，就建资产——名字写法不一致也不再整条丢掉
     val usedCnums = shotCnums.toSet()
     val envNames = envs.keys.toList()
-    val scenes = envNames.filter { nm ->
-        normEnv(nm) in usedNorm || envCnums[nm].orEmpty().any { it in usedCnums }
-    }.mapIndexed { _, name ->
-        val idx = envNames.indexOf(name)
+    val picked = envNames.filter { nm ->
+        normEnv(nm) in usedNorm || envKey(nm) in usedKeys ||
+            envCnums[envKey(nm)].orEmpty().any { it in usedCnums }
+    }
+    // 同一处地点的多种写法（车库 / 家里的车库 / 地库）合成一条资产，显示名取最先出现的那种写法
+    val byKey = LinkedHashMap<String, MutableList<String>>()
+    for (nm in picked) byKey.getOrPut(envKey(nm)) { mutableListOf() }.add(nm)
+    // 长短写法再并一层：「客栈后巷」并进「悦来客栈后巷」，避免同地点出两条资产
+    for ((short, long) in Prompts.mergeEnvKeys(byKey.keys.toList())) {
+        val moved = byKey.remove(short) ?: continue
+        byKey.getOrPut(long) { mutableListOf() }.addAll(moved)
+        onProgress("场景「$short」与「$long」是同一处，已合并")
+    }
+    for ((k, raws) in byKey) if (raws.size > 1)
+        onProgress("场景「$k」有 ${raws.size} 种写法，已合并为一条资产：${raws.joinToString("、")}")
+    val scenes = byKey.entries.mapIndexed { i, e ->
+        val desc = e.value.mapNotNull { envs[it] }.firstOrNull { it.isNotBlank() }.orEmpty()
         Asset(
-            id = "sc_${String.format("%03d", idx + 1)}", type = "scene", name = name,
-            anchor = envs[name].orEmpty(), prompt = envs[name].orEmpty(),
+            id = "sc_${String.format("%03d", i + 1)}", type = "scene", name = normEnv(e.value.first()),
+            anchor = desc, prompt = desc,
         )
     }.toMutableList()
-    // 兜底：分镜引用了但环境表未精确命中的场景名，补建资产，避免页面场景引用落空
-    val builtNorm = scenes.map { normEnv(it.name) }.toSet()
+    // 兜底：分镜引用了但环境表未命中的场景名，补建资产，避免页面场景引用落空
+    val builtNorm = scenes.map { envKey(it.name) }.toSet()
     for (cname in shots.map { it.third }.distinct()) {
-        if (cname.isEmpty() || normEnv(cname) in builtNorm) continue
-        val desc = envs.entries.firstOrNull { normEnv(it.key) == normEnv(cname) }?.value.orEmpty()
+        if (cname.isEmpty() || envKey(cname) in builtNorm) continue
+        val desc = envs.entries.firstOrNull { envKey(it.key) == envKey(cname) }?.value.orEmpty()
         scenes.add(Asset(
-            id = "sc_extra_${String.format("%03d", scenes.size + 1)}", type = "scene", name = cname,
+            id = "sc_extra_${String.format("%03d", scenes.size + 1)}", type = "scene", name = normEnv(cname),
             anchor = desc, prompt = desc,
         ))
     }
