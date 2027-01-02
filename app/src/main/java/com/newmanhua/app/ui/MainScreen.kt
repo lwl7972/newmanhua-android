@@ -1419,7 +1419,9 @@ private fun AssetsTab(
         else pn.characters.contains(a.id) || pn.props.contains(a.id)
     } }
     // 对齐 web AssetsPage sortedAssets：按引用页数降序排列
-    val assets = (data?.characters.orEmpty() + data?.scenes.orEmpty() + data?.props.orEmpty())
+    // 已并入「角色合集」的角色不再单列：资产页只呈现合集那一条（全员描述都在它 anchor 里）
+    val assets = ((data?.characters.orEmpty().filter { !it.merged })
+        + data?.scenes.orEmpty() + data?.props.orEmpty())
         .sortedByDescending { assetRefs(it) }
     // 对齐 web AssetsPage：角色/场景/道具分标签展示，无道具时隐藏「道具」标签
     var assetType by remember { mutableStateOf("character") }
@@ -1445,7 +1447,7 @@ private fun AssetsTab(
         return if (refs < minRefs) "仅被 $refs 页引用（低于场景≥5页/其他≥2页的出图门槛），分镜图会用文字描述兜底" else null
     }
     // 批量生成资产图：已有设定图与生成中的资产自动跳过，只补生成未出图的资产（单卡片「重生成」仍可覆盖重做）
-    val eligible = assets.filter { it.status != "generating" && it.image.isNullOrBlank() && assetGuard(it) == null }
+    val eligible = assets.filter { !it.isSheet && it.status != "generating" && it.image.isNullOrBlank() && assetGuard(it) == null }
     val pendingAll = assets.count { !it.pendingUrl.isNullOrBlank() || (!it.draftUrl.isNullOrBlank() && it.image.isNullOrBlank()) }
     val doneAll = assets.count { !it.image.isNullOrBlank() }
     val generatingAll = assets.count { it.status == "generating" }
@@ -1499,7 +1501,8 @@ private fun AssetsTab(
                         Text("批量生成资产图")
                     }
                 }
-                val sheetChars = assets.filter { it.type == "character" }
+                val sheetChars = (data?.characters.orEmpty().filter { it.type == "character" && !it.isSheet })
+                    .ifEmpty { assets.filter { it.type == "character" } }
                 if (sheetChars.size >= 2) {
                     // 人多时裁切会串碎片，整张共用更稳；人少时裁切细节更好
                     val cropBetter = sheetChars.size <= 4
@@ -2717,7 +2720,7 @@ private fun StoryboardTab(
         val page = pages.find { it.id == pid }
         if (page != null && data != null) PageDetailDialog(
             no = no, page = page,
-            assets = (data.characters + data.scenes + data.props),
+            assets = (data.characters.filter { !it.isSheet } + data.scenes + data.props),
             onSaveEdits = { panels, refAssetIds, descSwaps ->
                 scope.launch {
                     Store.update { d ->
@@ -3247,6 +3250,15 @@ private fun SettingsTab(
                         }
                         Switch(checked = settings.assetTwoPass, onCheckedChange = { on ->
                             scope.launch { Store.update { it.settings.assetTwoPass = on }; onRefresh() }
+                        })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("解析完直接出角色合集资产图", fontSize = 13.sp)
+                            HintText("解析出 ≥2 个角色后，自动再出一张「全员合集」立绘（白底并排、头顶标名字，不裁切，6 人一张、人多自动拆批）并写回各角色，分镜时按图上名字取用。关掉则解析只出文字，资产图留手动")
+                        }
+                        Switch(checked = settings.autoRoleSheet, onCheckedChange = { on ->
+                            scope.launch { Store.update { it.settings.autoRoleSheet = on }; onRefresh() }
                         })
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {

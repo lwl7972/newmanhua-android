@@ -83,6 +83,12 @@ data class Asset(
     /** 这张图是用哪一版描述画出来的（= 出图时的 rev）。rev > imageRev 即「描述改过、图还是旧的」：
      *  重新提取改了设定但没重出图时，分镜的文字是新版、参考图是旧版，必须在提示词里点明以文字为准 */
     var imageRev: Int = 0,
+    /** 解析已把这个角色并进「角色合集」资产：资产页不再单列，出图走合集，分镜按名字取用 */
+    var merged: Boolean = false,
+    /** 所属合集资产 id（merged 角色才有）：分镜取参考图时按它找合集那张图 */
+    var sheetId: String = "",
+    /** 本条资产本身就是「角色合集」：全员描述在 anchor 里逐人写，出图走 RoleSheet，不按单人立绘生成 */
+    var isSheet: Boolean = false,
 )
 
 @Serializable
@@ -237,6 +243,9 @@ data class Settings(
     var fastPageModel: Boolean = false,
     /** 参考图资产更新（重出图/改提示词）后，自动重画受影响的分镜页；关掉则只在页面上标记「待重画」 */
     var autoRedrawPages: Boolean = true,
+    /** 解析小说出结果后，直接再出一张「角色合集图」把全员立绘一次定下来（不裁切、整张共用，
+     *  6 人一张、人多自动拆批；分镜按合集图头顶名字取用）。关掉则解析只出文字，资产图留手动 */
+    var autoRoleSheet: Boolean = true,
     /** 系统内置提示词·共用段（空＝用内置默认）：角色资产图与分镜图共用这一份，在设置页可查看修改 */
     var sysPromptCommon: String = "",
     /** 系统内置提示词·仅成页段（空＝用内置默认）：场景色/光照/背景/细节密度/跨页同装，白底立绘不带 */

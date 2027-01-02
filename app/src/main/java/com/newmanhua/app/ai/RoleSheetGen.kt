@@ -25,7 +25,7 @@ object RoleSheet {
     suspend fun generate(projectId: String?, mode: String = "crop", onProgress: (String) -> Unit): Int = withContext(Dispatchers.IO) {
         val snap = Store.data
         val proj = snap.project(projectId) ?: throw IllegalStateException("项目不存在")
-        val chars = proj.data?.characters.orEmpty().filter { it.type == "character" }
+        val chars = proj.data?.characters.orEmpty().filter { it.type == "character" && !it.isSheet }
         if (chars.size < 2) {
             onProgress("只有 ${chars.size} 个角色，合集图没有省额度收益（≥2 人才值得）")
             return@withContext 0
@@ -37,6 +37,7 @@ object RoleSheet {
         val caps = provider.modelCaps[imageModel]
         val maxRefs = maxOf(1, caps?.maxRefs ?: 4)
 
+        val sheetAsset = proj.data?.characters?.firstOrNull { it.isSheet }
         val batches = chars.chunked(PER_SHEET)
         if (batches.size > 1) {
             onProgress("共 ${chars.size} 个角色，每张最多 $PER_SHEET 人 → 分 ${batches.size} 张合集图，一口气跑完")
@@ -44,7 +45,7 @@ object RoleSheet {
         var done = 0
         for ((bi, batch) in batches.withIndex()) {
             val tag = if (batches.size > 1) "第 ${bi + 1}/${batches.size} 张 · " else ""
-            done += runBatch(projectId, batch, bi, mode, provider, imageModel, styleText, activeStyle, maxRefs, tag, onProgress)
+            done += runBatch(projectId, batch, bi, mode, provider, imageModel, styleText, activeStyle, maxRefs, tag, sheetAsset != null, onProgress)
         }
         onProgress("全部完成：$done/${chars.size} 个角色已更新为合集这一版立绘")
         done
@@ -61,6 +62,7 @@ object RoleSheet {
         activeStyle: com.newmanhua.app.model.Style?,
         maxRefs: Int,
         tag: String,
+        mergedIntoSheet: Boolean,
         onProgress: (String) -> Unit,
     ): Int {
         val people = batch.mapIndexed { i, a ->
@@ -102,29 +104,36 @@ object RoleSheet {
         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
             ?: throw IllegalStateException("合集图解码失败")
 
-        if (mode == "whole") {
+        if (mode == "whole" || mergedIntoSheet) {
             bmp.recycle()
             var n = 0
             val ids = batch.map { it.id }.toSet()
             Store.update { d ->
                 val pd = d.project(projectId)?.data ?: return@update
                 val all = pd.characters + pd.scenes + pd.props
-                pd.characters.filter { it.id in ids }.forEach { t ->
+                val sheetT = pd.characters.firstOrNull { it.isSheet }
+                // 有「角色合集」资产：图只落在合集这一条，角色卡只升版本号（分镜据此判定参考图已更新）
+                // 没有（老项目）：整张图写回每个角色自己的 image
+                val holders = if (sheetT != null) listOf(sheetT) + pd.characters.filter { it.id in ids }
+                else pd.characters.filter { it.id in ids }
+                holders.forEach { t ->
                     val old = t.image
                     val stillUsed = old != null && all.any { o -> o.image == old && o.id != t.id && o.id !in ids }
                     if (!old.isNullOrBlank() && old != sheetRef && !stillUsed) {
                         ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(old)))
                     }
-                    t.image = sheetRef
-                    t.status = "done"
-                    t.error = null
-                    t.pendingUrl = null
+                    if (t.isSheet || sheetT == null) {
+                        t.image = sheetRef
+                        t.status = "done"
+                        t.error = null
+                        t.pendingUrl = null
+                    }
                     t.rev = t.rev + 1
                     t.imageRev = t.rev
-                    n++
+                    if (t.id in ids) n++
                 }
             }
-            onProgress("${tag}已写回 $n 个角色（共用同一张图，不裁切；分镜会按头顶名字取用）")
+            onProgress("${tag}已写回 $n 个角色（整张合集，不裁切；分镜按头顶名字取用）")
             return n
         }
 

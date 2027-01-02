@@ -459,6 +459,21 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
             brief = v.first, anchor = tiered, prompt = tiered,
         ))
     }.toMutableList()
+    // 资产层直接收成一条「角色合集」：全员描述逐人写在同一条资产的 anchor 里，配一张合集立绘图，
+    // 不再拆成 N 个角色资产（分镜仍按名字取用，逐人描述照旧参与身份约束）
+    val castSheet = if (characters.size >= 2) {
+        val sheetId = "ch_sheet"
+        characters.forEach { it.merged = true; it.sheetId = sheetId }
+        Asset(
+            id = sheetId, type = "character", name = "角色合集（${characters.size} 人）",
+            isSheet = true, importance = "major",
+            brief = "全员立绘合集：一次一张图交全部角色，白底并排、头顶标名字；分镜按名字取用",
+            anchor = characters.mapIndexed { i, c ->
+                "第${i + 1}位「${c.name}」：${c.anchor.ifBlank { c.prompt }}"
+            }.joinToString("\n"),
+        ).also { it.prompt = it.anchor }
+    } else null
+    val allChars = (listOfNotNull(castSheet) + characters).toMutableList()
     val normEnv = { s: String -> Regex("\\s+").replace(s, "").trim() }
     val usedNorm = shots.map { normEnv(it.third) }.filter { it.isNotEmpty() }.toSet()
     val envNames = envs.keys.toList()
@@ -518,7 +533,11 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         val headOk = normLine(firstSrcLine) == normLine(firstShotLine)
         append("开头锚点：原文「${firstSrcLine.take(36)}」→ 分镜「${firstShotLine.take(36)}」" +
             (if (headOk) "（一致）" else "（不一致，开头疑似缺失）") + "\n")
-        append("角色资产 ${characters.size} 个、场景资产 ${scenes.size} 个（桌面端流程无道具资产）\n")
+        append(
+            if (characters.size >= 2)
+                "角色合集 1 条资产（含 ${characters.size} 人，逐人描述写在同一段里、配一张合集立绘），场景资产 ${scenes.size} 个（桌面端流程无道具资产）\n"
+            else "角色资产 ${characters.size} 个、场景资产 ${scenes.size} 个（桌面端流程无道具资产）\n"
+        )
         append("资产名称归一：合并角色 $mergedRoleGroups 组、场景 $mergedEnvGroups 组（全局归并同人异名与同地异写，稳定资产数）\n")
         val assetIds = (characters + scenes).map { it.id }.toSet()
         val badRefs = pages.sumOf { pg -> pg.panels.sumOf { pn -> pn.characters.count { it !in assetIds } } }
@@ -539,7 +558,7 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         val p = st.project(projectId) ?: return@update
         p.data = ProjectData(
             title = p.name,
-            characters = characters,
+            characters = allChars,
             scenes = scenes,
             props = mutableListOf(),
             pages = pages,
@@ -551,6 +570,18 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         ImageRepo.gc(st.collectRefs())
     }
     onProgress("解析完成：$report")
+    // 解析完直接把全员立绘定下来：一张合集图交全部角色（不裁切，整张共用），省掉逐个点资产图
+    if (Store.data.settings.autoRoleSheet && characters.size >= 2) {
+        onProgress("接着出一张角色合集资产图：${characters.size} 个角色 · 每张最多 ${RoleSheet.PER_SHEET} 人 · 不裁切")
+        try {
+            val n = RoleSheet.generate(projectId, "whole", onProgress)
+            onProgress("角色合集资产图完成：$n 个角色已写回立绘（分镜里按合集图头顶名字取用）")
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            onProgress("角色合集资产图没出成：${e.message ?: e.javaClass.simpleName}（资产页点「一张图·整张共用」可重试）")
+        }
+    }
     report
     } finally { GenQueue.endRunning() }
 }
@@ -976,7 +1007,10 @@ suspend fun generatePageImage(
     }.distinctBy { it.id }
     if (manualRefIds.isNotEmpty())
         onProgress("本页参考图已按槽位替换：${boundAssets.joinToString("、") { it.name }}（共 ${boundAssets.size} 张，未增减）")
-    val missing = boundAssets.filter { it.importance == "major" && it.image.isNullOrBlank() }
+    // 已并入合集的角色本身不存图（图在合集资产上），不算缺图
+    fun imageOf(a: Asset): String? = if (a.sheetId.isNotBlank())
+        data.characters.find { it.id == a.sheetId }?.image else a.image
+    val missing = boundAssets.filter { it.importance == "major" && imageOf(it).isNullOrBlank() }
     if (missing.isNotEmpty()) {
         fun typeLabel(a: Asset) = if (a.type == "scene") "场景" else if (a.type == "character") "角色" else "道具"
         onProgress("部分资产未出图，本次用文字描述兜底：${missing.joinToString("、") { "${typeLabel(it)}「${it.name}」" }}。建议出图后重新生成本页以恢复参考图一致性")
@@ -990,12 +1024,17 @@ suspend fun generatePageImage(
     val refGroups = mutableListOf<MutableList<Asset>>()
     val refGroupOfImage = HashMap<String, Int>()
     for (a in boundAssets) {
-        val img = a.image ?: continue
-        val slot = refGroupOfImage[img]
+        // 合集角色（merged）本身不存图，统一用所属合集资产那张图，只占一个槽
+        val img = if (a.sheetId.isNotBlank())
+            data.characters.find { it.id == a.sheetId }?.image
+        else a.image
+        if (img.isNullOrBlank()) continue
+        val key = if (a.sheetId.isNotBlank()) "sheet:" + a.sheetId else img
+        val slot = refGroupOfImage[key]
         if (slot != null) { refGroups[slot].add(a); continue }
         if (refs.size >= assetMaxRefs) break
         val uri = ImageRepo.dataUriForRef(img) ?: continue
-        refGroupOfImage[img] = refGroups.size
+        refGroupOfImage[key] = refGroups.size
         refs.add(uri); refIds.add(a.id); refGroups.add(mutableListOf(a))
     }
     // 空白手动提示词视为未设置（对齐 web `||` 回退语义）

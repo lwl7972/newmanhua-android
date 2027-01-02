@@ -1024,8 +1024,8 @@ object Prompts {
             // 身份段保持极简（实测冗长「按传参顺序=角色/场景/道具＋长锚点」会诱发模型照抄参考图画法画五指手）
             val groups = if (refGroups.isNotEmpty()) refGroups else orderedRefAssets.map { listOf(it) }
             val labels = groups.mapIndexed { idx, g ->
-                if (g.size == 1) "第${idx + 1}张=「${g[0].name}」"
-                else "第${idx + 1}张=「${g.joinToString("」「") { it.name }}」全员合集（按头顶名字对号取用）"
+                if (g.size == 1 && g[0].sheetId.isBlank()) "第${idx + 1}张=「${g[0].name}」"
+                else "第${idx + 1}张=全员合集图（图里并排多人、头顶写名字），本页只按名字取用「${g.joinToString("」「") { it.name }}」，其余角色不入画"
             }
             refParts.add("参考图：" + labels.joinToString("、"))
         } else {
@@ -1271,7 +1271,7 @@ object Prompts {
         var hasSheet = false
         var i = 1
         for (g in groups) {
-            val label = if (g.size == 1) when (g[0].type) {
+            val label = if (g.size == 1 && g[0].sheetId.isBlank()) when (g[0].type) {
                 "character" -> "角色资产图「${g[0].name}」"
                 "scene" -> "场景资产图「${g[0].name}」"
                 else -> "道具资产图「${g[0].name}」"
