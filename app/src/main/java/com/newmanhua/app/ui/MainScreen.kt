@@ -1110,7 +1110,14 @@ private fun NovelTab(
                                     }) { Text(if (copiedName == n) "已复制 ✓" else "复制") }
                                     TextButton(onClick = {
                                         scope.launch {
-                                            Store.update { d -> d.projects.find { it.id == target.id }?.let { it.name = n; it.updatedAt = System.currentTimeMillis() } }
+                                            Store.update { d ->
+                                                d.projects.find { it.id == target.id }?.let {
+                                                    // 改名后旧名也记进历史黑名单：旧名往往就是别的项目/以前用过的书名
+                                                    val old = it.name.trim()
+                                                    if (old.isNotEmpty() && old != n) d.settings.nameHistory = (d.settings.nameHistory + old).distinct()
+                                                    it.name = n; it.updatedAt = System.currentTimeMillis()
+                                                }
+                                            }
                                             if (target.id == Store.data.activeProjectId) name = n
                                             namingFor = null; onRefresh(); onNotify("已改名为「$n」")
                                         }
@@ -1123,7 +1130,7 @@ private fun NovelTab(
                         }
                     }
                     Text(
-                        "AI 生成简单四字书名：恰好 4 个常用汉字，数字只允许「一」开头（如「一痕浅夏」这类简单临时组合），禁「三/半/两/几」等其他数字开头与「三什么四什么」双数字句式，8 个之间不套同一模板；不用「景物＋景物」罗列（如「青石门槛」「灯影窗纱」易触发「Query不可干预」），避开已占用关键词、成语/诗词/专栏名，不含小说章节名称、不与已有项目重名。平台保护词属随机拦截、事前无法自查，若失败请直接换全新词、不要同义改写连投。点「复制」可拿去平台申请关键词，点「用作项目名」立即改名。",
+                        "AI 生成简单四字书名：恰好 4 个常用汉字，数字只允许「一」开头（如「一痕浅夏」这类简单临时组合），禁「三/半/两/几」等其他数字开头与「三什么四什么」双数字句式，8 个之间不套同一模板；不用「景物＋景物」罗列（如「青石门槛」「灯影窗纱」易触发「Query不可干预」），避开已占用关键词、成语/诗词/专栏名，不含小说章节名称、不与已有项目重名、不与历史生成过的候选重名（历史候选已累计 ${Store.data.settings.nameHistory.size} 个，全自动排除）。平台保护词属随机拦截、事前无法自查，若失败请直接换全新词、不要同义改写连投。点「复制」可拿去平台申请关键词，点「用作项目名」立即改名。",
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -1179,7 +1186,11 @@ private fun NovelTab(
                     renameFor = null
                     scope.launch {
                         Store.update { d ->
-                            d.projects.find { it.id == p.id }?.let { it.name = renamed; it.updatedAt = System.currentTimeMillis() }
+                            d.projects.find { it.id == p.id }?.let {
+                                val old = it.name.trim()
+                                if (old.isNotEmpty() && old != renamed) d.settings.nameHistory = (d.settings.nameHistory + old).distinct()
+                                it.name = renamed; it.updatedAt = System.currentTimeMillis()
+                            }
                         }
                         if (p.id == Store.data.activeProjectId) name = renamed
                         onRefresh(); onNotify("已改名为「$renamed」")

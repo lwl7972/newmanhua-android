@@ -451,12 +451,17 @@ suspend fun suggestNames(projectId: String? = null): List<String> = withContext(
         ?: throw IllegalStateException("项目不存在")
     val (provider, model) = resolveModel(d.settings.chatModel, "chat")
     // 已占用的项目名 + 高风险固定词组，AI 返回后代码兜底过滤，保证不撞名
-    val taken = d.projects.filter { it.id != project.id }.map { it.name }.toMutableSet()
+    val tookAll = d.projects.map { it.name.trim() }.filter { it.isNotEmpty() }.toMutableSet()
+    // 历史候选也当已占用：模型在同一套规则下会反复吐同一批词，只比对「当前项目列表」根本挡不住
+    tookAll.addAll(d.settings.nameHistory.map { it.trim() }.filter { it.isNotEmpty() })
+    val taken = tookAll
     taken.add(project.name)
     val chapters = extractChapterTitles(project.novelText)
     val chapterNote = if (chapters.isNotEmpty()) "本小说章节/卷名（名字中不得包含其中任意一个连续子串）：${chapters.joinToString("、")}。" else ""
-    val takenNote = if (taken.size > 1) "禁止与以下已有名字重复：${taken.joinToString("、")}。"
-        else "现名：${project.name}（不要与现名相同）。"
+    // 提示词里最多列 120 个，避免把 prompt 撑爆；代码侧 forbidden 仍用全集硬挡
+    val takenNote = if (taken.size > 1)
+        "禁止与以下已有名字重复（含本项目历史生成过的候选，共 ${taken.size} 个，此处列举 ${minOf(taken.size, 120)} 个）：${taken.take(120).joinToString("、")}。"
+    else "现名：${project.name}（不要与现名相同）。"
     val forbidden = taken + HIGH_RISK_NAMES
     val fourHan = Regex("^[\\u4e00-\\u9fa5]{4}$")
     fun buildPrompt(extraBan: String = "") = "起 8 个（必须恰好 8 个，不能少）「恰好四个汉字」的发布关键词/书名：不必与作品内容相关；简单、常见字、易记、无生僻字无标点；必须像一个新造的短书名，自然克制，不要怪异或暴力。\n" +
@@ -511,6 +516,15 @@ suspend fun suggestNames(projectId: String? = null): List<String> = withContext(
         }
         rejected = batchRejected
         if (out.size >= 8) break
+    }
+    // 本轮所有候选（采用与否）都记入历史黑名单，下次起名直接排除，避免跨项目反复撞同一批词
+    val fresh = (out + rejected).map { it.trim() }.filter { it.length == 4 }
+    if (fresh.isNotEmpty()) {
+        Store.update { st ->
+            val merged = (st.settings.nameHistory + fresh).distinct()
+            // 只留最近 800 个，防止无限增长
+            st.settings.nameHistory = if (merged.size > 800) merged.takeLast(800) else merged
+        }
     }
     return@withContext out.take(8)
 }

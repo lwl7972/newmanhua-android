@@ -220,6 +220,9 @@ data class Settings(
     /** 自定义声明水印内容；留空则显示默认「本故事为虚构原创漫画，仅供娱乐」 */
     var wmDisclaimer: String = "",
     /** 导出范围（镜头序号，1 开始含端点）；all=true 导出全部（对齐 web WmState.from/to/all） */
+    /** AI 起名的历史候选黑名单：凡生成过的四字候选（含未被采用的）都记在这里，
+     *  下次起名一律视为已占用——否则同一个模型在同一套规则下反复吐出同一批词，换项目就撞名 */
+    var nameHistory: List<String> = emptyList(),
     var wmAll: Boolean = true,
     var wmFrom: Int = 1,
     var wmTo: Int = 7,
