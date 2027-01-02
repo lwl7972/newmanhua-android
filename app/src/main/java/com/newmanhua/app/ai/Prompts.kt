@@ -991,7 +991,7 @@ object Prompts {
                     "=长相：${appearanceOf(c).ifEmpty { "见参考图" }}；穿着：${costumeOf(c).ifEmpty { fallbackOutfit(c, styleText) + "（默认穿着，覆盖手臂与腿）" }}"
             } +
                 "；参考图与本格【本格服装】行给的是同一个角色的标准造型：长相与发型发色照参考图，服装按本格服装行（该行来自角色设定卡时，就是参考图上那一套，照画即可，不得另换）；身体画法一律按画风铁律" +
-                "；" + PROFILE_HARD_RULE.trimEnd('\n') +
+                "；" + PROFILE_HARD_RULE.trimEnd('\n') + heightGapRule(chars) +
                 "【脸部指纹锁定·最高优先级】画风只统一脸型的「画法」（圆脸、大圆眼、省略鼻、小弧线嘴），脸的具体形状与五官尺寸一律照该角色资产图，逐项对齐：①脸宽÷脸高（圆一点还是长一点，照资产图，不许自作主张改圆或改长）；②下巴形态（圆钝/微尖/略带方）与下颌线走向；③脸的长宽比与年龄感（不许画得更幼、更萌、更嫩或更成熟）；④眼型（圆/细长/上挑/下垂）与眼睛在脸上的大小、眼距、眼位高低；⑤眉形与眉峰位置、眉尾走向；⑥瞳色与虹膜浓淡；⑦发型分缝、刘海走向、发长与卷直、鬓角碎发；⑧痣/疤/胡渣/耳饰/眼镜等脸部特征件，有就一件不许少、没有一件不许加。\n" +
                 "【与本页角色资产图逐项一致】每个出场角色的脸（按上面八项）、发长与卷直、刘海走向、瞳色、服装领型袖长衣长下装类型与配色、配饰，必须与它那张资产参考图逐项相同；把本格的脸和资产图并排看，脸型轮廓线（额头—颧骨—下颌—下巴）要能重合，改圆/改长/改成另一张脸都算画错；" +
                 "缺一项或换一套都算画错，按资产图改回再交图（本格写了「换装」的除外）。\n"
@@ -2441,6 +2441,35 @@ object Prompts {
     /** 档案与装饰硬约束：只用于角色立绘与分镜身份段，确保性别骨相、年龄感、相对身高、配饰逐件落地 */
     private const val PROFILE_HARD_RULE = "【角色档案·逐项画对·最高优先级】①性别与年龄按档案画骨相与年龄感：成年男性肩宽骨架粗、成年女性肩窄腰细，严禁把成年人画成中性或低龄；②身高只用于同框身高差与体型倾向（高个画得更高更舒展、矮个更娇小），不同身高的角色同框时身高差必须与档案一致，不许把所有人画成一样高；但档案里的「身高 17x 厘米／成年」绝不改变本画风的头身比，成年角色照画风头身比画，身高只靠整体等比缩放实现；" +
         "③配饰装饰逐件照外貌设定画出（发饰发簪、耳饰、项链、手环、戒指、眼镜、帽、纹身、职业标志、随身物），设定写了却漏画即不合格；④设定没写的配饰、饰品、妆容不许自行添加。\n"
+
+    /** 同框身高差：把本页多角色的档案身高换算成画面上的相对总高（以最高者为 100%），写成可量的判据。
+     *  起因：档案里明明写着「沈念 120cm、沈砚 178cm」，分镜仍把三人画成一样高——
+     *  「不许把所有人画成一样高」只是个形容词，模型不执行；给出百分比与发顶落点才有判据。 */
+    fun heightGapRule(chars: List<Asset>): String {
+        if (chars.size < 2) return ""
+        val h = chars.mapNotNull { a ->
+            val t = "${a.height.orEmpty()} ${a.anchor} ${a.brief.orEmpty()} ${a.prompt}"
+            val cm = Regex("(?:身高)?\\s*(?:约)?\\s*(1[0-9]{2})\\s*(?:厘米|cm|CM|公分)").find(t)
+                ?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: Regex("身高\\D{0,4}([12])\\s*\\.\\s*([0-9]{2})").find(t)?.let {
+                    it.groupValues[1].toInt() * 100 + it.groupValues[2].toInt()
+                }
+            if (cm == null) null else a.name to cm
+        }.distinctBy { it.first }
+        if (h.size < 2) return ""
+        val topCm = h.maxOf { it.second }
+        val list = h.sortedByDescending { it.second }
+        val parts = list.joinToString("、") {
+            "「${it.first}」${it.second}cm＝${Math.round(it.second * 100f / topCm)}%"
+        }
+        val shortOnes = list.filter { it.second <= topCm * 0.75f }.map { "「${it.first}」" }
+        val shortNote = if (shortOnes.isEmpty()) "" else shortOnes.joinToString("、") +
+            "的发顶必须明显低于最高者的肩线（肩线约在最高者总高的 82% 处），只到其胸口一带；"
+        return "【同框身高差·按档案等比·画完拿尺量·最高优先级】本页出场角色的档案身高与画面相对总高（以最高者脚底到发顶的像素数为 100%，站在同一地平面同框时为）：" +
+            "$parts。画面上必须按这个比例画出高低差，彼此误差不超过 5%（近大远小的透视除外）；不在同一地平面的角色按各自所在位置另行换算，不许拿「看着差不多高」糊过去。" +
+            "${shortNote}判据：同一格内几个人的发顶高度必须高低错落，画成一条平线、或矮个被画到高个肩线以上，即不合格，必须重画身高。" +
+            "缩身高只许整体等比缩放（头也跟着一起变小），本画风的头身比一律不变，不许靠拉长腿、缩短腿或放大头去凑身高差。\n"
+    }
 
     fun portraitPropLine(style: String): String {
         val r = headCountRange(style) ?: return ""
