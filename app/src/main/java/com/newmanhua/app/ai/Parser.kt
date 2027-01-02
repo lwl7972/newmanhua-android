@@ -1027,7 +1027,7 @@ suspend fun generatePageImage(
     // 这里先把体量打出来，超了就自动把参考图压小重发一次（内容不变，只是重采样）。
     val refKb = refs.sumOf { it.length } / 1024
     onProgress("第 ${pageIdx + 1} 页请求：提示词 ${prompt.length} 字（画风 ${styleText.length} 字）· 参考图 ${refs.size} 张约 $refKb KB")
-    onProgress("字数大头：${Prompts.promptBreakdown(prompt)}")
+    onProgress("字数构成：${Prompts.promptBreakdown(prompt)}")
     var shrunk = false
     fun shrinkRefs(smallEdge: Int, q: Int): MutableList<String> {
         val out = mutableListOf<String>()
