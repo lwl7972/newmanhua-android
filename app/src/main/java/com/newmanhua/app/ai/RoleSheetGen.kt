@@ -77,12 +77,32 @@ object RoleSheet {
         // 解析后首次出图：角色都还没有图，用画风人物样张当唯一画法锚
         Store.stylePersonBlockUriOf(activeStyle)?.let { if (refs.size < maxRefs) refs.add(it) }
         onProgress("${tag}合集出图：${members.size} 个角色一张（参考图 ${refs.size} 张，提示词 ${prompt.length} 字）")
-        val sheetRef = generateImage(
-            provider, imageModel, SafetySoften.apply(prompt), "2K", "3:2", refs, "assets",
-            "sheet_roles_${members.size}_$batchIdx",
-            onLog = { onProgress(it) },
-        )
-        val bytes = ImageRepo.readBytes(sheetRef) ?: throw IllegalStateException("合集图读取失败")
+        // 合集图是分镜唯一参考图来源，一次失败就整条链路停摆：失败按三级降级重试
+        // ①原参数再试一次（多见的 connection closed 一次就好）②去掉角色参考图、只留画法样张 ③只留最后一张样张纯文本
+        suspend fun tryGen(r: List<String>, note: String): String? = try {
+            generateImage(
+                provider, imageModel, SafetySoften.apply(prompt), "2K", "3:2", r, "assets",
+                "sheet_roles_${members.size}_$batchIdx",
+                onLog = { onProgress(it) },
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            onProgress("${tag}合集出图$note失败：${e.message?.take(160) ?: e.javaClass.simpleName}")
+            null
+        }
+        var sheetRef = tryGen(refs, "")
+        if (sheetRef == null) {
+            onProgress("${tag}同参数重试一次")
+            sheetRef = tryGen(refs, "（重试）")
+        }
+        if (sheetRef == null) {
+            val slim = refs.takeLast(1)
+            onProgress("${tag}改为只带 1 张画法样张（${slim.size} 张）再试")
+            sheetRef = tryGen(slim, "（精简参考图）")
+        }
+        val okRef = sheetRef ?: throw IllegalStateException("合集图三次都没出成，稍后再点一次生成")
+        val bytes = ImageRepo.readBytes(okRef) ?: throw IllegalStateException("合集图读取失败")
         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
             ?: throw IllegalStateException("合集图解码失败")
 
