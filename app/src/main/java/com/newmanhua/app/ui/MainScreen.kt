@@ -2812,7 +2812,17 @@ private fun PageDetailDialog(
         )
     }
     // 参考图绑定：空＝按本页角色/场景/道具自动推导；非空＝用户指定的资产，按列表顺序即参考图张序
-    val nameById = remember(assets) { assets.associate { it.id to it.name } }
+    // 已并入合集的成员不再单列，但旧数据里分镜槽位可能仍存着成员 id（ch_001）：
+    // 展示时把它映射成合集名，避免详情页显示一串 id、看不出绑的是哪张图
+    val nameById = remember(assets) {
+        val m = assets.associate { it.id to it.name }.toMutableMap()
+        val all = (Store.activeProject()?.data?.let { it.characters + it.scenes + it.props }).orEmpty()
+        val sheetNames = all.filter { it.isSheet }.associate { it.id to it.name }
+        all.filter { it.merged && it.sheetId.isNotBlank() }.forEach { mm ->
+            sheetNames[mm.sheetId]?.let { nm -> if (!m.containsKey(mm.id)) m[mm.id] = "$nm · ${mm.name}" }
+        }
+        m
+    }
     val autoIds = remember(page.id) {
         page.panels.flatMap { it.characters }.toMutableList().also { it.addAll(page.panels.mapNotNull { p -> assets.find { a -> a.name == p.scene }?.id }) }
             .toMutableList().also { it.addAll(page.panels.flatMap { it.props }) }.distinct()

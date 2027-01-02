@@ -615,6 +615,14 @@ suspend fun generateAssetImage(
     val asset = d.project(projectId)?.data?.let { dd ->
         (dd.characters + dd.scenes + dd.props).find { it.id == assetId }
     } ?: throw IllegalStateException("资产不存在")
+    // 合集资产（角色合集/场景合集）走各自的单遍合集出图：一次成图，
+    // 不走「1K 草图定人 → 2K 贴样张重绘」的两遍法（合集图里的是一群人，草图画在 1K 上会糊脸、还会白烧一次额度）
+    if (asset.isSheet) {
+        val n = if (asset.type == "scene") com.newmanhua.app.ai.SceneSheet.generate(projectId, onProgress)
+        else com.newmanhua.app.ai.RoleSheet.generate(projectId, "whole", onProgress)
+        onProgress("合集图完成：$n 张")
+        return@withContext asset.id
+    }
     val settings = d.settings
     // 画风文字与直传参考图取同一份快照，避免排队期间切换画风造成「A 文字 + B 参考图」错配
     val activeStyle = Store.currentStyle(d)
