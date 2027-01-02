@@ -378,16 +378,22 @@ object Prompts {
      *  起因：逐块解析时角色表以模型自由写的名字为主键，同一人被这块叫「美人」、那块叫「柳燕回」、
      *  再一块叫「小四」，就成了三条资产，所以同一本书每次解析出来的人数都不一样。
      *  先锁一份名单，后续块只许填细节、按别名归到同一个名字，资产数才稳定。 */
-    fun buildCastListMessages(numberedText: String, rangeNote: String): List<JsonObject> {
+    fun buildCastListMessages(numberedText: String, rangeNote: String, knownNames: List<String> = emptyList()): List<JsonObject> {
         val system = buildString {
             append("你是小说人物清单校对引擎。只输出一个 JSON 对象，禁止解释、禁止 markdown 代码块。\n")
             append("输出结构：{\"roles\":[{\"name\":\"标准名字\",\"aliases\":[\"别名1\",\"别名2\"],\"first\":\"首次出现的原文行\"}],\"envs\":[{\"name\":\"地点 日/夜 内/外\",\"first\":\"首次出现的原文行\"}]}\n")
-            append("【roles 规则】只列真正有台词、有动作、或被人反复提到的角色，一笔带过的路人不要列。第一人称叙述者记为「我」。**同一个人只准出一条**：选最常用的称呼作 name，其余叫法（绰号、亲属称谓、真名、代词性的叫法如「美人」「小四」「那个黄毛」）全放进 aliases；拿不准是不是同一个人时，合并成一条并在 aliases 里放两种叫法，宁可合并也不要拆成两条。\n")
+            append("【roles 规则】必须把原文每一句对白都扫一遍：凡是开口说话、有明显动作、或被人反复称呼讨论的个体都要列，宁可多列一两个也不要漏。只用代号或称呼出场的人同样是角色，必须单独列出（如「男大」「驻唱」「美人」「道士」「长官」「小八」这类称呼，不是真名也要列，不能跳过）；一笔带过、既无台词也无动作的路人才不列；只在传闻/回忆里被提到、全书从未出场的对象也不要列（例「听说他有一个白月光」里的那个人）。第一人称叙述者记为「我」。**同一个人只准出一条**：选最常用的称呼作 name，其余叫法（绰号、亲属称谓、真名、编号如「第四个」「老四」、代词性的叫法如「美人」「小四」「那个黄毛」）全放进 aliases；拿不准是不是同一个人时，合并成一条并在 aliases 里放两种叫法，宁可合并也不要拆成两条。\n")
             append("【first 规则】first 必须是原文里逐字存在的一行（不改写、不概括、不加书名号），用来给名字定位；同一角色多行取最早出现的那一行。\n")
             append("【envs 规则】只列有实际画面呈现的地点，一个地点一条；同一地点的不同时段合并成一条，把时段写进 name（如「咖啡馆 日 内」）。\n")
             append("不要写任何外貌、性格、服装、年龄——这份表只定名字。")
         }
+        // 「已确认人物」放在 user 里：system 保持纯顺序拼接，便于从源码逐字抽取核对
+        val knownNote = if (knownNames.isNotEmpty())
+            "【已确认人物·本批只报新人】" + knownNames.take(60).joinToString("、") +
+                "。上面这些人已经登记过，本批**不要重复列出**；只输出这一段里出现、而上面还没有的新人物；一个新人也没有就输出 {\"roles\":[],\"envs\":[]}。\n"
+        else ""
         val user = buildString {
+            append(knownNote)
             append(rangeNote)
             append("\n【原文（每行开头的数字是行号）】\n")
             append(numberedText)

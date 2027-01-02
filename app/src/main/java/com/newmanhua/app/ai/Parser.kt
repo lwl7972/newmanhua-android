@@ -138,34 +138,65 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     // 按别名归到同一个名字，资产数量才稳定。
     val castNames = mutableListOf<String>()
     val castCanon = LinkedHashMap<String, String>()
+    // 别名 → 认领它的名字集合：只有一个名字认领才归并；被两人认领（实测「第三个」同时被驻唱和柳燕回认领）
+    // 说明该叫法指向不唯一，不归并，避免把 A 的段落错配成 B
+    val aliasOwners = HashMap<String, MutableSet<String>>()
     fun castKey(s: String): String = Regex("[\\s（）()【】\\[\\]「」『』·.,，、;；:：]+").replace(s, "")
     fun canonName(nm: String): String = castCanon[castKey(nm)] ?: nm
     run {
         val allLines = novel.split(Regex("\\r?\\n"))
-        val batches = allLines.chunked(500).take(6)
+        // 实测：100 行小批反而漏更多（只报 6 人，且「美人」与「柳燕回」被拆成两条），
+        // 整段一次看全书 + 再跑一遍「只报新人」补漏最稳
+        val batches = allLines.chunked(500).take(20)
         for ((bi, batch) in batches.withIndex()) {
             try {
                 onProgress("抽取全书人物清单（第 ${bi + 1}/${batches.size} 批）")
                 val numbered = batch.mapIndexed { i, ln -> "${bi * 500 + i + 1}|$ln" }.joinToString("\n")
-                val raw = retryRateLimit(3, onProgress, retryNonRateLimit = true, providerId = provider.id) {
-                    chat(provider, chatModel, Prompts.buildCastListMessages(numbered, ""), 2048, temperature = 0.0)
-                }
-                val obj = Prompts.extractJson(raw)
-                for (r in (obj["roles"] as? JsonArray ?: JsonArray(emptyList()))) {
-                    val o = r as? JsonObject ?: continue
-                    val nm = str(o["name"]).trim()
-                    if (nm.isEmpty()) continue
-                    if (castNames.none { it == nm }) castNames.add(nm)
-                    val k = castKey(nm)
-                    if (k.isNotEmpty()) castCanon.putIfAbsent(k, nm)
-                    for (al in strList(o["aliases"])) {
-                        val ka = castKey(al)
-                        if (ka.isNotEmpty()) castCanon.putIfAbsent(ka, nm)
+                // 第 1 遍全量抽；第 2 遍拿已得名单补漏（实测第一遍常漏后段才出场的人：8 人 vs 11 人）
+                for (pass in 0..1) {
+                    val known: List<String> = if (pass == 1) castNames.toList() else emptyList()
+                    val raw = retryRateLimit(3, onProgress, retryNonRateLimit = true, providerId = provider.id) {
+                        chat(provider, chatModel, Prompts.buildCastListMessages(numbered, "", known), 2048, temperature = 0.0)
+                    }
+                    val obj = Prompts.extractJson(raw)
+                    var added = 0
+                    for (r in (obj["roles"] as? JsonArray ?: JsonArray(emptyList()))) {
+                        val o = r as? JsonObject ?: continue
+                        val nm = str(o["name"]).trim()
+                        if (nm.isEmpty()) continue
+                        if (castNames.none { it == nm }) { castNames.add(nm); added++ }
+                        val k = castKey(nm)
+                        if (k.isNotEmpty()) castCanon.putIfAbsent(k, nm)
+                        for (al in strList(o["aliases"])) {
+                            val ka = castKey(al)
+                            if (ka.isNotEmpty()) aliasOwners.getOrPut(ka) { LinkedHashSet() }.add(nm)
+                        }
+                    }
+                    if (pass == 1) {
+                        if (added > 0) onProgress("人物清单补漏遍新增 $added 人")
+                        break
                     }
                 }
             } catch (e: Exception) {
                 onProgress("人物清单第 ${bi + 1} 批抽取失败（不影响解析）：${e.message?.take(100)}")
             }
+        }
+        for ((ka, owners) in aliasOwners) {
+            if (owners.size == 1) castCanon.putIfAbsent(ka, owners.first())
+            else {
+                castCanon.remove(ka)
+                onProgress("别名「$ka」被 ${owners.size} 个名字认领，不归并：${owners.joinToString("、")}")
+            }
+        }
+        // 编号互通只补「老N」这类明确称谓（「第N个」在不同语境可能指不同体系，不映射）
+        if (castCanon.isNotEmpty()) {
+            val extra = HashMap<String, String>()
+            val seqRe = Regex("^(?:第)?([一二两三四五六七八九十0-9]+)(?:个|位|号)?$")
+            for ((k, v) in castCanon) {
+                val m = seqRe.find(k.trim()) ?: continue
+                extra["老" + m.groupValues[1]] = v
+            }
+            for ((k, v) in extra) castCanon.putIfAbsent(k, v)
         }
         if (castNames.isNotEmpty())
             onProgress("全书人物清单已锁定 ${castNames.size} 人：${castNames.joinToString("、")}")
