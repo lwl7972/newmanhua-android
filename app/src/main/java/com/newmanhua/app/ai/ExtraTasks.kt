@@ -555,7 +555,7 @@ suspend fun reextractAsset(
     }
     val msgs = Prompts.buildAssetReextractMessages(
         numbered, asset, styleText, d.bannedWords, rangeNote,
-        peers = d.characters.filter { it.id != asset.id && it.type == "character" },
+        peers = project.data?.characters.orEmpty().filter { it.id != asset.id && it.type == "character" },
     )
     val obj = retryRateLimit(4, onProgress, retryNonRateLimit = true, providerId = provider.id) {
         onProgress("重新提取「${asset.name}」设定")

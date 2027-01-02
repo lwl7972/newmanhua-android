@@ -2009,6 +2009,21 @@ object Prompts {
     }
 
     /** 资产重新提取提示词（逐字对齐 web buildAssetReextractMessages） */
+    /** 从角色描述里抽出「脸宽/下巴/眼距/眼睛」四档，供重提取做撞档比对：
+     *  只把别的角色那四个档位摆出来，模型才比对得上（塞整段 anchor 它看不出来撞没撞）。 */
+    fun faceTierOf(text: String): String {
+        fun pick(vararg pairs: Pair<String, String>): String {
+            for ((kw, v) in pairs) if (text.contains(kw)) return v
+            return "基准"
+        }
+        val w = pick("较基准略宽" to "略宽", "脸宽略宽" to "略宽", "略宽" to "略宽",
+            "较基准略窄" to "略窄", "脸宽略窄" to "略窄", "略窄" to "略窄")
+        val c = pick("更圆更短" to "更圆更短", "略收" to "略收", "下巴略长" to "略收")
+        val d = pick("眼距略宽" to "略宽", "眼距略窄" to "略窄")
+        val e = pick("眼睛略大" to "略大", "眼睛略小" to "略小")
+        return "脸宽 $w、下巴 $c、眼距 $d、眼睛 $e"
+    }
+
     fun buildAssetReextractMessages(
         novelText: String,
         a: Asset,
@@ -2020,9 +2035,10 @@ object Prompts {
         val isChar = a.type == "character"
         // 同书其他角色的档位：不传进去，模型会一律写「基准」，两个人的脸就一模一样了
         val peerNote = if (isChar && peers.isNotEmpty())
-            "\n【同书其他角色·脸型档位必须与它们不同】" +
-                peers.take(8).joinToString("\n") { "· ${it.name}：${it.anchor.orEmpty().take(110)}" } +
-                "\n你的四档组合（脸宽/下巴/眼距/眼睛）必须与上面每个人至少两项不同，不许都写「基准」。"
+            "\n【同书其他角色的脸型档位·你必须避开】" +
+                peers.take(10).joinToString("\n") { "· ${it.name}：${faceTierOf(it.anchor.orEmpty() + it.prompt.orEmpty())}" } +
+                "\n你写完后先自检：把你的四档（脸宽/下巴/眼距/眼睛）逐条与上面每个人比，**至少要有两项不同**；" +
+                "若与其中某人三项及以上相同，就换掉其中两档重写（比如把眼睛改成略小、把眼距改成略窄），不许三个人写成同一张脸。"
         else ""
         val typeLabel = if (isChar) "角色" else if (a.type == "scene") "场景" else "道具"
         val current = listOfNotNull(
