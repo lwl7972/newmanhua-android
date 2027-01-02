@@ -620,8 +620,9 @@ suspend fun generateAssetImage(
     // 合集资产（角色合集/场景合集）走各自的单遍合集出图：一次成图，
     // 不走「1K 草图定人 → 2K 贴样张重绘」的两遍法（合集图里的是一群人，草图画在 1K 上会糊脸、还会白烧一次额度）
     if (asset.isSheet) {
-        val n = if (asset.type == "scene") com.newmanhua.app.ai.SceneSheet.generate(projectId, onProgress)
-        else com.newmanhua.app.ai.RoleSheet.generate(projectId, "whole", onProgress)
+        // 只画被点的这一条合集（onlySheetId）：之前这里传全量，点一张卡片会把项目里其它合集也一起重画
+        val n = if (asset.type == "scene") com.newmanhua.app.ai.SceneSheet.generate(projectId, asset.id, onProgress)
+        else com.newmanhua.app.ai.RoleSheet.generate(projectId, "whole", asset.id, onProgress)
         onProgress("合集图完成：$n 张")
         return@withContext asset.id
     }

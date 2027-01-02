@@ -17,12 +17,20 @@ object RoleSheet {
     const val PER_SHEET = 6
 
     /** 有合集资产时一律整张写合集（不裁切）；老项目（无合集资产）按 mode 决定裁切还是整张写回各角色 */
-    suspend fun generate(projectId: String?, mode: String = "whole", onProgress: (String) -> Unit): Int = withContext(Dispatchers.IO) {
+    /** [onlySheetId] 非空时只画这一条合集资产（资产卡片上点「生成图片/重生成」走这个入口）：
+     *  一次点击只花一张图的额度，绝不把同项目里其它合集顺带重画 */
+    suspend fun generate(
+        projectId: String?,
+        mode: String = "whole",
+        onlySheetId: String? = null,
+        onProgress: (String) -> Unit,
+    ): Int = withContext(Dispatchers.IO) {
         val snap = Store.data
         val proj = snap.project(projectId) ?: throw IllegalStateException("项目不存在")
         val pd = proj.data
         val chars = pd?.characters.orEmpty().filter { it.type == "character" && !it.isSheet }
-        if (chars.size < 2) {
+        // 指定了合集（onlySheetId）时，哪怕这条合集里只有 1 个人也要照画——用户口径：1 人也单独成合集
+        if (onlySheetId == null && chars.size < 2) {
             onProgress("只有 ${chars.size} 个角色，合集图没有省额度收益（≥2 人才值得）")
             return@withContext 0
         }
@@ -35,12 +43,14 @@ object RoleSheet {
 
         val pdd = pd ?: return@withContext 0
         val sheets = pdd.characters.filter { it.isSheet }
+            .filter { onlySheetId == null || it.id == onlySheetId }
         // 只保留真有人可画的批次：空壳合集（成员已删/被并入别组）不算一张，
         // 否则会出现「第 1/2 张」但第二张没有内容、跑空一次额度
         val groups: List<Pair<com.newmanhua.app.model.Asset?, List<com.newmanhua.app.model.Asset>>> =
             if (sheets.isNotEmpty()) sheets.map { sh ->
                 sh to pdd.characters.filter { !it.isSheet && it.sheetId == sh.id }
-            } else chars.chunked(PER_SHEET).map { null to it }
+            } else if (onlySheetId == null) chars.chunked(PER_SHEET).map { null to it }
+            else emptyList()
         val alive = groups.filter { it.second.isNotEmpty() }
         if (alive.size != groups.size) {
             onProgress("跳过 ${groups.size - alive.size} 条没有成员的空合集资产（重解析后可清掉）")

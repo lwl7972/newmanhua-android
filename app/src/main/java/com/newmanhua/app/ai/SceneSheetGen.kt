@@ -14,12 +14,18 @@ object SceneSheet {
     /** 一张合集图最多放几处场景（2×2 四格；六格实测会整片漂成写实） */
     const val PER_SHEET = 4
 
-    suspend fun generate(projectId: String?, onProgress: (String) -> Unit): Int = withContext(Dispatchers.IO) {
+    /** [onlySheetId] 非空时只画这一条场景合集（点某张卡片只画它自己，不连带重画别的合集） */
+    suspend fun generate(
+        projectId: String?,
+        onlySheetId: String? = null,
+        onProgress: (String) -> Unit,
+    ): Int = withContext(Dispatchers.IO) {
         val snap = Store.data
         val proj = snap.project(projectId) ?: throw IllegalStateException("项目不存在")
         val pd = proj.data
         val scenes = pd?.scenes.orEmpty().filter { !it.isSheet }
-        if (scenes.size < 2) {
+        // 指定了合集时，1 处场景也照样出图（与角色侧同一口径）
+        if (onlySheetId == null && scenes.size < 2) {
             onProgress("只有 ${scenes.size} 处场景，合集图没有意义（≥2 处才值得）")
             return@withContext 0
         }
@@ -35,9 +41,11 @@ object SceneSheet {
 
         val pdd = pd ?: return@withContext 0
         val sheets = pdd.scenes.filter { it.isSheet }
+            .filter { onlySheetId == null || it.id == onlySheetId }
         val groups: List<Pair<com.newmanhua.app.model.Asset?, List<com.newmanhua.app.model.Asset>>> =
             if (sheets.isNotEmpty()) sheets.map { sh -> sh to pdd.scenes.filter { !it.isSheet && it.sheetId == sh.id } }
-            else scenes.chunked(PER_SHEET).map { g -> null to g }
+            else if (onlySheetId == null) scenes.chunked(PER_SHEET).map { g -> null to g }
+            else emptyList()
 
         val alive = groups.filter { it.second.isNotEmpty() }
         if (alive.size != groups.size) {
