@@ -1025,8 +1025,13 @@ suspend fun generatePageImage(
     // 若仍被拦截，说明触发点不在画面词，直接抛错（可用手改提示词处理），绝不改写台词
     // 请求体大小：提示词字数 + 参考图编码体积。上游对超大请求体直接 400「消息过长」，
     // 这里先把体量打出来，超了就自动把参考图压小重发一次（内容不变，只是重采样）。
+    val rawLen = prompt.length
+    prompt = Prompts.compactPagePrompt(prompt)
+    if (prompt.length != rawLen)
+        onProgress("提示词 $rawLen 字偏长：已压到 ${prompt.length} 字（只截短逐格画面与长相描述，格数/逐格文字/规则不动）")
     val refKb = refs.sumOf { it.length } / 1024
     onProgress("第 ${pageIdx + 1} 页请求：提示词 ${prompt.length} 字（画风 ${styleText.length} 字）· 参考图 ${refs.size} 张约 $refKb KB")
+    onProgress("字数大头：${Prompts.promptBreakdown(prompt)}")
     var shrunk = false
     fun shrinkRefs(smallEdge: Int, q: Int): MutableList<String> {
         val out = mutableListOf<String>()
