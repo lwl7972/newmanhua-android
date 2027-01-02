@@ -1536,6 +1536,19 @@ private fun AssetsTab(
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                         ) { Text("一张图·整张共用（${sheetChars.size} 人${if (!cropBetter) "·推荐" else ""}）", fontSize = 12.sp, maxLines = 2) }
                     }
+                    val sceneChars = data?.scenes.orEmpty().filter { !it.isSheet }
+                    if (sceneChars.size >= 2) {
+                        OutlinedButton(
+                            onClick = {
+                                runTask("场景合集") { p ->
+                                    val k = com.newmanhua.app.ai.SceneSheet.generate(tabProjectId) { msg -> onProgress(msg) }
+                                    onRefresh()
+                                    onNotify(if (k > 0) "场景合集已出：$k 格拼成一张" else "场景合集没有产出，看日志")
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("场景合集（${sceneChars.size} 处 · 逐张出图后拼接）") }
+                    }
                 }
                 // 链接待下载：生成成功但当前网络取不回图的资产，点这里一次按链接重取（不重新出图、不再扣额度）
                 if (pendingAll > 0) {
@@ -3259,6 +3272,15 @@ private fun SettingsTab(
                         }
                         Switch(checked = settings.autoRoleSheet, onCheckedChange = { on ->
                             scope.launch { Store.update { it.settings.autoRoleSheet = on }; onRefresh() }
+                        })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("解析完直接出场景合集资产图", fontSize = 13.sp)
+                            HintText("解析出 ≥2 处场景后，逐处单独出图（每张挂场景画法样张才不跑偏）再拼成一张 2 列合集图，写回「场景合集」资产；分镜按格上的场景名取用。会多花 N 次场景额度")
+                        }
+                        Switch(checked = settings.autoSceneSheet, onCheckedChange = { on ->
+                            scope.launch { Store.update { it.settings.autoSceneSheet = on }; onRefresh() }
                         })
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {

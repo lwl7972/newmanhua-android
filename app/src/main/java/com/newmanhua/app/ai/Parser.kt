@@ -461,19 +461,22 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
     }.toMutableList()
     // 资产层直接收成一条「角色合集」：全员描述逐人写在同一条资产的 anchor 里，配一张合集立绘图，
     // 不再拆成 N 个角色资产（分镜仍按名字取用，逐人描述照旧参与身份约束）
-    val castSheet = if (characters.size >= 2) {
-        val sheetId = "ch_sheet"
-        characters.forEach { it.merged = true; it.sheetId = sheetId }
-        Asset(
-            id = sheetId, type = "character", name = "角色合集（${characters.size} 人）",
-            isSheet = true, importance = "major",
-            brief = "全员立绘合集：一次一张图交全部角色，白底并排、头顶标名字；分镜按名字取用",
-            anchor = characters.mapIndexed { i, c ->
-                "第${i + 1}位「${c.name}」：${c.anchor.ifBlank { c.prompt }}"
-            }.joinToString("\n"),
-        ).also { it.prompt = it.anchor }
-    } else null
-    val allChars = (listOfNotNull(castSheet) + characters).toMutableList()
+    val castSheets = if (characters.size >= 2) {
+        characters.chunked(RoleSheet.PER_SHEET).mapIndexed { b, group ->
+            val sheetId = if (b == 0) "ch_sheet" else "ch_sheet_${b + 1}"
+            group.forEach { it.merged = true; it.sheetId = sheetId }
+            Asset(
+                id = sheetId, type = "character",
+                name = if (b == 0) "角色合集（${group.size} 人）" else "角色合集（第${b + 1}组 ${group.size} 人）",
+                isSheet = true, importance = "major",
+                brief = "全员立绘合集：一次一张图交该批角色，白底并排、头顶标名字；分镜按名字取用",
+                anchor = group.mapIndexed { i, c ->
+                    "第${i + 1}位「${c.name}」：${c.anchor.ifBlank { c.prompt }}"
+                }.joinToString("\n"),
+            ).also { it.prompt = it.anchor }
+        }
+    } else emptyList()
+    val allChars = (castSheets + characters).toMutableList()
     val normEnv = { s: String -> Regex("\\s+").replace(s, "").trim() }
     val usedNorm = shots.map { normEnv(it.third) }.filter { it.isNotEmpty() }.toSet()
     val envNames = envs.keys.toList()
@@ -494,6 +497,22 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
             anchor = desc, prompt = desc,
         ))
     }
+    // 场景同理收成一条「场景合集」：每处场景的描述逐条写在同一段里，配一张拼接合集图（逐张出图后 2 列拼接）
+    val sceneSheets = if (scenes.size >= 2) {
+        scenes.chunked(SceneSheet.PER_SHEET).mapIndexed { b, group ->
+            val sid = if (b == 0) "sc_sheet" else "sc_sheet_${b + 1}"
+            group.forEach { it.merged = true; it.sheetId = sid }
+            Asset(
+                id = sid, type = "scene",
+                name = if (b == 0) "场景合集（${group.size} 处）" else "场景合集（第${b + 1}组 ${group.size} 处）",
+                isSheet = true, importance = "major",
+                brief = "场景合集：一次出图 2×2 四格，格上标场景名；分镜按场景名取对应那一格",
+                anchor = group.mapIndexed { i, c -> "第${i + 1}处「${c.name}」：${c.anchor}" }.joinToString("\n"),
+            ).also { it.prompt = it.anchor }
+        }
+    } else emptyList()
+    val allScenes = (sceneSheets + scenes).toMutableList()
+
     // 重新解析不沿用旧资产图/旧参考：入口已清空项目数据并删除全部旧图，
     // 新解析出的角色与场景一律无图（status=idle），需重新按新设定生成资产图与分镜图
     val name2id = (characters + scenes).associate { it.name to it.id }
@@ -535,7 +554,7 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
             (if (headOk) "（一致）" else "（不一致，开头疑似缺失）") + "\n")
         append(
             if (characters.size >= 2)
-                "角色合集 1 条资产（含 ${characters.size} 人，逐人描述写在同一段里、配一张合集立绘），场景资产 ${scenes.size} 个（桌面端流程无道具资产）\n"
+                "角色合集 1 条资产（含 ${characters.size} 人）+ 场景合集 1 条资产（含 ${scenes.size} 处），描述逐条写在同一段里、各配一张合集图；桌面端流程无道具资产\n"
             else "角色资产 ${characters.size} 个、场景资产 ${scenes.size} 个（桌面端流程无道具资产）\n"
         )
         append("资产名称归一：合并角色 $mergedRoleGroups 组、场景 $mergedEnvGroups 组（全局归并同人异名与同地异写，稳定资产数）\n")
@@ -559,7 +578,7 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
         p.data = ProjectData(
             title = p.name,
             characters = allChars,
-            scenes = scenes,
+            scenes = allScenes,
             props = mutableListOf(),
             pages = pages,
             parsedAt = System.currentTimeMillis(),
@@ -580,6 +599,18 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
             throw ce
         } catch (e: Exception) {
             onProgress("角色合集资产图没出成：${e.message ?: e.javaClass.simpleName}（资产页点「一张图·整张共用」可重试）")
+        }
+    }
+    // 场景合集：逐处单独出图（挂场景画法样张才稳）再拼成一张，一次让模型画多格会整片漂成写实
+    if (Store.data.settings.autoSceneSheet && scenes.size >= 2) {
+        onProgress("接着出场景合集图：${scenes.size} 处场景逐张出图后拼接（分镜按格上场景名取用）")
+        try {
+            val k = SceneSheet.generate(projectId, onProgress)
+            onProgress("场景合集图完成：$k 格已拼成一张")
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            onProgress("场景合集图没出成：${e.message ?: e.javaClass.simpleName}（资产页点「场景合集」可重试）")
         }
     }
     report
@@ -1009,7 +1040,7 @@ suspend fun generatePageImage(
         onProgress("本页参考图已按槽位替换：${boundAssets.joinToString("、") { it.name }}（共 ${boundAssets.size} 张，未增减）")
     // 已并入合集的角色本身不存图（图在合集资产上），不算缺图
     fun imageOf(a: Asset): String? = if (a.sheetId.isNotBlank())
-        data.characters.find { it.id == a.sheetId }?.image else a.image
+        (data.characters + data.scenes).find { it.id == a.sheetId }?.image else a.image
     val missing = boundAssets.filter { it.importance == "major" && imageOf(it).isNullOrBlank() }
     if (missing.isNotEmpty()) {
         fun typeLabel(a: Asset) = if (a.type == "scene") "场景" else if (a.type == "character") "角色" else "道具"
@@ -1026,7 +1057,7 @@ suspend fun generatePageImage(
     for (a in boundAssets) {
         // 合集角色（merged）本身不存图，统一用所属合集资产那张图，只占一个槽
         val img = if (a.sheetId.isNotBlank())
-            data.characters.find { it.id == a.sheetId }?.image
+            (data.characters + data.scenes).find { it.id == a.sheetId }?.image
         else a.image
         if (img.isNullOrBlank()) continue
         val key = if (a.sheetId.isNotBlank()) "sheet:" + a.sheetId else img
