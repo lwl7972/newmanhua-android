@@ -253,7 +253,9 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
                 Triple(nm, "", if (ln != null && ln in allLines.indices) allLines[ln].trim() else "")
             }
             suspend fun profileChat(msgs: List<JsonObject>): String? {
-                for (mt in intArrayOf(8192, 4096)) {
+                // 16384 起：实测 gem-3.1-pro 是带思考的模型，8192 里有 5800 token 花在 thoughts 上，
+                // 留给正文只剩 2000（写不完 5 个人就 finish=length、JSON 断在半路）。16384 才够 5 人。
+                for (mt in intArrayOf(16384, 8192, 4096)) {
                     val r = runCatching {
                         retryRateLimit(3, onProgress, retryNonRateLimit = true, providerId = castProvider.id) {
                             onProgress("生成角色形貌档案（maxTokens=$mt）")
@@ -282,7 +284,15 @@ suspend fun analyzeNovel(projectId: String, onProgress: (String) -> Unit): Strin
                 }
             }
             try {
-                harvest(Prompts.extractJson(profileChat(Prompts.buildProfileMessages(rowsFor(castNames), numberedAll)).orEmpty()))
+                // 分批出档案（每批 4 人）：实测 11 人一次出会撞输出上限（finish=length，JSON 截断）；
+                // gem-3.1-pro 带思考（一次跑掉 4000~5800 thoughts），4 人一批正文约 1150 字，16384 才留得下
+                val profBatches = castNames.chunked(4)
+                for ((bi, grp) in profBatches.withIndex()) {
+                    if (roleProfiles.size >= castNames.size) break
+                    onProgress("生成角色形貌档案（第 ${bi + 1}/${profBatches.size} 批·${grp.size} 人）")
+                    harvest(Prompts.extractJson(
+                        profileChat(Prompts.buildProfileMessages(rowsFor(grp), numberedAll)).orEmpty()))
+                }
                 val miss0 = castNames.filter { roleProfiles[it] == null }
                 if (miss0.isNotEmpty()) {
                     onProgress("档案缺 ${miss0.size} 人（${miss0.joinToString("、")}），补跑一遍")
