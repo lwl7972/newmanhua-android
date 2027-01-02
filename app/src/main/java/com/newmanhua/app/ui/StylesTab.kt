@@ -60,6 +60,8 @@ fun StylesTab(
     var resettingSys by remember { mutableStateOf(false) }
     // 对齐 web StylesPage 的 styleRefTask：参考图生成中/失败状态展示
     var refBusy by remember { mutableStateOf<String?>(null) }
+    // 场景样张单独一个忙碌标记：之前与人物样张共用 refBusy，点「生成场景样张」时人物样张那张也显示「生成中…」
+    var sceneBusy by remember { mutableStateOf<String?>(null) }
     var refError by remember { mutableStateOf<Pair<String, String>?>(null) }
     // 对齐 web StylesPage analyzed：图解析结果先确认，再「应用到当前编辑」或「新建为画风」
     var parsed by remember { mutableStateOf<StyleAnalysis?>(null) }
@@ -224,7 +226,13 @@ fun StylesTab(
                         // 之前卡片只显示人物样张，场景样张只能靠按钮文字猜有没有，这里直接给一张图
                         val sceneFile = s.sceneSampleImage?.let { ImageRepo.abs(it) }
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            if (sceneFile != null) {
+                            if (sceneBusy == s.id) {
+                                Box(
+                                    Modifier.size(64.dp).clip(RoundedCornerShape(6.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                    contentAlignment = Alignment.Center,
+                                ) { Text("生成中…", fontSize = 9.sp) }
+                            } else if (sceneFile != null) {
                                 AsyncImage(
                                     model = sceneFile, contentDescription = "场景样张", contentScale = ContentScale.Crop,
                                     modifier = Modifier.size(64.dp).clip(RoundedCornerShape(6.dp))
@@ -328,7 +336,7 @@ fun StylesTab(
                                 if (s.prompt.isBlank()) { onNotify("该画风还没有描述提示词，请先编辑"); return@TextButton }
                                 onNotify("将生成「${s.name}」的场景样张：纯文生图的无人空镜，只用来做空镜的画法锚，与人物样张互不干扰")
                                 runTask("生成场景样张") { p ->
-                                    refBusy = s.id
+                                    sceneBusy = s.id
                                     try {
                                         generateSceneSample(s.id, onProgress)
                                         onRefresh()
@@ -337,22 +345,22 @@ fun StylesTab(
                                         refError = s.id to (e.message?.take(120) ?: "未知错误")
                                         throw e
                                     } finally {
-                                        refBusy = null
+                                        sceneBusy = null
                                     }
                                 }
-                            }, enabled = refBusy != s.id) { Text(if (refBusy == s.id) "生成中…" else "生成场景样张", fontSize = 12.sp) }
+                            }, enabled = sceneBusy != s.id) { Text(if (sceneBusy == s.id) "生成中…" else "生成场景样张", fontSize = 12.sp) }
                             if (!s.pendingSceneUrl.isNullOrBlank()) {
                                 TextButton(onClick = {
                                     runTask("下载场景样张") { p ->
-                                        refBusy = s.id
+                                        sceneBusy = s.id
                                         try {
                                             val ok = downloadSceneSample(s.id, onProgress)
                                             onRefresh()
                                             onNotify(if (ok) "场景样张已取回：${s.name}" else "仍取不到，链接已保留")
-                                        } finally { refBusy = null }
+                                        } finally { sceneBusy = null }
                                     }
                                 }, colors = ButtonDefaults.textButtonColors(contentColor = AppColors.accentLight)) {
-                                    Text(if (refBusy == s.id) "取图中…" else "下载场景样张", fontSize = 12.sp)
+                                    Text(if (sceneBusy == s.id) "取图中…" else "下载场景样张", fontSize = 12.sp)
                                 }
                             }
                             // 参考图已生成但 CDN 在该网络取不回：链接存在画风上，换网络后一键重取，不重新出图
