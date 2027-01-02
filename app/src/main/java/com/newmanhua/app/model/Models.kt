@@ -223,6 +223,8 @@ data class Settings(
     /** AI 起名的历史候选黑名单：凡生成过的四字候选（含未被采用的）都记在这里，
      *  下次起名一律视为已占用——否则同一个模型在同一套规则下反复吐出同一批词，换项目就撞名 */
     var nameHistory: List<String> = emptyList(),
+    /** 一次性迁移标记：把灵科（lk888）的取图方式从「图床链接」切到「直出 base64」（之后用户可自行改回） */
+    var lkTransportMigrated: Boolean = false,
     var wmAll: Boolean = true,
     var wmFrom: Int = 1,
     var wmTo: Int = 7,

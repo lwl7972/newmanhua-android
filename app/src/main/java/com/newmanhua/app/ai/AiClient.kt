@@ -85,7 +85,9 @@ fun transportOf(provider: Provider): String =
 /** 单次取图（带 UA，避免个别图床拒绝空 UA）；25 秒超时，失败返回 null 由上层继续换解析再试 */
 private fun fetchOnce(c: OkHttpClient, target: String): ByteArray? = try {
     val call = c.newCall(Request.Builder().url(target).header("User-Agent", "Mozilla/5.0 (Android) Newmanhua").build())
-    runCatching { call.timeout().timeout(25, java.util.concurrent.TimeUnit.SECONDS) }
+    // 单次 12 秒：图床域名不可达时是「连不上」而不是「慢」，等满 25 秒纯属白耗；
+    // 取不回也不需要在这里死磕——上层会把链接存下来，用户网络好了点「下载」再取，不重画不扣额度
+    runCatching { call.timeout().timeout(12, java.util.concurrent.TimeUnit.SECONDS) }
     call.execute().use { r ->
         if (r.isSuccessful) r.body?.bytes()?.takeIf { it.isNotEmpty() } else null
     }
@@ -98,12 +100,12 @@ private fun fetchOnce(c: OkHttpClient, target: String): ByteArray? = try {
 private suspend fun downloadImage(url: String): ByteArray = withContext(Dispatchers.IO) {
     val tries = mutableListOf<String>()
     // 第 1 段：直连（常规解析 → DoH 兜底 → 再常规，偶发抖动）
-    for (round in 0 until 3) {
+    for (round in 0 until 2) {
         for ((name, c) in listOf("直连" to client, "DoH" to clientDoh)) {
             fetchOnce(c, url)?.let { return@withContext it }
             tries += "${name}失败"
         }
-        if (round < 2) delay(1200L * (round + 1))
+        if (round < 1) delay(800L)
     }
     android.util.Log.w("AiClient", "图片全部取法失败：$tries | $url")
     throw IllegalStateException(

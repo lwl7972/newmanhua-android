@@ -279,8 +279,16 @@ object Store {
             }
             // 一次性迁移：老的「全局取图方式」搬到各服务商自己的设置上（之后一律由用户在「模型」页手选）
             if (p.imageTransport == null) {
-                p.imageTransport = if (cur.settings.imageTransport == "base64") "base64" else "url"
+                // 灵科（lk888）的图床回的是它自己的 r2 域名，手机侧常不可达：默认改「直出 base64」，
+                // 避免先拿链接再跑满 6 次下载重试（要等两分多钟才报「下载不回来」）
+                p.imageTransport = if (cur.settings.imageTransport == "base64" || p.baseUrl.contains("lk888.ai")) "base64" else "url"
             }
+        }
+        // 一次性：灵科图床（r2 域名）在手机侧常不可达，链接模式要跑满下载重试才失败；
+        // 已有用户之前存的是 "url"，这里统一切成 base64，用户仍可在「模型」页手改
+        if (!cur.settings.lkTransportMigrated) {
+            cur.providers.filter { it.baseUrl.contains("lk888.ai") }.forEach { it.imageTransport = "base64" }
+            cur.settings.lkTransportMigrated = true
         }
         val builtinSysIds = builtin.styles.filter { it.category == "系统" }.map { it.id }.toSet()
         for (bs in builtin.styles) {
