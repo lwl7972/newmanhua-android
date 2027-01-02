@@ -3215,15 +3215,6 @@ private fun SettingsTab(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("纯文本生成（资产与分镜都不传样张）", fontSize = 13.sp)
-                            HintText("开：角色/场景/道具资产与整页分镜都不挂任何画风样张，画法与配色只按画风文字走（不受样张人物影响，但线条上色质感会比贴样张差一截）；开这个时两遍法定人自动跳过")
-                        }
-                        Switch(checked = settings.assetTextOnly, onCheckedChange = { on ->
-                            scope.launch { Store.update { it.settings.assetTextOnly = on }; onRefresh() }
-                        })
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
                             Text("资产图更新后自动重画分镜页", fontSize = 13.sp)
                             HintText("重出资产图或改资产提示词后，绑过它的分镜页自动排进队列重画；关掉则只在页面上标「参考图已更新」")
                         }
@@ -3240,6 +3231,16 @@ private fun SettingsTab(
                     }
                     if (advOpen) {
                     // 图片取回方式改成「按服务商手选」，入口在「模型」页服务商卡片上（不再有全局项）
+                    // 纯文本生成（= 不直传画风样张）：只在「样张本身画得不对、想彻底摆脱样张」时才用，日常不必开，收进高级
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("不直传画风样张（纯文本生成）", fontSize = 13.sp)
+                            HintText("仅在样张本身画得不对、想彻底摆脱样张时临时打开：角色/场景/道具资产与整页分镜都不挂任何画风样张，画法只按画风文字走（线条上色质感会比贴样张差一截，两遍法定人自动跳过）。样张正常时不用开——没有样张的画风本来就不会传样张")
+                        }
+                        Switch(checked = settings.assetTextOnly, onCheckedChange = { on ->
+                            scope.launch { Store.update { it.settings.assetTextOnly = on }; onRefresh() }
+                        })
+                    }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("最大输出 tokens", fontSize = 13.sp)
@@ -3266,8 +3267,8 @@ private fun SettingsTab(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            if (advOpen) "以下为高级项：取图方式 · 最大 tokens · 兜底画风 · 模型 · 水印 · 维护"
-                            else "取图方式 / 最大 tokens / 兜底画风 / 模型 / 水印 / 维护 已收进「高级」",
+                            if (advOpen) "以下为高级项：取图方式 · 不直传画风样张 · 最大 tokens · 兜底画风 · 模型 · 水印 · 维护"
+                            else "取图方式 / 不直传画风样张 / 最大 tokens / 兜底画风 / 模型 / 水印 / 维护 已收进「高级」",
                             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.weight(1f))
