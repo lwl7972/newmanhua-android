@@ -1291,36 +1291,6 @@ object Prompts {
     /** 系统硬性要求总纲：全作固定，与画风全文同等效力；**资产图与分镜图共用这一份**，
      *  各自提示词里不再复述（此前四肢/头身/服装/细节/背景各写 3~4 遍，单页白烧上万字）。
      *  forPage=false 用于资产立绘：去掉只对成页有意义的场景色、光照、背景与跨页同装约束。 */
-    /** 整页提示词体量压缩：格数、逐格文字、规则条款一律不动，只把「逐格画面」与「角色长相/穿着」
-     *  这类长描述按上限截短。一页十几格，每格画面三四百字时，单页能到一万五千字以上，模型注意力被稀释。 */
-    fun compactPagePrompt(p: String, softCap: Int = 9000): String {
-        if (p.length <= softCap) return p
-        fun shrink(sceneCap: Int): String {
-            var o = p
-            o = Regex("｜画面：([^｜]*)｜").replace(o) { m ->
-                val t = m.groupValues[1]
-                if (t.length <= sceneCap) m.value else "｜画面：" + t.take(sceneCap) + "…｜"
-            }
-            o = Regex("=长相：([^；]*)；").replace(o) { m ->
-                val t = m.groupValues[1]
-                if (t.length <= 120) m.value else "=长相：" + t.take(120) + "…；"
-            }
-            o = Regex("；穿着：([^；】]{0,120})[^；】]*").replace(o) { m ->
-                val t = m.groupValues[1]
-                if (m.value.length <= 130) m.value else "；穿着：" + t
-            }
-            o = Regex("【无图资产】(.*)").replace(o) { m ->
-                val t = m.groupValues[1]
-                if (t.length <= 240) m.value else "【无图资产】" + t.take(240) + "…"
-            }
-            return o
-        }
-        var out = shrink(200)
-        if (out.length > softCap) out = shrink(120)
-        if (out.length > softCap) out = shrink(80)
-        return out
-    }
-
     /** 提示词字数构成：挑最长的三行出来看，定位是哪一段把提示词撑大的 */
     fun promptBreakdown(p: String): String =
         p.split("\n").filter { it.isNotBlank() }.sortedByDescending { it.length }.take(3)
