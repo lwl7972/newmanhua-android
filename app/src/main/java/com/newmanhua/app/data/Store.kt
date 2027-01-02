@@ -436,13 +436,14 @@ object Store {
 
     /** 高还原模式（可选偏离 web）：当前生效画风开启参考图直传且已上传/生成参考图时为 true */
     fun styleRefDirectEnabled(): Boolean =
-        currentStyle()?.let { it.useRefImage && !it.refImage.isNullOrBlank() } == true
+        currentStyle()?.refImage?.isNotBlank() == true
 
     /** 基于同一生效画风取直传参考图 data URI：只用样张（纯净画法板）。
      *  解析来源原图（anchorImage）绝不下游直传——它的场景色相与人物发色会整块被继承 */
+    /** 画风样张 URI：不再判 useRefImage 开关——有样张就传（开关已删，只保留字段兼容旧配置）。
+     *  开关留着只会被误关，把人物块与场景样张一起断掉，用户看到的就是「这一版画得糙」。 */
     fun styleRefUriOf(style: Style?): String? =
-        style?.takeIf { it.useRefImage }?.refImage
-            ?.let { ImageRepo.dataUriForRef(it, maxEdge = 1600, quality = 90) }
+        style?.refImage?.let { ImageRepo.dataUriForRef(it, maxEdge = 1600, quality = 90) }
 
     /** 资产专用的画风样张 URI：不判 useRefImage 开关。
      *  资产图必须看到样张才能复刻线条/上色/五官/火柴肢画法；只看画风文字会出成本地配色与写实五官。 */
@@ -464,7 +465,7 @@ object Store {
 
     /** 画法切片 URI：从样张裁掉人物区后的底部画法条带，只给「没有身份参考图」的资产图用 */
     fun styleSwatchUriOf(style: Style?): String? =
-        style?.takeIf { it.useRefImage }?.refImage?.let { ImageRepo.styleSwatchUriOf(it) }
+        style?.refImage?.let { ImageRepo.styleSwatchUriOf(it) }
 
     /** 高还原模式下追加到生图 refs 末尾的画风参考图 data URI；未开启或无图返回 null */
     fun styleRefDirectUri(): String? = styleRefUriOf(currentStyle())

@@ -813,7 +813,8 @@ suspend fun generateStyleRef(styleId: String, onProgress: (String) -> Unit): Str
     // 人物发色会被整块继承进样张，而样张又作为画法锚直传下游，错误色相就一路扩散。
     // 「直传：开」时只用上一版样张自身重绘（画法一致），也不再用解析原图。
     val oldRef = style.refImage
-    val sampleRef = if (style.useRefImage) oldRef?.let { ImageRepo.dataUriForRef(it) } else null
+    // 直传已成默认：有上一版样张就以它为参考重绘（不再看 useRefImage 开关）
+    val sampleRef = oldRef?.let { ImageRepo.dataUriForRef(it) }
     onProgress(if (sampleRef != null)
         "以上一版样张为参考重绘画风参考图「${style.name}」" else "生成画风参考图「${style.name}」（纯文生图，不传解析原图）")
     val prompt = Prompts.buildStyleRefPrompt(style.name, style.prompt, style.negative, style.costume, withRef = sampleRef != null)
@@ -878,8 +879,10 @@ suspend fun generateSceneSample(styleId: String, onProgress: (String) -> Unit): 
     if (style.prompt.isBlank()) throw IllegalStateException("该画风还没有描述提示词，请先编辑")
     val settings = Store.data.settings
     val (provider, model) = resolveModel(settings.refModel.ifBlank { settings.imageModel }, "image")
-    onProgress("生成场景样张「${style.name}」（无人空镜，纯文生图）")
-    val prompt = Prompts.buildSceneSamplePrompt(style.name, style.prompt, style.negative, style.costume)
+    // 每次点「生成场景样张」都换一组近景构件（同画风重生成不会再出同一张），组合按画风题材从十几套里轮换
+    val variant = ((System.currentTimeMillis() / 1000L) % 97L).toInt()
+    onProgress("生成场景样张「${style.name}」（无人空镜，纯文生图·第 ${variant % 4 + 1} 组构件）")
+    val prompt = Prompts.buildSceneSamplePrompt(style.name, style.prompt, style.negative, style.costume, variant)
     val path = try {
         retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
             generateImage(provider, model, prompt, settings.imageSize, "3:2",
@@ -896,6 +899,46 @@ suspend fun generateSceneSample(styleId: String, onProgress: (String) -> Unit): 
         d.styles.find { it.id == styleId }?.let { it.sceneSampleImage = path; it.pendingSceneUrl = null }
     }
     if (old != null && old != path) ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(old)))
+    path
+}
+
+/** 用「上传的参考图」复刻样张：mode=person→写入 refImage（人物样张）；mode=scene→写入 sceneSampleImage（场景样张）。
+ *  与纯文生图分开：参考图是唯一内容来源，画法仍以画风文字为最高依据。 */
+suspend fun generateSampleReplicate(styleId: String, mode: String, onProgress: (String) -> Unit): String = withContext(Dispatchers.IO) {
+    val style = Store.data.styles.find { it.id == styleId } ?: throw IllegalStateException("画风不存在")
+    val src = style.refImage?.takeIf { it.isNotBlank() }
+        ?: throw IllegalStateException("还没有上传参考图：先点「上传参考图」，再点复刻")
+    if (style.prompt.isBlank()) throw IllegalStateException("该画风还没有描述提示词，请先编辑")
+    val settings = Store.data.settings
+    val (provider, model) = resolveModel(settings.refModel.ifBlank { settings.imageModel }, "image")
+    val label = if (mode == "scene") "场景样张（复刻其中环境、去掉人物）" else "人物样张（复刻其中一个人物）"
+    onProgress("用上传的参考图复刻$label：「${style.name}」")
+    val prompt = Prompts.buildSampleReplicatePrompt(style.name, style.prompt, style.negative, style.costume, mode)
+    val ref = ImageRepo.dataUriForRef(src, maxEdge = 1536, quality = 88)
+    val path = try {
+        retryRateLimit(6, onProgress, retryTransient = true, providerId = provider.id) {
+            generateImage(provider, model, prompt, settings.imageSize, if (mode == "scene") "3:2" else "3:4",
+                listOf(ref), "styles", "rep_${mode}_${style.id}_${style.name}")
+        }
+    } catch (e: DownloadFailedException) {
+        onProgress("样张已生成，但图片链接当前取不到：${e.url}")
+        Store.update { d ->
+            d.styles.find { it.id == styleId }?.let { st ->
+                if (mode == "scene") st.pendingSceneUrl = e.url else st.pendingRefUrl = e.url
+            }
+        }
+        throw IllegalStateException("样张已生成但图片下载取不回（链接已保存）：换网络后在画风卡片点" +
+            (if (mode == "scene") "「下载场景样张」" else "「下载参考图」") + "重取，不会重新出图")
+    }
+    if (mode == "scene") {
+        val old = style.sceneSampleImage
+        Store.update { d -> d.styles.find { it.id == styleId }?.let { it.sceneSampleImage = path; it.pendingSceneUrl = null } }
+        if (old != null && old != path) ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(old)))
+    } else {
+        val old = style.refImage
+        Store.update { d -> d.styles.find { it.id == styleId }?.let { it.refImage = path; it.pendingRefUrl = null } }
+        if (old != null && old != path) ImageRepo.deleteAll(ImageRepo.withOriginals(listOf(old)))
+    }
     path
 }
 

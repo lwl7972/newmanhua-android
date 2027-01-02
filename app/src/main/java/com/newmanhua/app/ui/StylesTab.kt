@@ -27,6 +27,7 @@ import com.newmanhua.app.ai.analyzeStyleFromImages
 import com.newmanhua.app.ai.StyleAnalysis
 import com.newmanhua.app.ai.downloadSceneSample
 import com.newmanhua.app.ai.downloadStyleRef
+import com.newmanhua.app.ai.generateSampleReplicate
 import com.newmanhua.app.ai.generateSceneSample
 import com.newmanhua.app.ai.generateStyleRef
 import com.newmanhua.app.ai.isSupportedImage
@@ -306,25 +307,6 @@ fun StylesTab(
                             TextButton(onClick = { uploadRefFor = s; pickRefImage.launch(albumPickIntent(context, multiple = false)) }) {
                                 Text(if (s.refImage == null) "上传参考图" else "换参考图")
                             }
-                            TextButton(onClick = {
-                                // s 与 Store.data.styles 中为同一可变对象，Store.update 会原地改写 useRefImage，
-                                // 因此必须在改前记录旧值，否则提示语的开/关语义会与按钮状态完全相反
-                                val wasOn = s.useRefImage
-                                val hasRef = !s.refImage.isNullOrBlank()
-                                scope.launch {
-                                    Store.update { d ->
-                                        d.styles.find { it.id == s.id }?.let { it.useRefImage = !wasOn }
-                                    }
-                                    onRefresh()
-                                    onNotify(when {
-                                        wasOn -> "已关闭参考图直传：${s.name}（恢复仅文字提示词约束）"
-                                        hasRef -> "已开启参考图直传：${s.name}（新生成的资产图/分镜图将附带该画风参考图）"
-                                        else -> "已开启参考图直传：${s.name}（当前无参考图，请先上传或生成参考图后生效）"
-                                    })
-                                }
-                            }, colors = ButtonDefaults.textButtonColors(
-                                contentColor = if (s.useRefImage) AppColors.accentLight else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )) { Text(if (s.useRefImage) "直传：开" else "直传：关") }
                             if (s.refImage != null) {
                                 TextButton(onClick = { confirmClearRef = s }) { Text("清空参考图") }
                             }
@@ -332,9 +314,42 @@ fun StylesTab(
                             TextButton(onClick = { uploadSceneFor = s; pickRefImage.launch(albumPickIntent(context, multiple = false)) }) {
                                 Text(if (s.sceneSampleImage == null) "上传场景样张" else "换场景样张", fontSize = 12.sp)
                             }
+                            // 用「上传的参考图」复刻样张：上传图里的那张画，选复刻人物还是复刻场景
+                            if (!s.refImage.isNullOrBlank()) {
+                                TextButton(onClick = {
+                                    if (s.prompt.isBlank()) { onNotify("该画风还没有描述提示词，请先编辑"); return@TextButton }
+                                    onNotify("按上传的参考图复刻「${s.name}」的人物样张：只取图中一个人物，其余人物与场景去掉，画法沿用原图")
+                                    runTask("复刻人物样张") { p ->
+                                        refBusy = s.id
+                                        try {
+                                            generateSampleReplicate(s.id, "person", onProgress)
+                                            onRefresh()
+                                            onNotify("人物样张已按参考图复刻：${s.name}")
+                                        } catch (e: Exception) {
+                                            refError = s.id to (e.message?.take(120) ?: "未知错误")
+                                            throw e
+                                        } finally { refBusy = null }
+                                    }
+                                }, enabled = refBusy != s.id) { Text(if (refBusy == s.id) "生成中…" else "按这张图复刻人物样张", fontSize = 12.sp) }
+                                TextButton(onClick = {
+                                    if (s.prompt.isBlank()) { onNotify("该画风还没有描述提示词，请先编辑"); return@TextButton }
+                                    onNotify("按上传的参考图复刻「${s.name}」的场景样张：只取图中环境、把所有人物去掉，画法沿用原图")
+                                    runTask("复刻场景样张") { p ->
+                                        sceneBusy = s.id
+                                        try {
+                                            generateSampleReplicate(s.id, "scene", onProgress)
+                                            onRefresh()
+                                            onNotify("场景样张已按参考图复刻：${s.name}")
+                                        } catch (e: Exception) {
+                                            refError = s.id to (e.message?.take(120) ?: "未知错误")
+                                            throw e
+                                        } finally { sceneBusy = null }
+                                    }
+                                }, enabled = sceneBusy != s.id) { Text(if (sceneBusy == s.id) "生成中…" else "按这张图复刻场景样张", fontSize = 12.sp) }
+                            }
                             TextButton(onClick = {
                                 if (s.prompt.isBlank()) { onNotify("该画风还没有描述提示词，请先编辑"); return@TextButton }
-                                onNotify("将生成「${s.name}」的场景样张：纯文生图的无人空镜，只用来做空镜的画法锚，与人物样张互不干扰")
+                                onNotify("将生成「${s.name}」的场景样张：纯文生图无人空镜，每次换一组近景构件（墙/窗/柱础/地面等按画风题材轮换），与人物样张互不干扰")
                                 runTask("生成场景样张") { p ->
                                     sceneBusy = s.id
                                     try {
@@ -380,25 +395,24 @@ fun StylesTab(
                                     Text(if (refBusy == s.id) "取图中…" else "下载参考图")
                                 }
                             }
-                            val refDirect = s.useRefImage && !s.refImage.isNullOrBlank()
+                            val refDirect = !s.refImage.isNullOrBlank()
                             TextButton(onClick = {
                                 if (s.prompt.isBlank()) {
                                     onNotify("该画风还没有描述提示词，请先编辑")
                                     return@TextButton
                                 }
-                                val direct = s.useRefImage && !s.refImage.isNullOrBlank()
+                                val direct = !s.refImage.isNullOrBlank()
                                 onNotify(when {
-                                    direct -> "将用旧参考图直传重绘「${s.name}」（只沿用旧图的线条、上色、配色与质感，人物与场景会重新画，成功后替换旧图，失败保留）"
-                                    s.useRefImage -> "当前无旧参考图，将以纯文生图方式生成「${s.name}」；请先上传参考图才能用旧图直传"
-                                    else -> "将以纯文生图方式生成「${s.name}」；开启「直传：开」并上传参考图后可用旧参考图直传重绘"
+                                    direct -> "将以上一张人物样张为参考重绘「${s.name}」（只沿用旧图的线条、上色、配色与质感，人物会重新画，成功后替换旧图，失败保留）"
+                                    else -> "将以纯文生图方式生成「${s.name}」人物样张（当前没有旧样张可作参考）"
                                 })
-                                runTask(if (direct) "用旧参考图直传重绘画风参考图" else "生成画风参考图") { p ->
+                                runTask(if (direct) "按上一张样张重绘画风参考图" else "生成画风参考图") { p ->
                                     refBusy = s.id
                                     refError = null
                                     try {
                                         generateStyleRef(s.id, onProgress)
                                         onRefresh()
-                                        onNotify(if (direct) "已用旧参考图直传重新生成参考图：${s.name}"
+                                        onNotify(if (direct) "已按上一张样张重绘参考图：${s.name}"
                                             else "画风参考图已生成：${s.name}")
                                     } catch (e: Exception) {
                                         refError = s.id to (e.message?.take(120) ?: "未知错误")
@@ -409,7 +423,7 @@ fun StylesTab(
                                 }
                             }, enabled = refBusy != s.id, colors = ButtonDefaults.textButtonColors(
                                 contentColor = if (refDirect) AppColors.accentLight else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )) { Text(if (refBusy == s.id) "生成中…" else if (refDirect) "用旧图直传重绘" else "生成参考图") }
+                            )) { Text(if (refBusy == s.id) "生成中…" else if (refDirect) "按上一张重绘" else "生成参考图") }
                             if (s.category != "系统") {
                                 TextButton(onClick = { confirmDelete = s }, colors = ButtonDefaults.textButtonColors(
                                     contentColor = MaterialTheme.colorScheme.error)) { Text("删除") }
@@ -568,7 +582,7 @@ fun StylesTab(
                         Text("自检提示：${warn.joinToString("；")}", fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.error)
                     }
-                    Text("提示：解析用的这张原图会存为「画法锚」并默认开启直传——生成参考图、资产图与分镜图时都以它锁画法与色调（人物与场景重画，不照抄原图）。文字描述只能做到接近，直传才能做到一致。",
+                    Text("提示：解析用的这张原图会存为「画法锚」——生成参考图、资产图与分镜图时都以它锁画法与色调（人物与场景重画，不照抄原图）。文字描述只能做到接近，直传才能做到一致。",
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
@@ -599,7 +613,7 @@ fun StylesTab(
                                 enabled = true, anchorImage = anchor, useRefImage = anchor != null))
                         }
                         parsed = null; onRefresh()
-                        onNotify(if (anchor != null) "已新建画风：$name（解析原图已设为画法锚，出图直传锁风格）" else "已新建画风：$name")
+                        onNotify(if (anchor != null) "已新建画风：$name（解析原图已设为画法锚，生成样张时传锁风格）" else "已新建画风：$name")
                     }
                 }) { Text("新建为画风") }
             },
@@ -617,7 +631,7 @@ private fun StyleEditDialog(draft: Style, onSave: (Style) -> Unit, onClose: () -
     var negative by remember { mutableStateOf(draft.negative.orEmpty()) }
     var costume by remember { mutableStateOf(draft.costume.orEmpty()) }
     var enabled by remember { mutableStateOf(draft.enabled) }
-    var useRefImage by remember { mutableStateOf(draft.useRefImage) }
+    // 直传已成默认行为（不再有开关）：保存时统一写 true，导入的旧配置也不会把样张关掉
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text(if (draft.id.startsWith("st_") && draft.prompt.isEmpty()) "新建画风" else "编辑画风") },
@@ -636,14 +650,12 @@ private fun StyleEditDialog(draft: Style, onSave: (Style) -> Unit, onClose: () -
                     Checkbox(checked = enabled, onCheckedChange = { enabled = it })
                     Text("启用该画风")
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Switch(checked = useRefImage, onCheckedChange = { useRefImage = it })
-                    Spacer(Modifier.width(8.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("参考图直传（高还原模式）", fontSize = 13.sp)
-                        Text("开启后资产生图、分镜生图与生成参考图附带本画风参考图（有旧图时直传重绘）；生成的参考图为人物＋场景画法示例板，直传时只沿用旧图的线条、上色、配色与质感，人物与场景一律重画（不照抄旧图的长相、发型、服装与构图），资产与分镜里的发型脸型仍按角色设定。",
-                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                // 样张直传不再做成开关：有样张就传（资产传人物块、分镜传人物块＋场景样张、重绘传上一张样张）。
+                // 开关留着只会被误关，导致「为什么这一版画得糙」；真要脱离样张走「设置→高级→不直传画风样张」。
+                Column {
+                    Text("样张自动直传", fontSize = 13.sp)
+                    Text("有样张就自动传：资产图传人物块、分镜页传人物块＋场景样张、重绘画风参考图时以上一张为参考。只沿用样张的线条、上色、配色与质感，不照抄它的长相、发型、服装与构图。想彻底不带样张出图，到「设置 → 高级 → 不直传画风样张」临时打开。",
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         },
@@ -653,7 +665,7 @@ private fun StyleEditDialog(draft: Style, onSave: (Style) -> Unit, onClose: () -
                 onSave(draft.copy(
                     name = name.trim(), description = desc.trim(), prompt = prompt.trim(),
                     negative = negative.trim().ifEmpty { null }, costume = costume.trim().ifEmpty { null },
-                    enabled = enabled, useRefImage = useRefImage,
+                    enabled = enabled, useRefImage = true,
                 ))
             }) { Text("保存") }
         },
