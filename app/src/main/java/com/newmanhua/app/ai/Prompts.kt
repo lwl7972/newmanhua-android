@@ -1985,8 +1985,12 @@ object Prompts {
             "【当前描述（用户不满意，仅供对照，不要照抄）】\n" +
             "${current.ifEmpty { "（空）" }}\n\n" +
             "【本次要求·最高优先级】① 必须给出与上面「当前描述」明显不同的一版：措辞、细节侧重、句式都换新的，严禁复用当前描述里的整句；" +
-            "② 原文确实没有写的项（如服装、身高、瞳色）直接不写，**严禁写「未详/不详/未知/待定」这类占位词**；" +
-            "③ 仍以小说原文为唯一依据，不得臆造原文没有的具体数值或款式。\n\n" +
+            (if (isChar)
+                "② 性别、年龄、身高、体型、上装、下装、鞋袜、配饰装饰这八项必须逐项写全：原文没写的，身高按该年龄与体型的常规值给「约 xxx 厘米」，配饰写「无配饰」，**严禁整项省略、严禁写「未详/不详/未知/待定」这类占位词**；" +
+                    "③ 仍以小说原文为唯一依据：款式、颜色、面料、配饰位置一律照原文，原文没写的只允许按年龄体型补常规身高，不得臆造具体品牌或款式。\n\n"
+            else
+                "② 原文确实没有写的项（如材质、陈设）直接不写，**严禁写「未详/不详/未知/待定」这类占位词**；" +
+                    "③ 仍以小说原文为唯一依据，不得臆造原文没有的具体数值或款式。\n\n") +
             "【小说原文】\n$novelText"
         return listOf(
             JsonObject(mapOf("role" to JsonPrimitive("system"), "content" to JsonPrimitive(system))),
@@ -2484,6 +2488,28 @@ object Prompts {
             }
         }
         return a
+    }
+
+    /** 按当前 anchor/brief/prompt 重新抽档案并写回（覆盖旧值）。
+     *  重提取后必须调一次：characterProfile 优先读结构化字段，旧身高会挡住新设定，
+     *  分镜的同框身高差就会继续用旧数字（用户反馈「重提取后形象提示词没变」的直接原因之一）。 */
+    fun applyProfileFromText(a: Asset) {
+        val bak = listOf(a.gender, a.age, a.height, a.bodyType)
+        a.gender = null; a.age = null; a.height = null; a.bodyType = null
+        val p = characterProfile(a)
+        a.gender = bak[0]; a.age = bak[1]; a.height = bak[2]; a.bodyType = bak[3]
+        if (p.isEmpty()) return
+        for (seg in p.split("｜")) {
+            val k = seg.substringBefore("：").trim()
+            val v = seg.substringAfter("：").trim()
+            if (v.isEmpty()) continue
+            when (k) {
+                "性别" -> a.gender = v
+                "年龄" -> a.age = v
+                "身高" -> a.height = v
+                "体型" -> a.bodyType = v
+            }
+        }
     }
 
     /** 档案与装饰硬约束：只用于角色立绘与分镜身份段，确保性别骨相、年龄感、相对身高、配饰逐件落地 */

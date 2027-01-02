@@ -580,6 +580,9 @@ suspend fun reextractAsset(
                 // 重提取改了出图提示词/外貌锚：rev+1，绑过这张资产的分镜页判定为过期并自动重画
                 if (a.prompt != oldPrompt || a.anchor != oldAnchor) a.rev = a.rev + 1
                 if (a.type == "character") {
+                    // 先按新的 anchor/prompt 重抽档案（清掉旧值再抓，否则旧身高会挡住新设定），
+                    // 再让模型明确给出的字段覆盖：AI 给了值以它为准，AI 漏的项用文本推断补上
+                    Prompts.applyProfileFromText(a)
                     bodyFields["gender"]?.let { a.gender = it }
                     bodyFields["age"]?.let { a.age = it }
                     bodyFields["height"]?.let { a.height = it }
